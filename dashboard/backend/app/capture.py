@@ -443,7 +443,14 @@ class CaptureService:
                                 connection = self.serial_factory(target)
                             else:
                                 import serial
-                                connection = serial.Serial(port=target, baudrate=115200, timeout=0.05, write_timeout=1)
+                                connection = serial.Serial()
+                                connection.port = target
+                                connection.baudrate = 115200
+                                connection.timeout = 0.05
+                                connection.write_timeout = 1
+                                connection.dtr = False
+                                connection.rts = False
+                                connection.open()
                             self.set_status("waiting" if first_monotonic is None else "reconnecting", "Port terbuka; menunggu record UGV/UAV.", port=target)
                             writer.event("port_opened", f"Serial {target} @ 115200")
                         except (OSError, ValueError) as error:

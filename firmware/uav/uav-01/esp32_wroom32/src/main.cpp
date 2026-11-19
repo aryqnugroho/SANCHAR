@@ -25,6 +25,8 @@ namespace Config {
     constexpr uint32_t SIK_UART_BAUD = 57600;
     constexpr int SIK_TX_PIN = 17;
     constexpr int SIK_RX_PIN = 18;
+    constexpr int SIK_ALT_RX_PIN = 16; // ESP32 DevKit V1 silkscreen RX2 (next to TX2/GPIO17)
+    constexpr uint32_t SIK_RX_AUTOSWITCH_MS = 3500;
     constexpr size_t SIK_RX_BUFFER_BYTES = 4096;
     constexpr size_t SIK_TX_BUFFER_BYTES = 512;
     constexpr size_t SIK_MAX_FRAME_LEN = 832;
@@ -247,6 +249,8 @@ NodeMirrorState nodeMirrors[Config::NODE_COUNT] = {
 bool hasEverReceivedValid = false;
 uint32_t lastValidRxMs = 0;
 uint32_t lastStatusEmitMs = 0;
+int activeSikRxPin = Config::SIK_RX_PIN;
+uint32_t lastRxPinSwitchMs = 0;
 
 uint64_t totalRxLines = 0;
 uint64_t totalRxBytes = 0;
@@ -500,7 +504,7 @@ void emitUavReady() {
     record["wifi_enabled"] = false;
     record["sik_baud"] = Config::SIK_UART_BAUD;
     record["sik_tx_gpio"] = Config::SIK_TX_PIN;
-    record["sik_rx_gpio"] = Config::SIK_RX_PIN;
+    record["sik_rx_gpio"] = activeSikRxPin;
     record["sik_netid"] = Config::NET_ID;
     record["sik_air_speed_kbps"] = Config::AIR_SPEED_KBPS;
     record["sik_tx_power_dbm"] = Config::TX_POWER_DBM;
@@ -588,7 +592,7 @@ void emitUavStatus(uint32_t nowMs) {
 
     record["sik_baud"] = Config::SIK_UART_BAUD;
     record["sik_tx_gpio"] = Config::SIK_TX_PIN;
-    record["sik_rx_gpio"] = Config::SIK_RX_PIN;
+    record["sik_rx_gpio"] = activeSikRxPin;
     record["sik_netid"] = Config::NET_ID;
     record["sik_air_speed_kbps"] = Config::AIR_SPEED_KBPS;
     record["sik_tx_power_dbm"] = Config::TX_POWER_DBM;
@@ -673,6 +677,14 @@ void emitUavStatus(uint32_t nowMs) {
 
 void processSiKLine(const char* rawLine, size_t lineLen) {
     if (lineLen == 0) {
+        return;
+    }
+
+    // Ignore stray AT probe tokens if an escape guard was interrupted on the RF peer.
+    if (strcmp(rawLine, "+++") == 0 ||
+        strcmp(rawLine, "ATO") == 0 ||
+        strcmp(rawLine, "ATI7") == 0 ||
+        strcmp(rawLine, "OK") == 0) {
         return;
     }
 
@@ -1014,6 +1026,18 @@ void pollSiKRadio() {
             continue;
         }
 
+        // '@' only occurs at the start of "@SIK|". Resynchronize immediately if a newline was lost.
+        if (ch == '@' && rxLineLen > 0) {
+            if (!rxLineOverflowed && rxLineLen >= 16) {
+                rxLineBuffer[rxLineLen] = '\0';
+                processSiKLine(rxLineBuffer, rxLineLen);
+            }
+            rxLineBuffer[0] = '@';
+            rxLineLen = 1;
+            rxLineOverflowed = false;
+            continue;
+        }
+
         if (rxLineOverflowed) {
             continue;
         }
@@ -1130,7 +1154,7 @@ bool probeSiKAtBaud(uint32_t baud) {
 void runSiKDiagnosticProbe() {
     Serial.printf("[SIK_DIAG] BEGIN UAV (UART2 TX=GPIO%d RX=GPIO%d)\n",
         Config::SIK_TX_PIN,
-        Config::SIK_RX_PIN);
+        activeSikRxPin);
 
     const uint32_t bauds[] = {57600, 115200, 38400, 19200, 9600};
     bool found = false;
@@ -1250,19 +1274,48 @@ void runSiKPinScan() {
         Serial2.end();
     }
 
-    // Restore normal RX=GPIO18 / TX=GPIO17 UART2 configuration.
+    // Restore active RX / TX=GPIO17 UART2 configuration.
     Serial2.setRxBufferSize(Config::SIK_RX_BUFFER_BYTES);
     Serial2.setTxBufferSize(Config::SIK_TX_BUFFER_BYTES);
     Serial2.begin(
         Config::SIK_UART_BAUD,
         SERIAL_8N1,
-        Config::SIK_RX_PIN,
+        activeSikRxPin,
         Config::SIK_TX_PIN
     );
     rxLineLen = 0;
     rxLineOverflowed = false;
 
     Serial.println("[PINSCAN] END UAV");
+}
+
+
+void stepSiKRxPinAutoDetect(uint32_t nowMs) {
+    if (hasEverReceivedValid) {
+        return;
+    }
+    if (static_cast<uint32_t>(nowMs - lastRxPinSwitchMs) < Config::SIK_RX_AUTOSWITCH_MS) {
+        return;
+    }
+    // If valid frames still haven't arrived and no active line is mid-receive, alternate GPIO18 (D18) <-> GPIO16 (RX2).
+    if (rxLineLen > 0 && static_cast<uint32_t>(nowMs - lastAnyByteRxMs) < 500UL) {
+        return;
+    }
+    lastRxPinSwitchMs = nowMs;
+    activeSikRxPin = (activeSikRxPin == Config::SIK_RX_PIN)
+        ? Config::SIK_ALT_RX_PIN
+        : Config::SIK_RX_PIN;
+    Serial2.end();
+    Serial2.setRxBufferSize(Config::SIK_RX_BUFFER_BYTES);
+    Serial2.setTxBufferSize(Config::SIK_TX_BUFFER_BYTES);
+    Serial2.begin(
+        Config::SIK_UART_BAUD,
+        SERIAL_8N1,
+        activeSikRxPin,
+        Config::SIK_TX_PIN
+    );
+    rxLineLen = 0;
+    rxLineOverflowed = false;
 }
 
 
@@ -1310,27 +1363,37 @@ void setup() {
 
     generateUavBootId();
 
+    pinMode(Config::SIK_RX_PIN, INPUT);
+    pinMode(Config::SIK_ALT_RX_PIN, INPUT);
+    delay(5);
+    const int d18Idle = digitalRead(Config::SIK_RX_PIN);
+    const int rx2Idle = digitalRead(Config::SIK_ALT_RX_PIN);
+    activeSikRxPin = (d18Idle == LOW && rx2Idle == HIGH)
+        ? Config::SIK_ALT_RX_PIN
+        : Config::SIK_RX_PIN;
+
     Serial2.setRxBufferSize(Config::SIK_RX_BUFFER_BYTES);
     Serial2.setTxBufferSize(Config::SIK_TX_BUFFER_BYTES);
     // ESP32 HardwareSerial::begin signature: (baud, config, rxPin, txPin)
     Serial2.begin(
         Config::SIK_UART_BAUD,
         SERIAL_8N1,
-        Config::SIK_RX_PIN,
+        activeSikRxPin,
         Config::SIK_TX_PIN
     );
 
     lastStatusEmitMs = millis();
+    lastRxPinSwitchMs = lastStatusEmitMs;
 
     Serial.println();
     Serial.println("========================================");
     Serial.println("UAV-01 SIK RADIO RECEIVER (RX-ONLY)");
     Serial.printf("UAV Boot ID : %s\n", uavBootId);
     Serial.println("Wi-Fi / BT  : DISABLED");
-    Serial.printf("SiK UART2   : %lu baud | TX=GPIO%d | RX=GPIO%d\n",
+    Serial.printf("SiK UART2   : %lu baud | TX=GPIO%d | RX=GPIO%d (auto 18/16)\n",
         static_cast<unsigned long>(Config::SIK_UART_BAUD),
         Config::SIK_TX_PIN,
-        Config::SIK_RX_PIN);
+        activeSikRxPin);
     Serial.printf("Radio Prof  : NetID=%u | Air=%u kbps | Power=%u dBm | ECC=%u | RTSCTS=%u\n",
         Config::NET_ID,
         Config::AIR_SPEED_KBPS,
@@ -1353,6 +1416,7 @@ void loop() {
     pollSiKRadio();
 
     const uint32_t nowMs = millis();
+    stepSiKRxPinAutoDetect(nowMs);
     if (static_cast<uint32_t>(nowMs - lastStatusEmitMs) >= Config::STATUS_INTERVAL_MS) {
         lastStatusEmitMs = nowMs;
         emitUavStatus(nowMs);

@@ -441,8 +441,11 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual(len(summary["sik"]["recent_frames"]), 2)
         self.assertEqual(summary["sik"]["recent_frames"][0]["direction"], "TX")
         self.assertEqual(summary["sik"]["sent_nodes"], [1, 3])
+        self.assertAlmostEqual(summary["sik"]["overview"]["throughput"]["value"], 4500.0, places=1)
+        self.assertEqual(len(summary["sik"]["series"]["throughput"]), 2)
         self.assertEqual(summary["spatial"]["uavs"][0]["link_state"], "CONNECTED")
         self.assertAlmostEqual(summary["spatial"]["uavs"][0]["sik_rssi_dbm"], -12.8, places=1)
+        self.assertAlmostEqual(summary["spatial"]["uavs"][0]["throughput_bps"], 4500.0, places=1)
 
 
 if __name__ == "__main__":

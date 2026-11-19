@@ -91,9 +91,13 @@ Last used serial ports: UGV `COM31` (CH343), UAV ESP32 `COM35` (CH9102), UAV SiK
 `S0=26, S1=57 (57600 baud), S2=64 kbps, S3 NETID=80, S4 TXPOWER=20, S5 ECC=1, S6 MAVLINK=0, S7 OPPRESEND=1, S8=433050, S9=434800, S10 NUM_CHANNELS=20, S11=100, S12=0, S13=0, S14 RTSCTS=0, S15 MAX_WINDOW=131`.
 
 - `S10=50` + `S15=33` breaks synchronization on `433.050–434.800 MHz` (channel spacing 33.65 kHz < 64 kbps GFSK bandwidth ~76.8 kHz); never revert to `50/33`. Channel spacing formula: `(MAX - MIN) / (NUM_CHANNELS + 2)`.
-- Wiring: ESP `GPIO17 (TX)` → TELEM pin 2 (radio RX); ESP `GPIO18 (RX)` ← TELEM pin 3 (radio TX); pin 6 GND; pin 1 to 5V (never 3V3); pins 4/5 (CTS/RTS) unconnected. Do not plug USB into a SiK module while its UART pins are driven by an ESP32.
+- Wiring:
+  - UGV (`ESP32-S3`): `GPIO17 (TX1)` → TELEM pin 2 (radio RX); `GPIO18 (RX1)` ← TELEM pin 3 (radio TX).
+  - UAV (`ESP32 DevKit V1`): `GPIO17 (TX2)` → TELEM pin 2 (radio RX); `GPIO16 (RX2)` or `GPIO18 (D18)` ← TELEM pin 3 (radio TX) — UAV firmware auto-detects `GPIO16 (RX2)` vs `GPIO18 (D18)` at boot and toggles if waiting.
+  - Power: TELEM pin 6 GND; pin 1 to 5V (never 3V3); pins 4/5 (CTS/RTS) unconnected. Do not plug USB into a SiK module while its UART pins are driven by an ESP32.
+- **HM-TRP 512-byte XRAM Serial Buffer Pacing**: Because `S14:RTSCTS=0` and `S5:ECC=1`, a single un-paced UART write `> 512 bytes` (`sik_node` is `615–665 bytes`) overflows the HM-TRP's 512-byte `rx_buf` around byte 533 (`len=520`). UGV firmware therefore uses non-blocking chunked TX (`stepSiKTxDrain`, `120 bytes` every `65 ms`, `700 ms` inter-frame interval) so `sik_node` frames never overflow the radio buffer.
 - Radio EEPROM parameters must only be modified through explicit commands and verified with `ATI5`; never mutate EEPROM during read-only probes.
-- Current hardware status: UGV↔UAV RF link is solid at 20 dBm (`CONNECTED`, green LED lock); UAV ESP32 (`COM35`) UART RX (`GPIO18`) is still floating — verify the physical wire from TELEM pin 3 (radio TX) to `D18`. See `docs/Laporan_Analisis_dan_Progress_SiK_UGV_UAV_Stage2.md`.
+- Current hardware status: Full end-to-end WSN (`Node 1 SHM`, `Node 2 STABILITY`, `Node 3 VICTIM`) → UGV (`COM31`, RAM Buffer + MicroSD) → SiK 433 MHz → UAV-01 (`COM35`, `RX=GPIO16 / RX2`) pipeline is verified working at **100% PDR (`0` CRC errors, `3.67 kbps` Throughput, `CONNECTED`)**. See `docs/Laporan_Analisis_dan_Progress_SiK_UGV_UAV_Stage2.md`.
 
 ## Coding Style & Naming Conventions
 

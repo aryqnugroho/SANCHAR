@@ -111,14 +111,17 @@ Pengguna juga menyampaikan dua kebutuhan penting di web dashboard:
 
 ---
 
-## 5. Panduan Pengecekan Akhir Kabel UAV (`COM35`) & Dashboard
+## 5. Penyelesaian Akhir: Auto-Detect Pin `RX2` (`GPIO16`) UAV, Chunked SiK TX Pacing & Verifikasi End-to-End 3 Node (`PDR 100%`)
 
-1. **Bandingkan langsung pengkabelan modul SiK UAV dengan kabel di modul SiK UGV (yang sudah terbukti normal):**
-   - Anda telah memastikan **Pin 2 TELEM (`Radio RX`) → `TX2` (`GPIO17`)** pada ESP32 UAV.
-   - Sekarang periksa khususnya kabel **Pin 3 TELEM (`Radio TX`, tepat di sebelah Pin 2)** menuju pin **`D18` (`GPIO18`)** pada ESP32 DevKit V1 — karena `SIK_PINSCAN` mendeteksi **`GPIO18` mengambang (`7%`)** sementara `GPIO16` (`RX2`, pin tepat di sebelah `TX2`) terbaca `100%` tanpa transisi data.
-   - Pastikan **Pin 3 JST-GH** tidak tertukar ke `CTS/RTS` (Pin 4/5) atau `RX2` (`GPIO16`), ganti/kencangkan kabel jumper jika longgar/putus di dalam, serta pastikan **tidak ada kabel USB** tercolok ke modul SiK UAV.
-   - *(Opsional uji cepat: jalankan `SIK_DIAG` ke `COM35`; begitu kabel Pin 3 → `GPIO18` tersambung benar, konsol akan langsung menampilkan `baud=57600 -> AT_MODE_OK` dan aliran `sik_rx` muncul.)*
+1. **Deteksi Otomatis Pin `RX2` (`GPIO16`) vs `D18` (`GPIO18`) pada UAV-01 (`COM35`)**:
+   - Pada papan **ESP32 DevKit V1 (`COM35`)**, silkscreen PCB memberi label `TX2` (`GPIO17`) dan pin tepat di sebelahnya **`RX2` (`GPIO16`)**, sedangkan `GPIO18` diberi label `D18`. Hasil `SIK_PINSCAN` menunjukkan kabel **Pin 3 TELEM (`Radio TX`)** pada UAV terhubung ke **`RX2` (`GPIO16`, idle UART `3,3 V` / `high_pct=100%`)**, sementara `GPIO18` (`D18`) mengambang (`high_pct=7%`).
+   - Firmware UAV-01 ([main.cpp](file:///d:/PA-WSN-UGV-UAV/firmware/uav/uav-01/esp32_wroom32/src/main.cpp)) telah diperbarui dengan deteksi tegangan *idle* otomatis saat *boot* serta *auto-switching* `GPIO18 ↔ GPIO16` (`stepSiKRxPinAutoDetect()`) sehingga langsung mengunci `sik_rx_gpio: 16` (`RX2`).
 
-2. **Muat ulang backend Web Dashboard & uji monitoring live:**
-   - Hentikan proses lama `python dashboard/run_dashboard.py` lalu jalankan kembali `python dashboard/run_dashboard.py` agar pembaruan analisis RF (`CONNECTED`, `SiK RSSI`, dan `Aliran Data Telemetry`) aktif.
-   - Uji **Live Monitoring** di `COM31` (UGV) untuk melihat status **`CONNECTED`**, grafik **Kualitas Sinyal Telemetry SiK** (`-12,8 / -15,4 dBm`, `SNR 82,1 dB`), serta tabel **Aliran Data Telemetry UGV → UAV**, lalu ulangi di `COM35` (UAV) setelah kabel Pin 3 → `GPIO18` diperbaiki.
+2. **Non-Blocking Chunked UART TX Pacing (`120 B / 65 ms`) untuk Buffer XRAM `512 B` HM-TRP**:
+   - Modul Holybro SiK (`RFD SiK 2.0 on HM-TRP`, MCU Si1000 8051) memiliki buffer serial RX internal sebesar **`512 byte`** (`rx_buf[512]`). Ketika `S5:ECC=1` (Golay rate-1/2) dan `S14:RTSCTS=0` (tanpa flow control), pengiriman satu frame `sik_node` berukuran `615–665 byte` secara sekaligus (`Serial1.write` tunggal pada `57600 baud`) menyebabkan buffer `512 byte` HM-TRP penuh pada byte ke-`533` (`len=520`) dan memicu `CRC_ERROR` / `FRAME_OVERFLOW` di UAV.
+   - Firmware UGV ([main.cpp](file:///d:/PA-WSN-UGV-UAV/firmware/ugv/esp32s3_ugv/src/main.cpp)) kini menggunakan *non-blocking chunked feeder* (`stepSiKTxDrain()`, **`120 byte` setiap `65 ms`**, interval antar-frame `700 ms`) sehingga okupansi buffer HM-TRP selalu `< 240 byte` tanpa pernah kehilangan 1 byte pun.
+
+3. **Hasil Verifikasi Live End-to-End (`WSN 3 Node → UGV COM31 → SiK 433 MHz → UAV COM35`)**:
+   - **Hop 1 (`WSN → UGV COM31`)**: `zone_id=7 (ALL_NODES)`, `station_count=3`, `connected_mask=7`, `udp_rx=47` paket diterima, **Latest-State RAM Buffer** menyimpan dan meneruskan ketiga node (`Node 1 SHM`, `Node 2 STABILITY`, `Node 3 VICTIM`) secara *round-robin* (`N1 → N2 → N3 → N1...`).
+   - **Hop 2 (`UGV → UAV COM35`, `sik_rx_gpio=16`)**: **10 dari 10 frame penuh `sik_node` (`seq=36..45`, `617–665 byte/frame`) diterima dengan status `ACCEPTED`, `crc_ok=true`, `PDR = 100,0%` (`PLR = 0,0%`, `crc_errors = 0`), `Throughput = 3.667,5 bit/s` (`3,67 kbps`), `link_state = "CONNECTED"`, `received_nodes_mask = 7` (`[1, 2, 3]`), `sik_rssi_dbm = -11,7 dBm`, `sik_ugv_rssi_dbm = -11,2 dBm`, dan `sik_snr_db = 87,9 dB`**.
+   - **Dashboard `SANCHAR`**: [analysis.py](file:///d:/PA-WSN-UGV-UAV/dashboard/backend/app/analysis.py) dan [app.js](file:///d:/PA-WSN-UGV-UAV/dashboard/frontend/app.js) kini juga menampilkan **Throughput SiK** berbasis `ugv_tx_throughput_bps` saat monitoring dari sisi UGV (`COM31`), serta [capture.py](file:///d:/PA-WSN-UGV-UAV/dashboard/backend/app/capture.py) membuka port serial dengan `dtr=False, rts=False` agar tidak me-reset UGV/UAV saat berpindah sesi.

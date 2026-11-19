@@ -217,20 +217,25 @@ def summarize_sik(records, time_of):
         link_state = "NOT MEASURED"
         link_source = "NONE"
 
+    ugv_tx_frames = len(sik_tx) or int(number(latest_ugv_tx.get("sik_tx_ok")) or 0) if latest_ugv_tx else 0
+    ugv_tx_deferred = int(number(latest_ugv_tx.get("sik_tx_deferred")) or 0) if latest_ugv_tx else 0
+    ugv_tx_errors = int(number(latest_ugv_tx.get("sik_tx_errors")) or 0) if latest_ugv_tx else 0
+    ugv_tx_thr = number(latest_ugv_tx.get("throughput_bps")) if latest_ugv_tx else None
+    if ugv_tx_thr is None and len(sik_tx) > 1:
+        tx_times = [time_of(r) for r in sik_tx if time_of(r) is not None]
+        tx_bytes = [number(r.get("frame_bytes")) for r in sik_tx]
+        if len(tx_times) > 1 and max(tx_times) > min(tx_times) and all(b is not None for b in tx_bytes):
+            ugv_tx_thr = 8 * sum(tx_bytes) / (max(tx_times) - min(tx_times))
+
     agg_pdr = (total_unique / total_expected * 100) if total_expected else (
         number(latest_uav.get("pdr_est_pct")) if latest_uav and number(latest_uav.get("unique_rx")) else None
     )
     agg_plr = (100 - agg_pdr) if agg_pdr is not None else None
     agg_thr = (8 * total_bytes / total_span) if (total_unique and bytes_complete and total_span > 0) else (
-        number(latest_uav.get("throughput_bps")) if latest_uav and number(latest_uav.get("unique_rx")) else None
+        number(latest_uav.get("throughput_bps")) if latest_uav and number(latest_uav.get("unique_rx")) else ugv_tx_thr
     )
     iat_stats = statistics(all_deltas)
     jitter_stats = statistics(all_variations)
-
-    ugv_tx_frames = len(sik_tx) or int(number(latest_ugv_tx.get("sik_tx_ok")) or 0) if latest_ugv_tx else 0
-    ugv_tx_deferred = int(number(latest_ugv_tx.get("sik_tx_deferred")) or 0) if latest_ugv_tx else 0
-    ugv_tx_errors = int(number(latest_ugv_tx.get("sik_tx_errors")) or 0) if latest_ugv_tx else 0
-    ugv_tx_thr = number(latest_ugv_tx.get("throughput_bps")) if latest_ugv_tx else None
 
     uav_nodes = {n: {
         "node_id": n, "node_name": name, "has_data": False, "link_state": "UNKNOWN", "data_state": "UNAVAILABLE",
@@ -289,7 +294,10 @@ def summarize_sik(records, time_of):
             })
 
     valid_rx = [r for r in sik_rx if r.get("status") in VALID and time_of(r) is not None]
-    thr_series = thin(segment_series([[time_of(r), number(r.get("throughput_bps")), r.get("uav_boot_id") or "U", r.get("ugv_boot_id") or "G"] for r in valid_rx]))
+    if valid_rx:
+        thr_series = thin(segment_series([[time_of(r), number(r.get("throughput_bps")), r.get("uav_boot_id") or "U", r.get("ugv_boot_id") or "G"] for r in valid_rx]))
+    else:
+        thr_series = thin(segment_series([[time_of(r), number(r.get("throughput_bps")), "UGV_TX", r.get("ugv_boot_id") or "G"] for r in sik_tx if time_of(r) is not None and number(r.get("throughput_bps")) is not None]))
     iat_series = thin(segment_series([[time_of(r), number(r.get("iat_ms")), r.get("uav_boot_id") or "U", r.get("ugv_boot_id") or "G"] for r in valid_rx]))
     pdr_series = thin(segment_series([[time_of(r), number(r.get("pdr_est_pct")), r.get("uav_boot_id") or "U", r.get("ugv_boot_id") or "G"] for r in valid_rx]))
 

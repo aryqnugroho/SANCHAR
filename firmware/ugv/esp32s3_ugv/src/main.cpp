@@ -456,18 +456,20 @@ namespace SiKConfig {
     constexpr size_t MAX_JSON_PAYLOAD = 700;
     constexpr size_t MAX_FRAME_BYTES = 768;
 
-    // Pacing prevents overflowing SiK TX buffer under S5:ECC=1 and S14:RTSCTS=0.
-    constexpr uint32_t MIN_TX_INTERVAL_MS = 400;
+    // Pacing prevents overflowing SiK HM-TRP 512-byte XRAM serial buffer under S5:ECC=1 and S14:RTSCTS=0.
+    constexpr size_t TX_CHUNK_BYTES = 120;
+    constexpr uint32_t TX_CHUNK_INTERVAL_MS = 65;
+    constexpr uint32_t MIN_TX_INTERVAL_MS = 700;
     constexpr uint32_t HEARTBEAT_INTERVAL_MS = 2000;
     constexpr uint32_t STATUS_EMIT_INTERVAL_MS = 5000;
 
     // Non-blocking periodic ATI7 link/RSSI state-machine timing.
     constexpr uint32_t LINK_POLL_FIRST_DELAY_MS = 4000;
     constexpr uint32_t LINK_POLL_INTERVAL_MS = 15000;
-    constexpr uint32_t LINK_POLL_PRE_GUARD_MS = 1150;
-    constexpr uint32_t LINK_POLL_OK_TIMEOUT_MS = 1350;
-    constexpr uint32_t LINK_POLL_ATI7_TIMEOUT_MS = 450;
-    constexpr uint32_t LINK_POLL_ATO_SETTLE_MS = 120;
+    constexpr uint32_t LINK_POLL_PRE_GUARD_MS = 1300;
+    constexpr uint32_t LINK_POLL_OK_TIMEOUT_MS = 1600;
+    constexpr uint32_t LINK_POLL_ATI7_TIMEOUT_MS = 500;
+    constexpr uint32_t LINK_POLL_ATO_SETTLE_MS = 150;
 
     constexpr uint8_t FORMAT_VER = 26;
     constexpr uint8_t SERIAL_SPEED_PARAM = 57;
@@ -511,6 +513,11 @@ struct SiKForwarderState {
     uint32_t lastForwardedVersion[Config::NODE_COUNT] = {0, 0, 0};
     size_t roundRobinCursor = 0;
     uint32_t txPauseUntilMs = 0;
+
+    char activeFrameBuf[SiKConfig::MAX_FRAME_BYTES] = {0};
+    size_t activeFrameLen = 0;
+    size_t activeFrameSent = 0;
+    uint32_t lastChunkTxMs = 0;
 
     SiKLinkPollPhase pollPhase = SiKLinkPollPhase::IDLE;
     uint32_t pollPhaseMs = 0;
@@ -3591,35 +3598,43 @@ bool transmitSiKFrame(
         payloadLen
     );
 
-    static char frameBuf[SiKConfig::MAX_FRAME_BYTES];
     const int frameLen = snprintf(
-        frameBuf,
-        sizeof(frameBuf),
+        sikState.activeFrameBuf,
+        sizeof(sikState.activeFrameBuf),
         "@SIK|%08lX|%s\n",
         static_cast<unsigned long>(crc),
         jsonPayload.c_str()
     );
 
-    if (frameLen <= 0 || frameLen >= static_cast<int>(sizeof(frameBuf))) {
+    if (frameLen <= 0 || frameLen >= static_cast<int>(sizeof(sikState.activeFrameBuf))) {
         sikState.txErrorCount++;
         return false;
     }
 
+    const size_t totalLen = static_cast<size_t>(frameLen);
+    const size_t firstChunk = (totalLen < SiKConfig::TX_CHUNK_BYTES)
+        ? totalLen
+        : SiKConfig::TX_CHUNK_BYTES;
+
     // Non-blocking guard: never stall UDP RX or SoftAP monitoring when UART TX fills.
-    if (Serial1.availableForWrite() < frameLen) {
+    if (Serial1.availableForWrite() < static_cast<int>(firstChunk)) {
         sikState.txDeferredCount++;
         return false;
     }
 
     const size_t written = Serial1.write(
-        reinterpret_cast<const uint8_t*>(frameBuf),
-        static_cast<size_t>(frameLen)
+        reinterpret_cast<const uint8_t*>(sikState.activeFrameBuf),
+        firstChunk
     );
 
-    if (written != static_cast<size_t>(frameLen)) {
+    if (written != firstChunk) {
         sikState.txErrorCount++;
         return false;
     }
+
+    sikState.activeFrameLen = totalLen;
+    sikState.activeFrameSent = written;
+    sikState.lastChunkTxMs = nowMs;
 
     if (!sikState.hasFirstTx) {
         sikState.hasFirstTx = true;
@@ -3627,7 +3642,7 @@ bool transmitSiKFrame(
     }
 
     sikState.txOkCount++;
-    sikState.txBytesTotal += static_cast<uint64_t>(written);
+    sikState.txBytesTotal += static_cast<uint64_t>(totalLen);
     sikState.lastTxMs = nowMs;
 
     char crcHex[9];
@@ -3649,7 +3664,7 @@ bool transmitSiKFrame(
         txRecord["node_seq"] = 0;
         txRecord["state_version"] = 0;
     }
-    txRecord["frame_bytes"] = static_cast<int>(written);
+    txRecord["frame_bytes"] = frameLen;
     txRecord["payload_bytes"] = static_cast<int>(payloadLen);
     txRecord["crc32_hex"] = crcHex;
     txRecord["ugv_tx_ms"] = nowMs;
@@ -4031,15 +4046,16 @@ bool stepSiKLinkPoll(uint32_t nowMs) {
                 return true;
             }
             if (static_cast<uint32_t>(nowMs - sikState.pollPhaseMs) >= SiKConfig::LINK_POLL_OK_TIMEOUT_MS) {
-                sikState.rfPollValid = false;
-                sikState.rfConnected = false;
-                sikState.localRssiValid = false;
-                sikState.remoteRssiValid = false;
-                strncpy(sikState.rfLinkState, "DISCONNECTED", sizeof(sikState.rfLinkState) - 1);
-                sikState.rfLinkState[sizeof(sikState.rfLinkState) - 1] = '\0';
-                Serial1.print("\r\nATO\r\n");
-                sikState.pollPhase = SiKLinkPollPhase::WAIT_ATO;
-                sikState.pollPhaseMs = nowMs;
+                // Radio did not enter AT mode; do not transmit "ATO" in online mode or keep stale DISCONNECTED if prior poll succeeded.
+                if (!sikState.rfPollValid) {
+                    sikState.rfConnected = false;
+                    strncpy(sikState.rfLinkState, "DISCONNECTED", sizeof(sikState.rfLinkState) - 1);
+                    sikState.rfLinkState[sizeof(sikState.rfLinkState) - 1] = '\0';
+                }
+                sikState.hasPolledLink = true;
+                sikState.lastLinkPollMs = nowMs;
+                sikState.pollPhase = SiKLinkPollPhase::IDLE;
+                return false;
             }
             return true;
         }
@@ -4086,12 +4102,41 @@ bool stepSiKLinkPoll(uint32_t nowMs) {
 }
 
 
+bool stepSiKTxDrain(uint32_t nowMs) {
+    if (sikState.activeFrameSent >= sikState.activeFrameLen) {
+        return false;
+    }
+    if (static_cast<uint32_t>(nowMs - sikState.lastChunkTxMs) < SiKConfig::TX_CHUNK_INTERVAL_MS) {
+        return true;
+    }
+    const size_t remaining = sikState.activeFrameLen - sikState.activeFrameSent;
+    const size_t chunk = (remaining < SiKConfig::TX_CHUNK_BYTES)
+        ? remaining
+        : SiKConfig::TX_CHUNK_BYTES;
+    if (Serial1.availableForWrite() < static_cast<int>(chunk)) {
+        return true;
+    }
+    const size_t written = Serial1.write(
+        reinterpret_cast<const uint8_t*>(sikState.activeFrameBuf + sikState.activeFrameSent),
+        chunk
+    );
+    sikState.activeFrameSent += written;
+    sikState.lastChunkTxMs = nowMs;
+    sikState.lastTxMs = nowMs;
+    return (sikState.activeFrameSent < sikState.activeFrameLen);
+}
+
+
 void runSiKForwarder() {
     if (!sikState.ready) {
         return;
     }
 
     const uint32_t nowMs = millis();
+
+    if (stepSiKTxDrain(nowMs)) {
+        return;
+    }
 
     if (static_cast<uint32_t>(nowMs - sikState.lastStatusEmitMs) >= SiKConfig::STATUS_EMIT_INTERVAL_MS) {
         sikState.lastStatusEmitMs = nowMs;
