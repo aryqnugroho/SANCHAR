@@ -1,0 +1,410 @@
+"""Loopback-only HTTP API and static client, using the Python standard library."""
+import csv
+import html
+import io
+import json
+import math
+import mimetypes
+import re
+import threading
+import time
+import urllib.error
+import urllib.request
+from collections import OrderedDict
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+from .analysis import summarize
+from .capture import CaptureService
+from .config import Settings
+from .importers import ImportService
+from .store import Store
+
+MAP_TILE_PROVIDERS = {
+    "carto_light": "https://a.basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png",
+    "osm": "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+    "opentopomap": "https://a.tile.opentopomap.org/{z}/{x}/{y}.png",
+    "esri_sat": "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+}
+TILE_CACHE_LOCK = threading.Lock()
+
+
+def _tile_mime(raw):
+    if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if raw.startswith(b"\xff\xd8"):
+        return "image/jpeg"
+    if raw.startswith(b"RIFF") and b"WEBP" in raw[:16]:
+        return "image/webp"
+    return None
+
+
+def _fetch_map_tile(settings, provider, z, x, y):
+    if provider not in MAP_TILE_PROVIDERS or not (0 <= z <= 19):
+        raise ValueError("Provider atau zoom level tile tidak valid.")
+    limit = 1 << z
+    if not (0 <= x < limit and 0 <= y < limit):
+        raise ValueError("Koordinat tile di luar rentang zoom.")
+    cache_path = settings.data / "tile_cache" / provider / str(z) / str(x) / f"{y}.tile"
+    if cache_path.is_file():
+        raw = cache_path.read_bytes()
+        mime = _tile_mime(raw)
+        if mime:
+            return raw, mime, "HIT"
+    url = MAP_TILE_PROVIDERS[provider].format(z=z, x=x, y=y)
+    req = urllib.request.Request(url, headers={"User-Agent": "SANCHAR-WSN-UGV-UAV-Dashboard/1.0 (local-research)"})
+    try:
+        with urllib.request.urlopen(req, timeout=4.0) as resp:
+            raw = resp.read(2 * 1024 * 1024 + 1)
+        if len(raw) > 2 * 1024 * 1024:
+            return None, None, "TOO_LARGE"
+        mime = _tile_mime(raw)
+        if not mime:
+            return None, None, "INVALID"
+        with TILE_CACHE_LOCK:
+            cache_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = cache_path.with_suffix(".tmp")
+            tmp.write_bytes(raw)
+            tmp.replace(cache_path)
+        return raw, mime, "MISS"
+    except (urllib.error.URLError, TimeoutError, OSError):
+        return None, None, "OFFLINE"
+
+
+def _sanitize_map_pins(raw):
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ValueError("map_pins harus berupa objek.")
+    if len(raw) > 32:
+        raise ValueError("Jumlah pin manual melebihi batas (32).")
+    cleaned = {}
+    for key, item in raw.items():
+        if not re.fullmatch(r"(node|ugv|uav)_[1-9]\d*", str(key)):
+            raise ValueError(f"Kunci perangkat pin tidak valid: {key}")
+        if item is None:
+            continue
+        if not isinstance(item, dict):
+            raise ValueError(f"Data pin {key} harus berupa objek.")
+        try:
+            lat = float(item.get("lat"))
+            lon = float(item.get("lon"))
+        except (TypeError, ValueError):
+            raise ValueError(f"Koordinat lat/lon {key} harus berupa angka.")
+        if not (math.isfinite(lat) and math.isfinite(lon) and -90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0):
+            raise ValueError(f"Koordinat lat/lon {key} di luar rentang bumi.")
+        cleaned[str(key)] = {
+            "lat": round(lat, 7),
+            "lon": round(lon, 7),
+            "note": str(item.get("note") or "")[:120],
+            "source": "USER PROVIDED",
+        }
+    return cleaned
+
+
+class Application:
+    def __init__(self, settings=None):
+        self.settings = settings or Settings.local()
+        self.store = Store(self.settings)
+        self.store.recover()
+        self.imports = ImportService(self.store)
+        self.imports.recover_captures()
+        self.capture = CaptureService(self.store)
+        self.stopped = threading.Event()
+        self.cache = OrderedDict()
+        self.cache_lock = threading.Lock()
+
+    def summary(self, sid, filters):
+        revision = self.store.session(sid)["revision"]
+        key = (sid, revision, json.dumps(filters, sort_keys=True))
+        with self.cache_lock:
+            if key in self.cache:
+                self.cache.move_to_end(key)
+                return self.cache[key]
+        result = summarize(self.store, sid, filters)
+        with self.cache_lock:
+            self.cache[key] = result
+            while len(self.cache) > 12:
+                self.cache.popitem(last=False)
+        return result
+
+    def close(self):
+        self.stopped.set()
+        self.capture.close()
+        self.imports.close()
+
+
+def csv_safe(value):
+    text = "" if value is None else str(value)
+    return "'" + text if text.lstrip().startswith(("=", "+", "-", "@", "\t", "\r")) else text
+
+
+def redact(value):
+    """Mask display/export secrets without changing immutable raw input files."""
+    if isinstance(value, dict):
+        return {key: "[REDACTED]" if str(key).lower() in {"password", "secret", "token", "ssid"}
+                or str(key).lower().endswith(("_password", "_secret", "_token", "_ssid")) else redact(item)
+                for key, item in value.items()}
+    if isinstance(value, list):
+        return [redact(item) for item in value]
+    if isinstance(value, str) and value.lstrip().startswith(("{", "[")):
+        try:
+            return json.dumps(redact(json.loads(value)), ensure_ascii=False)
+        except ValueError:
+            pass
+    return value
+
+
+def report_html(summary):
+    summary = redact(summary)
+    session = summary["session"]
+    escape = lambda value: html.escape(str(value if value is not None else "N/A"))
+    rows = "".join(
+        f"<tr><td>{escape(q['node_name'])}</td><td>{escape(q['run'])}</td><td>{escape(q['boot_id'])}</td>"
+        f"<td>{q['unique']}/{q['expected']}</td>"
+        f"<td>{escape(round(q['pdr']['value'], 2) if q['pdr']['value'] is not None else None)}%</td>"
+        f"<td>{escape(round(q['plr']['value'], 2) if q['plr']['value'] is not None else None)}%</td>"
+        f"<td>{escape(round(q['throughput']['value'], 1) if q['throughput']['value'] is not None else None)} bit/s</td>"
+        f"<td>{escape(q['firmware_pdr'])}%</td></tr>"
+        for q in summary["qos"]
+    )
+    sik = summary.get("sik") or {}
+    sik_link = sik.get("link") or {}
+    sik_ov = sik.get("overview") or {}
+    sik_pdr = (sik_ov.get("pdr") or {}).get("value")
+    sik_plr = (sik_ov.get("plr") or {}).get("value")
+    sik_thr = (sik_ov.get("throughput") or {}).get("value")
+    sik_html = (
+        f"<p>Status link: <strong>{escape(sik_link.get('state', 'NOT MEASURED'))}</strong> ({escape(sik_link.get('source', 'NONE'))}). "
+        f"Unique/expected: {sik_ov.get('unique_rx', 0)}/{sik_ov.get('expected', 0)}, "
+        f"PDR: {escape(round(sik_pdr, 2) if sik_pdr is not None else None)}%, "
+        f"PLR: {escape(round(sik_plr, 2) if sik_plr is not None else None)}%, "
+        f"Throughput: {escape(round(sik_thr, 1) if sik_thr is not None else None)} bit/s, "
+        f"IAT mean: {escape(round(sik_ov['iat_mean_ms'], 1) if sik_ov.get('iat_mean_ms') is not None else None)} ms, "
+        f"CRC errors: {escape(sik_ov.get('crc_errors', 0))}, "
+        f"Framing errors: {escape(sik_ov.get('framing_errors', 0))}.</p>"
+    )
+    issues = "".join(f"<li>{escape(i['severity'])}: {escape(i['message'])}</li>" for i in summary["issues"])
+    return f"""<!doctype html><html lang="id"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>SANCHAR | Laporan {escape(session['name'])}</title><link rel="stylesheet" href="/report.css">
+    <body><main><button data-print>Cetak / Simpan PDF</button><p>SANCHAR · LAPORAN PENGUJIAN</p><h1>{escape(session['name'])}</h1>
+    <p>Data diambil: {escape(session['captured_at'])} — {escape(session['last_data_at'])}</p><p>Status: {escape(session['status'])}. Sumber: {escape(session['source_path'])}</p>
+    <h2>Ringkasan</h2><p>{summary['overview']['telemetry']} paket teramati; {summary['overview']['observed_nodes']} node teramati; {summary['overview']['unique']} paket unik WSN dalam window impor.</p>
+    <h2>QoS WSN → UGV per node / boot / run</h2><table><thead><tr><th>Node</th><th>UGV boot</th><th>Node boot</th><th>Unique/expected</th><th>PDR window</th><th>PLR</th><th>Throughput</th><th>PDR firmware</th></tr></thead><tbody>{rows or '<tr><td colspan="8">NOT MEASURED — tidak ada telemetry valid.</td></tr>'}</tbody></table>
+    <h2>Link SiK Radio 433 MHz (UGV → UAV) &amp; QoS</h2>{sik_html}
+    <h2>Konektivitas dan storage</h2><p>{len(summary['connectivity']['series'])} sampel zona; {summary['overview']['zone_transitions']} transisi teramati. Queue dropped maksimum: {escape(summary['storage']['queue_dropped_max'])}; write errors maksimum: {escape(summary['storage']['write_errors_max'])}.</p>
+    <p>{escape(summary['storage']['reconciliation'])}</p><h2>Kualitas data</h2><ul>{issues or '<li>Tidak ditemukan kegagalan parsing yang tercatat. Kelengkapan eksperimen belum dapat disimpulkan hanya dari hasil ini.</li>'}</ul>
+    <h2>Metodologi dan batasan</h2><p>PDR = unique accepted/out-of-order / (sequence tertinggi − terendah + 1) × 100. Window impor dapat berbeda dari counter UGV. Duplicate dan OUTSIDE_WINDOW tidak menambah unique. Throughput adalah byte payload/frame unik × 8 / durasi positif. IAT memakai timestamp monotonic penerima. OWD: NOT MEASURED karena UTC belum tervalidasi. Zona adalah konektivitas, bukan koordinat fisik.</p>
+    <p>Filter: {escape(json.dumps(summary['filters'], ensure_ascii=False))}. Versi analisis: dashboard-2. Metadata eksperimen: {escape(json.dumps(session['metadata'], ensure_ascii=False))}</p>
+    </main><script src="/report.js"></script></body></html>"""
+
+
+def make_handler(application):
+    app = application
+    public = Path(__file__).resolve().parents[2] / "frontend"
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def handle(self):
+            try:
+                super().handle()
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                pass
+
+        def log_message(self, fmt, *args):
+            if args and str(args[0]).startswith(("GET /api/events", "GET /api/live", "GET /api/sessions", "GET /api/map/tile/")):
+                return
+            super().log_message(fmt, *args)
+
+        def respond(self, body, status=200, content_type="application/json; charset=utf-8", headers=None):
+            if isinstance(body, (dict, list)):
+                body = json.dumps(redact(body), ensure_ascii=False, allow_nan=False).encode()
+            elif isinstance(body, str):
+                body = body.encode()
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'")
+            for key, value in (headers or {}).items():
+                self.send_header(key, value)
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(body)
+
+        def body_json(self):
+            size = int(self.headers.get("Content-Length", 0))
+            if size > 65536 or size < 0:
+                raise ValueError("Request JSON terlalu besar.")
+            result = json.loads(self.rfile.read(size) or b"{}")
+            if not isinstance(result, dict):
+                raise ValueError("Request harus berupa objek JSON.")
+            return result
+
+        def dispatch(self):
+            try:
+                host = urlsplit("http://" + self.headers.get("Host", "")).hostname
+                if host not in {"127.0.0.1", "localhost", "::1"}:
+                    return self.respond({"error": "Server hanya menerima akses localhost."}, 403)
+                origin = self.headers.get("Origin")
+                if origin and origin != "http://" + self.headers.get("Host", ""):
+                    return self.respond({"error": "Origin tidak diizinkan."}, 403)
+                url = urlsplit(self.path)
+                path = url.path
+                query = {k: v[-1] for k, v in parse_qs(url.query).items()}
+                if path == "/api/health":
+                    return self.respond({"ok": True, "version": "dashboard-2", "local_only": True})
+                if self.command == "GET" and path == "/api/events":
+                    return self.events()
+                if path == "/api/sessions" and self.command == "GET":
+                    return self.respond(app.store.sessions())
+                if path == "/api/serial/ports" and self.command == "GET":
+                    return self.respond(app.capture.ports())
+                if path == "/api/live" and self.command == "GET":
+                    return self.respond(app.capture.status())
+                if path == "/api/live/start" and self.command == "POST":
+                    data = self.body_json()
+                    name = str(data.get("name") or "")[:120]
+                    duration = float(data["duration"]) if data.get("duration") else None
+                    return self.respond(app.capture.start(data.get("port") or None, name, duration), 201)
+                if path == "/api/live/stop" and self.command == "POST":
+                    self.body_json()
+                    return self.respond(app.capture.stop())
+                if path == "/api/repository/scan" and self.command == "POST":
+                    self.body_json()
+                    return self.respond(app.imports.scan(), 202)
+                if path == "/api/imports" and self.command == "POST":
+                    data = self.body_json()
+                    return self.respond(app.imports.create_upload(str(data.get("name") or "Impor pengujian")[:120]), 201)
+                match = re.fullmatch(r"/api/imports/([a-f0-9]{32})(/complete)?", path)
+                if match and self.command == "PUT" and not match[2]:
+                    app.imports.save_upload(match[1], query.get("name", ""), self.rfile, int(self.headers.get("Content-Length", "0")))
+                    return self.respond(app.imports.job(match[1]))
+                if match and self.command == "POST" and match[2]:
+                    self.body_json()
+                    return self.respond(app.imports.finish_upload(match[1]), 202)
+                match = re.fullmatch(r"/api/jobs/([a-f0-9]{32})", path)
+                if match and self.command == "GET":
+                    return self.respond(app.imports.job(match[1]))
+                match = re.fullmatch(r"/api/sessions/([a-f0-9]{32})(?:/(analysis|records|export))?", path)
+                if match:
+                    sid, operation = match.groups()
+                    session = app.store.session(sid)
+                    if self.command == "PATCH" and operation is None:
+                        data = self.body_json()
+                        name = str(data.get("name") or session["name"])[:120]
+                        metadata = dict(session["metadata"])
+                        if "notes" in data:
+                            metadata["user_notes"] = str(data.get("notes") or "")[:5000]
+                            metadata["notes_origin"] = "USER PROVIDED"
+                        if "map_pins" in data:
+                            metadata["map_pins"] = _sanitize_map_pins(data.get("map_pins"))
+                        app.store.update_session(sid, name=name, metadata=metadata)
+                        return self.respond(app.store.session(sid))
+                    if self.command == "GET":
+                        if operation == "records":
+                            offset = max(0, int(query.get("offset", 0)))
+                            limit = max(1, min(250, int(query.get("limit", 50))))
+                            return self.respond(app.store.records(sid, query, offset, limit))
+                        if operation == "export":
+                            return self.export(sid, query)
+                        return self.respond(app.summary(sid, query) if operation == "analysis" else session)
+                match = re.fullmatch(r"/api/map/tile/([a-z_]+)/(\d{1,2})/(\d+)/(\d+)\.png", path)
+                if match and self.command in {"GET", "HEAD"}:
+                    provider, z, x, y = match[1], int(match[2]), int(match[3]), int(match[4])
+                    raw, mime, cache_state = _fetch_map_tile(app.settings, provider, z, x, y)
+                    if raw is None:
+                        return self.respond(b"", status=204, content_type="image/png", headers={"X-Tile-Cache": cache_state})
+                    return self.respond(raw, content_type=mime, headers={"Cache-Control": "public, max-age=86400", "X-Tile-Cache": cache_state})
+                if path.startswith("/api/"):
+                    return self.respond({"error": "Endpoint tidak ditemukan."}, 404)
+                if self.command not in {"GET", "HEAD"}:
+                    return self.respond({"error": "Metode tidak didukung."}, 405)
+                relative = path.lstrip("/") or "index.html"
+                target = (public / relative).resolve()
+                if not target.is_relative_to(public.resolve()) or not target.is_file():
+                    return self.respond({"error": "File tidak ditemukan."}, 404)
+                kind = mimetypes.guess_type(target)[0] or "application/octet-stream"
+                if target.suffix == ".js":
+                    kind = "text/javascript"
+                return self.respond(target.read_bytes(), content_type=kind + ("; charset=utf-8" if kind.startswith("text/") else ""))
+            except (KeyError, FileNotFoundError) as error:
+                self.respond({"error": str(error)}, 404)
+            except (ValueError, FileExistsError, zipfile_error()) as error:
+                self.close_connection = True
+                self.respond({"error": str(error)}, 400)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                pass
+            except Exception as error:
+                self.close_connection = True
+                self.respond({"error": "Operasi gagal: " + str(error)}, 500)
+
+        def events(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            previous = None
+            try:
+                while not app.stopped.is_set():
+                    live = app.capture.status()
+                    sessions = app.store.sessions()
+                    current = json.dumps({"live": live, "sessions": [{"id": s["id"], "revision": s["revision"]} for s in sessions]}, sort_keys=True)
+                    if current != previous:
+                        self.wfile.write(("event: update\ndata: " + current + "\n\n").encode())
+                        previous = current
+                    else:
+                        self.wfile.write(b": heartbeat\n\n")
+                    self.wfile.flush()
+                    app.stopped.wait(1)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                pass
+            self.close_connection = True
+
+        def export(self, sid, filters):
+            kind = filters.get("format", "json")
+            if kind == "html":
+                return self.respond(report_html(app.summary(sid, filters)), content_type="text/html; charset=utf-8")
+            if kind == "json":
+                return self.respond(app.summary(sid, filters), headers={"Content-Disposition": f'attachment; filename="ugv-{sid[:8]}.json"'})
+            if kind != "csv":
+                raise ValueError("Format ekspor harus CSV, JSON, atau HTML.")
+            output = io.StringIO(newline="")
+            fields = ["record_type", "ugv_boot_id", "node_id", "boot_id", "rx_uptime_ms", "logger_timestamp_local", "status", "seq", "pdr_est_pct", "raw_json"]
+            writer = csv.DictWriter(output, fields)
+            writer.writeheader()
+            for record in app.store.iter_data(sid, filters):
+                record = redact(record)
+                writer.writerow({key: csv_safe(json.dumps(record, ensure_ascii=False) if key == "raw_json" else record.get(key)) for key in fields})
+            return self.respond("\ufeff" + output.getvalue(), content_type="text/csv; charset=utf-8", headers={"Content-Disposition": f'attachment; filename="ugv-{sid[:8]}.csv"'})
+
+        do_GET = do_HEAD = do_POST = do_PUT = do_PATCH = dispatch
+
+    return Handler
+
+
+def zipfile_error():
+    from zipfile import BadZipFile
+    return BadZipFile
+
+
+def serve(port=8765, settings=None, scan=True):
+    app = Application(settings)
+    server = ThreadingHTTPServer(("127.0.0.1", port), make_handler(app))
+    server.daemon_threads = True
+    if scan:
+        app.imports.scan()
+    print(f"SANCHAR: http://127.0.0.1:{server.server_port}", flush=True)
+    print("UART hanya dibuka setelah Anda menekan Mulai monitoring. Ctrl+C untuk berhenti.", flush=True)
+    try:
+        server.serve_forever(poll_interval=0.25)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        app.close()
+        server.server_close()

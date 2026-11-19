@@ -1,0 +1,154 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2609.0589999999997 357.40000000000003" width="2609.0589999999997" height="357.40000000000003" style="--bg:#18181B;--fg:#F4F4F5;--line:#71717A;--muted:#A1A1AA;--surface:#27272A;--border:#3F3F46;background:var(--bg)">
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;display=swap');
+  text { font-family: 'Inter', system-ui, sans-serif; }
+  svg {
+    /* Derived from --bg and --fg (overridable via --line, --accent, etc.) */
+    --_text:          var(--fg);
+    --_text-sec:      var(--muted, color-mix(in srgb, var(--fg) 60%, var(--bg)));
+    --_text-muted:    var(--muted, color-mix(in srgb, var(--fg) 40%, var(--bg)));
+    --_text-faint:    color-mix(in srgb, var(--fg) 25%, var(--bg));
+    --_line:          var(--line, color-mix(in srgb, var(--fg) 50%, var(--bg)));
+    --_arrow:         var(--accent, color-mix(in srgb, var(--fg) 85%, var(--bg)));
+    --_node-fill:     var(--surface, color-mix(in srgb, var(--fg) 3%, var(--bg)));
+    --_node-stroke:   var(--border, color-mix(in srgb, var(--fg) 20%, var(--bg)));
+    --_group-fill:    var(--bg);
+    --_group-hdr:     color-mix(in srgb, var(--fg) 5%, var(--bg));
+    --_inner-stroke:  color-mix(in srgb, var(--fg) 12%, var(--bg));
+    --_key-badge:     color-mix(in srgb, var(--fg) 10%, var(--bg));
+  }
+</style>
+<defs>
+  <marker id="arrowhead" markerWidth="8" markerHeight="5" refX="7" refY="2.5" orient="auto">
+    <polygon points="0 0, 8 2.5, 0 5" fill="var(--_arrow)" stroke="var(--_arrow)" stroke-width="0.75" stroke-linejoin="round" />
+  </marker>
+  <marker id="arrowhead-start" markerWidth="8" markerHeight="5" refX="1" refY="2.5" orient="auto-start-reverse">
+    <polygon points="8 0, 0 2.5, 8 5" fill="var(--_arrow)" stroke="var(--_arrow)" stroke-width="0.75" stroke-linejoin="round" />
+  </marker>
+</defs>
+<g class="subgraph" data-id="WSN" data-label="WSN Nodes (ESP32)">
+  <rect x="40" y="40" width="170.27999999999997" height="277.40000000000003" rx="0" ry="0" fill="var(--_group-fill)" stroke="var(--_node-stroke)" stroke-width="1" />
+  <rect x="40" y="40" width="170.27999999999997" height="28" rx="0" ry="0" fill="var(--_group-hdr)" stroke="var(--_node-stroke)" stroke-width="1" />
+  <text x="52" y="54" font-size="12" font-weight="600" fill="var(--_text-sec)" dy="4.199999999999999">WSN Nodes (ESP32)</text>
+</g>
+<g class="subgraph" data-id="UGV" data-label="UGV · ESP32-S3 (SoftAP .1:5005)">
+  <rect x="408.71399999999994" y="102.35000000000002" width="606.5659999999999" height="215.05" rx="0" ry="0" fill="var(--_group-fill)" stroke="var(--_node-stroke)" stroke-width="1" />
+  <rect x="408.71399999999994" y="102.35000000000002" width="606.5659999999999" height="28" rx="0" ry="0" fill="var(--_group-hdr)" stroke="var(--_node-stroke)" stroke-width="1" />
+  <text x="420.71399999999994" y="116.35000000000002" font-size="12" font-weight="600" fill="var(--_text-sec)" dy="4.199999999999999">UGV · ESP32-S3 (SoftAP .1:5005)</text>
+</g>
+<g class="subgraph" data-id="UAV" data-label="UAV-01 · ESP32 DevKit V1 (RX-Only)">
+  <rect x="1282.024" y="142.72500000000002" width="424.73199999999997" height="130.7" rx="0" ry="0" fill="var(--_group-fill)" stroke="var(--_node-stroke)" stroke-width="1" />
+  <rect x="1282.024" y="142.72500000000002" width="424.73199999999997" height="28" rx="0" ry="0" fill="var(--_group-hdr)" stroke="var(--_node-stroke)" stroke-width="1" />
+  <text x="1294.024" y="156.72500000000002" font-size="12" font-weight="600" fill="var(--_text-sec)" dy="4.199999999999999">UAV-01 · ESP32 DevKit V1 (RX-Only)</text>
+</g>
+<g class="subgraph" data-id="DASH" data-label="SANCHAR Dashboard (127.0.0.1:8765)">
+  <rect x="1880.2419999999997" y="98.625" width="688.8169999999999" height="113.80000000000001" rx="0" ry="0" fill="var(--_group-fill)" stroke="var(--_node-stroke)" stroke-width="1" />
+  <rect x="1880.2419999999997" y="98.625" width="688.8169999999999" height="28" rx="0" ry="0" fill="var(--_group-hdr)" stroke="var(--_node-stroke)" stroke-width="1" />
+  <text x="1892.2419999999997" y="112.625" font-size="12" font-weight="600" fill="var(--_text-sec)" dy="4.199999999999999">SANCHAR Dashboard (127.0.0.1:8765)</text>
+</g>
+<polyline class="edge" data-from="N1" data-to="UDP" data-style="solid" data-arrow-start="false" data-arrow-end="true" data-label="Wi-Fi SoftAP UDP" points="172.4205,192.70000000000002 424.71399999999994,192.70000000000002" fill="none" stroke="var(--_line)" stroke-width="1" marker-end="url(#arrowhead)" />
+<polyline class="edge" data-from="N2" data-to="UDP" data-style="solid" data-arrow-start="false" data-arrow-end="true" data-label="Wi-Fi SoftAP UDP" points="216.13949999999994,274.5 252.27999999999997,274.5 252.27999999999997,250.25000000000003 390.71399999999994,250.25000000000003 390.71399999999994,206.15 424.71399999999994,206.15" fill="none" stroke="var(--_line)" stroke-width="1" marker-end="url(#arrowhead)" />
+<polyline class="edge" data-from="N3" data-to="UDP" data-style="solid" data-arrow-start="false" data-arrow-end="true" data-label="Wi-Fi SoftAP UDP" points="191.68649999999997,110.9 252.27999999999997,110.9 252.27999999999997,125.22500000000001 390.71399999999994,125.22500000000001 390.71399999999994,179.25 424.71399999999994,179.25" fill="none" stroke="var(--_line)" stroke-width="1" marker-end="url(#arrowhead)" />
+<polyline class="edge" data-from="SIKTX" data-to="SIKRX" data-style="solid" data-arrow-start="false" data-arrow-end="true" data-label="SiK 433 MHz · NetID 80
+64k ECC=1 · @SIK|CRC32|JSON" points="999.2799999999999,192.70000000000002 1057.2799999999997,192.70000000000002 1057.2799999999997,222.07500000000002 1298.024,222.07500000000002" fill="none" stroke="var(--_line)" stroke-width="1" marker-end="url(#arrowhead)" />
+<polyline class="edge" data-from="UDP" data-to="CAP" data-style="dotted" data-arrow-start="false" data-arrow-end="true" data-label="USB 115200
+TELEMETRY_JSON / SYSTEM_JSON" points="577.814,179.25 589.814,179.25 589.814,146.35000000000002 1264.024,146.35000000000002 1264.024,97.12500000000003 1862.2419999999997,97.12500000000003 1862.2419999999997,160.55833333333334 1896.2419999999997,160.55833333333334" fill="none" stroke="var(--_line)" stroke-width="1" stroke-dasharray="4 4" marker-end="url(#arrowhead)" />
+<polyline class="edge" data-from="UQOS" data-to="CAP" data-style="dotted" data-arrow-start="false" data-arrow-end="true" data-label="USB 115200
+UAV_JSON" points="1690.7559999999999,222.07500000000002 1862.2419999999997,222.07500000000002 1862.2419999999997,178.49166666666667 1896.2419999999997,178.49166666666667" fill="none" stroke="var(--_line)" stroke-width="1" stroke-dasharray="4 4" marker-end="url(#arrowhead)" />
+<polyline class="edge" data-from="UDP" data-to="BUF" data-style="solid" data-arrow-start="false" data-arrow-end="true" points="577.814,192.70000000000002 625.814,192.70000000000002" fill="none" stroke="var(--_line)" stroke-width="1" marker-end="url(#arrowhead)" />
+<polyline class="edge" data-from="BUF" data-to="SIKTX" data-style="solid" data-arrow-start="false" data-arrow-end="true" points="807.0719999999999,192.70000000000002 855.0719999999999,192.70000000000002" fill="none" stroke="var(--_line)" stroke-width="1" marker-end="url(#arrowhead)" />
+<polyline class="edge" data-from="UDP" data-to="SD" data-style="solid" data-arrow-start="false" data-arrow-end="true" points="577.814,206.15 589.814,206.15 589.814,274.5 625.814,274.5" fill="none" stroke="var(--_line)" stroke-width="1" marker-end="url(#arrowhead)" />
+<polyline class="edge" data-from="SIKRX" data-to="UQOS" data-style="solid" data-arrow-start="false" data-arrow-end="true" points="1454.088,222.07500000000002 1502.088,222.07500000000002" fill="none" stroke="var(--_line)" stroke-width="1" marker-end="url(#arrowhead)" />
+<polyline class="edge" data-from="CAP" data-to="DB" data-style="solid" data-arrow-start="false" data-arrow-end="true" points="2115.2909999999997,169.525 2163.2909999999997,169.525" fill="none" stroke="var(--_line)" stroke-width="1" marker-end="url(#arrowhead)" />
+<polyline class="edge" data-from="DB" data-to="UI" data-style="solid" data-arrow-start="false" data-arrow-end="true" points="2317.8729999999996,169.525 2365.8729999999996,169.525" fill="none" stroke="var(--_line)" stroke-width="1" marker-end="url(#arrowhead)" />
+<g class="edge-label" data-from="N1" data-to="UDP" data-label="Wi-Fi SoftAP UDP">
+  <rect x="260.28" y="176.70000000000002" width="98.434" height="30.3" rx="2" ry="2" fill="var(--bg)" stroke="var(--_inner-stroke)" stroke-width="1" />
+  <text x="309.49699999999996" y="191.85000000000002" text-anchor="middle" font-size="11" font-weight="400" fill="var(--_text-sec)" dy="3.8499999999999996">Wi-Fi SoftAP UDP</text>
+</g>
+<g class="edge-label" data-from="N2" data-to="UDP" data-label="Wi-Fi SoftAP UDP">
+  <rect x="260.28" y="234.25000000000003" width="98.434" height="30.3" rx="2" ry="2" fill="var(--bg)" stroke="var(--_inner-stroke)" stroke-width="1" />
+  <text x="309.49699999999996" y="249.40000000000003" text-anchor="middle" font-size="11" font-weight="400" fill="var(--_text-sec)" dy="3.8499999999999996">Wi-Fi SoftAP UDP</text>
+</g>
+<g class="edge-label" data-from="N3" data-to="UDP" data-label="Wi-Fi SoftAP UDP">
+  <rect x="260.28" y="109.22500000000001" width="98.434" height="30.3" rx="2" ry="2" fill="var(--bg)" stroke="var(--_inner-stroke)" stroke-width="1" />
+  <text x="309.49699999999996" y="124.37500000000001" text-anchor="middle" font-size="11" font-weight="400" fill="var(--_text-sec)" dy="3.8499999999999996">Wi-Fi SoftAP UDP</text>
+</g>
+<g class="edge-label" data-from="SIKTX" data-to="SIKRX" data-label="SiK 433 MHz · NetID 80
+64k ECC=1 · @SIK|CRC32|JSON">
+  <rect x="1065.28" y="199.075" width="166.74399999999997" height="44.6" rx="2" ry="2" fill="var(--bg)" stroke="var(--_inner-stroke)" stroke-width="1" />
+  <text x="1148.652" y="221.375" text-anchor="middle" font-size="11" font-weight="400" fill="var(--_text-sec)"><tspan x="1148.652" dy="-3.3000000000000007">SiK 433 MHz · NetID 80</tspan><tspan x="1148.652" dy="14.3">64k ECC=1 · @SIK|CRC32|JSON</tspan></text>
+</g>
+<g class="edge-label" data-from="UDP" data-to="CAP" data-label="USB 115200
+TELEMETRY_JSON / SYSTEM_JSON">
+  <rect x="1626.6699999999996" y="74.125" width="203.57199999999997" height="44.6" rx="2" ry="2" fill="var(--bg)" stroke="var(--_inner-stroke)" stroke-width="1" />
+  <text x="1728.4559999999997" y="96.425" text-anchor="middle" font-size="11" font-weight="400" fill="var(--_text-sec)"><tspan x="1728.4559999999997" dy="-3.3000000000000007">USB 115200</tspan><tspan x="1728.4559999999997" dy="14.3">TELEMETRY_JSON / SYSTEM_JSON</tspan></text>
+</g>
+<g class="edge-label" data-from="UQOS" data-to="CAP" data-label="USB 115200
+UAV_JSON">
+  <rect x="1756.7559999999999" y="199.07500000000002" width="73.48599999999999" height="44.6" rx="2" ry="2" fill="var(--bg)" stroke="var(--_inner-stroke)" stroke-width="1" />
+  <text x="1793.4989999999998" y="221.37500000000003" text-anchor="middle" font-size="11" font-weight="400" fill="var(--_text-sec)"><tspan x="1793.4989999999998" dy="-3.3000000000000007">USB 115200</tspan><tspan x="1793.4989999999998" dy="14.3">UAV_JSON</tspan></text>
+</g>
+<g class="node" data-id="N1" data-label="N1 · SHM
+.11:4210" data-shape="rectangle">
+  <rect x="77.85949999999998" y="165.8" width="94.561" height="53.800000000000004" rx="0" ry="0" fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="0.75" />
+  <text x="125.13999999999999" y="192.70000000000002" text-anchor="middle" font-size="13" font-weight="500" fill="var(--_text)"><tspan x="125.13999999999999" dy="-3.9000000000000012">N1 · SHM</tspan><tspan x="125.13999999999999" dy="16.900000000000002">.11:4210</tspan></text>
+</g>
+<g class="node" data-id="N2" data-label="N2 · STABILITY
+.12:4211" data-shape="rectangle">
+  <rect x="77.85949999999998" y="247.60000000000002" width="138.27999999999997" height="53.800000000000004" rx="0" ry="0" fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="0.75" />
+  <text x="146.99949999999995" y="274.5" text-anchor="middle" font-size="13" font-weight="500" fill="var(--_text)"><tspan x="146.99949999999995" dy="-3.9000000000000012">N2 · STABILITY</tspan><tspan x="146.99949999999995" dy="16.900000000000002">.12:4211</tspan></text>
+</g>
+<g class="node" data-id="N3" data-label="N3 · VICTIM
+.13:4212" data-shape="rectangle">
+  <rect x="77.85949999999998" y="84" width="113.827" height="53.800000000000004" rx="0" ry="0" fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="0.75" />
+  <text x="134.77299999999997" y="110.9" text-anchor="middle" font-size="13" font-weight="500" fill="var(--_text)"><tspan x="134.77299999999997" dy="-3.9000000000000012">N3 · VICTIM</tspan><tspan x="134.77299999999997" dy="16.900000000000002">.13:4212</tspan></text>
+</g>
+<g class="node" data-id="UDP" data-label="UDP RX + QoS
+SequenceTracker" data-shape="rectangle">
+  <rect x="424.71399999999994" y="165.8" width="153.1" height="53.800000000000004" rx="0" ry="0" fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="0.75" />
+  <text x="501.26399999999995" y="192.70000000000002" text-anchor="middle" font-size="13" font-weight="500" fill="var(--_text)"><tspan x="501.26399999999995" dy="-3.9000000000000012">UDP RX + QoS</tspan><tspan x="501.26399999999995" dy="16.900000000000002">SequenceTracker</tspan></text>
+</g>
+<g class="node" data-id="BUF" data-label="Latest-State RAM Buffer
+latestNodeStates[0..2]" data-shape="rectangle">
+  <rect x="625.814" y="165.8" width="181.25799999999998" height="53.800000000000004" rx="0" ry="0" fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="0.75" />
+  <text x="716.443" y="192.70000000000002" text-anchor="middle" font-size="13" font-weight="500" fill="var(--_text)"><tspan x="716.443" dy="-3.9000000000000012">Latest-State RAM Buffer</tspan><tspan x="716.443" dy="16.900000000000002">latestNodeStates[0..2]</tspan></text>
+</g>
+<g class="node" data-id="SD" data-label="MicroSD Queue
+SPI2 GPIO10-13" data-shape="rectangle">
+  <rect x="625.814" y="247.60000000000002" width="135.31599999999997" height="53.800000000000004" rx="0" ry="0" fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="0.75" />
+  <text x="693.472" y="274.5" text-anchor="middle" font-size="13" font-weight="500" fill="var(--_text)"><tspan x="693.472" dy="-3.9000000000000012">MicroSD Queue</tspan><tspan x="693.472" dy="16.900000000000002">SPI2 GPIO10-13</tspan></text>
+</g>
+<g class="node" data-id="SIKTX" data-label="SiK Paced TX
+UART1 TX17/RX18
+57600 · &gt;=350ms" data-shape="rectangle">
+  <rect x="855.0719999999999" y="157.35000000000002" width="144.20799999999997" height="70.7" rx="0" ry="0" fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="0.75" />
+  <text x="927.1759999999999" y="192.70000000000002" text-anchor="middle" font-size="13" font-weight="500" fill="var(--_text)"><tspan x="927.1759999999999" dy="-12.350000000000001">SiK Paced TX</tspan><tspan x="927.1759999999999" dy="16.900000000000002">UART1 TX17/RX18</tspan><tspan x="927.1759999999999" dy="16.900000000000002">57600 · &gt;=350ms</tspan></text>
+</g>
+<g class="node" data-id="SIKRX" data-label="SiK RX + CRC-32
+UART2 TX17/RX18
+57600 · 4KB RX buf" data-shape="rectangle">
+  <rect x="1298.024" y="186.72500000000002" width="156.064" height="70.7" rx="0" ry="0" fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="0.75" />
+  <text x="1376.0559999999998" y="222.07500000000002" text-anchor="middle" font-size="13" font-weight="500" fill="var(--_text)"><tspan x="1376.0559999999998" dy="-12.350000000000001">SiK RX + CRC-32</tspan><tspan x="1376.0559999999998" dy="16.900000000000002">UART2 TX17/RX18</tspan><tspan x="1376.0559999999998" dy="16.900000000000002">57600 · 4KB RX buf</tspan></text>
+</g>
+<g class="node" data-id="UQOS" data-label="SiK QoS Engine
+PDR · PLR · Throughput
+IAT · Jitter · Link State" data-shape="rectangle">
+  <rect x="1502.088" y="186.72500000000002" width="188.66799999999995" height="70.7" rx="0" ry="0" fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="0.75" />
+  <text x="1596.422" y="222.07500000000002" text-anchor="middle" font-size="13" font-weight="500" fill="var(--_text)"><tspan x="1596.422" dy="-12.350000000000001">SiK QoS Engine</tspan><tspan x="1596.422" dy="16.900000000000002">PDR · PLR · Throughput</tspan><tspan x="1596.422" dy="16.900000000000002">IAT · Jitter · Link State</tspan></text>
+</g>
+<g class="node" data-id="CAP" data-label="CaptureService
+UGV COM + Optional UAV COM" data-shape="rectangle">
+  <rect x="1896.2419999999997" y="142.625" width="219.04899999999998" height="53.800000000000004" rx="0" ry="0" fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="0.75" />
+  <text x="2005.7664999999997" y="169.525" text-anchor="middle" font-size="13" font-weight="500" fill="var(--_text)"><tspan x="2005.7664999999997" dy="-3.9000000000000012">CaptureService</tspan><tspan x="2005.7664999999997" dy="16.900000000000002">UGV COM + Optional UAV COM</tspan></text>
+</g>
+<g class="node" data-id="DB" data-label="SQLite + Archive
+results/raw_data/..." data-shape="rectangle">
+  <rect x="2163.2909999999997" y="142.625" width="154.582" height="53.800000000000004" rx="0" ry="0" fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="0.75" />
+  <text x="2240.582" y="169.525" text-anchor="middle" font-size="13" font-weight="500" fill="var(--_text)"><tspan x="2240.582" dy="-3.9000000000000012">SQLite + Archive</tspan><tspan x="2240.582" dy="16.900000000000002">results/raw_data/...</tspan></text>
+</g>
+<g class="node" data-id="UI" data-label="Impeccable UI
+Real Link + QoS Highlight" data-shape="rectangle">
+  <rect x="2365.8729999999996" y="142.625" width="187.18599999999992" height="53.800000000000004" rx="0" ry="0" fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="0.75" />
+  <text x="2459.4659999999994" y="169.525" text-anchor="middle" font-size="13" font-weight="500" fill="var(--_text)"><tspan x="2459.4659999999994" dy="-3.9000000000000012">Impeccable UI</tspan><tspan x="2459.4659999999994" dy="16.900000000000002">Real Link + QoS Highlight</tspan></text>
+</g>
+</svg>

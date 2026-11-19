@@ -1,0 +1,4172 @@
+
+#include <Arduino.h>
+#include <WiFi.h>
+#include <WiFiUdp.h>
+#include <ArduinoJson.h>
+#include <esp_wifi.h>
+#include <esp_idf_version.h>
+#include <math.h>
+#include <string.h>
+#include <SPI.h>
+#include <SD.h>
+#include <esp_system.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/queue.h>
+#include <freertos/task.h>
+
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 0, 0)
+    #include <esp_wifi_ap_get_sta_list.h>
+#else
+    #include <esp_netif_sta_list.h>
+#endif
+
+#include <lwip/ip4_addr.h>
+
+
+// =====================================================
+// 1. CONFIGURATION
+// =====================================================
+
+namespace Config {
+
+    const char* AP_SSID = "UGV_CLUSTER_01";
+    const char* AP_PASSWORD = "change-me-local";
+
+    const IPAddress AP_IP(192, 168, 11, 1);
+    const IPAddress GATEWAY(192, 168, 11, 1);
+    const IPAddress SUBNET(255, 255, 255, 0);
+
+    constexpr uint8_t AP_CHANNEL = 6;
+    constexpr uint8_t MAX_STATIONS = 4;
+
+    constexpr uint16_t UDP_PORT = 5005;
+
+    constexpr size_t MAX_UDP_PAYLOAD = 512;
+
+    constexpr uint32_t SEQUENCE_WINDOW = 32;
+
+    struct NodeConfig {
+        uint8_t nodeId;
+        const char* name;
+        IPAddress ip;
+        uint16_t sourcePort;
+    };
+
+    const NodeConfig NODES[] = {
+
+        {
+            1,
+            "SHM",
+            IPAddress(192, 168, 11, 11),
+            4210
+        },
+
+        {
+            2,
+            "STABILITY",
+            IPAddress(192, 168, 11, 12),
+            4211
+        },
+
+        {
+            3,
+            "VICTIM",
+            IPAddress(192, 168, 11, 13),
+            4212
+        }
+
+    };
+
+    constexpr size_t NODE_COUNT = 3;
+
+    // Periodic AP-side station monitoring and cached telemetry freshness.
+    constexpr uint32_t WIFI_MONITOR_INTERVAL_MS = 1000;
+    constexpr uint32_t DATA_STALE_TIMEOUT_MS = 3000;
+    constexpr uint8_t ZONE_CONFIRM_POLLS = 2;
+    constexpr float RSSI_EMA_ALPHA = 0.25f;
+    constexpr int MIN_USABLE_RSSI_DBM = -80;
+}
+
+
+// =====================================================
+// 2. GLOBAL VARIABLES
+// =====================================================
+
+WiFiUDP udp;
+
+char rxBuffer[Config::MAX_UDP_PAYLOAD + 1];
+
+bool softAPReady = false;
+bool udpReady = false;
+
+uint64_t totalRxDatagrams = 0;
+uint64_t totalInvalidDatagrams = 0;
+
+
+// =====================================================
+// 3. SEQUENCE TRACKER
+// =====================================================
+
+class SequenceTracker {
+
+public:
+
+    enum class Result {
+        FIRST,
+        IN_ORDER,
+        OUT_OF_ORDER_NEW,
+        DUPLICATE,
+        OUTSIDE_WINDOW
+    };
+
+private:
+
+    bool initialized = false;
+
+    uint32_t firstSeq = 0;
+    uint32_t highestSeqValue = 0;
+
+    uint32_t bitmap = 0;
+
+    uint64_t uniqueCount = 0;
+    uint64_t duplicateCount = 0;
+    uint64_t outOfOrderCount = 0;
+    uint64_t outsideWindowCount = 0;
+
+public:
+
+    void reset() {
+
+        initialized = false;
+
+        firstSeq = 0;
+        highestSeqValue = 0;
+
+        bitmap = 0;
+
+        uniqueCount = 0;
+        duplicateCount = 0;
+        outOfOrderCount = 0;
+        outsideWindowCount = 0;
+    }
+
+
+    Result observe(uint32_t seq) {
+
+        if (!initialized) {
+
+            initialized = true;
+
+            firstSeq = seq;
+            highestSeqValue = seq;
+
+            bitmap = 1U;
+
+            uniqueCount++;
+
+            return Result::FIRST;
+        }
+
+
+        if (seq > highestSeqValue) {
+
+            const uint32_t delta =
+                seq - highestSeqValue;
+
+            if (delta >= Config::SEQUENCE_WINDOW) {
+
+                bitmap = 1U;
+
+            } else {
+
+                bitmap = (bitmap << delta) | 1U;
+            }
+
+            highestSeqValue = seq;
+
+            uniqueCount++;
+
+            return Result::IN_ORDER;
+        }
+
+
+        const uint32_t age =
+            highestSeqValue - seq;
+
+
+        if (age >= Config::SEQUENCE_WINDOW) {
+
+            outsideWindowCount++;
+
+            return Result::OUTSIDE_WINDOW;
+        }
+
+
+        const uint32_t mask =
+            (1UL << age);
+
+
+        if ((bitmap & mask) != 0U) {
+
+            duplicateCount++;
+
+            return Result::DUPLICATE;
+        }
+
+
+        bitmap |= mask;
+
+        if (seq < firstSeq) {
+
+            firstSeq = seq;
+        }
+
+        uniqueCount++;
+
+        outOfOrderCount++;
+
+        return Result::OUT_OF_ORDER_NEW;
+    }
+
+
+    uint32_t firstSequence() const {
+
+        return firstSeq;
+    }
+
+
+    uint32_t highestSeq() const {
+
+        return highestSeqValue;
+    }
+
+
+    uint64_t expectedPackets() const {
+
+        if (!initialized) {
+            return 0;
+        }
+
+        return
+            static_cast<uint64_t>(
+                highestSeqValue - firstSeq
+            ) + 1ULL;
+    }
+
+
+    uint64_t uniqueRx() const {
+
+        return uniqueCount;
+    }
+
+
+    uint64_t duplicates() const {
+
+        return duplicateCount;
+    }
+
+
+    uint64_t outOfOrder() const {
+
+        return outOfOrderCount;
+    }
+
+
+    uint64_t outsideWindow() const {
+
+        return outsideWindowCount;
+    }
+
+
+    uint64_t missing() const {
+
+        const uint64_t expected =
+            expectedPackets();
+
+        if (expected >= uniqueCount) {
+            return expected - uniqueCount;
+        }
+
+        return 0;
+    }
+};
+
+
+// =====================================================
+// 4. PER-NODE STATE
+// =====================================================
+
+struct NodeState {
+
+    SequenceTracker sequence;
+
+    uint64_t rxDatagrams = 0;
+    uint64_t invalidDatagrams = 0;
+
+    bool hasBootId = false;
+
+    char bootId[17] = {0};
+
+    uint32_t sessionIndex = 0;
+
+    uint64_t uniquePayloadBytes = 0;
+
+    bool hasFirstValidPacket = false;
+
+    uint32_t firstValidRxMs = 0;
+
+    bool hasLastUniqueRx = false;
+
+    uint32_t lastUniqueRxMs = 0;
+
+    bool hasPreviousIat = false;
+
+    float previousIatMs = 0.0f;
+
+
+    void startNewSession(const char* newBootId) {
+
+        strncpy(
+            bootId,
+            newBootId,
+            sizeof(bootId) - 1
+        );
+
+        bootId[16] = '\0';
+
+        hasBootId = true;
+
+        sessionIndex++;
+
+        sequence.reset();
+
+        uniquePayloadBytes = 0;
+
+        hasFirstValidPacket = false;
+
+        firstValidRxMs = 0;
+
+        hasLastUniqueRx = false;
+
+        lastUniqueRxMs = 0;
+
+        hasPreviousIat = false;
+
+        previousIatMs = 0.0f;
+    }
+};
+
+
+NodeState nodeStates[Config::NODE_COUNT];
+
+enum class NodeDataState : uint8_t {
+    UNAVAILABLE = 0,
+    AVAILABLE = 1,
+    STALE = 2
+};
+
+struct LatestNodeState {
+    bool hasData = false;
+    char bootId[17] = {0};
+    uint32_t latestSeq = 0;
+    uint32_t stateVersion = 0;
+    uint32_t lastRxUptimeMs = 0;
+    uint16_t payloadLength = 0;
+    char payloadJson[Config::MAX_UDP_PAYLOAD + 1] = {0};
+    char decisionLabel[64] = {0};
+    float decisionScore = 0.0f;
+};
+
+struct WifiNodeMonitorState {
+    bool associated = false;
+    bool rssiValid = false;
+    int rssiDbm = -127;
+    bool rssiEmaInitialized = false;
+    float rssiEmaDbm = 0.0f;
+};
+
+LatestNodeState latestNodeStates[Config::NODE_COUNT];
+WifiNodeMonitorState wifiNodeMonitorStates[Config::NODE_COUNT];
+
+bool wifiMonitorOk = false;
+uint32_t wifiMonitorStationCount = 0;
+uint32_t lastWifiMonitorMs = 0;
+
+constexpr uint8_t UNKNOWN_ZONE_ID = 255;
+uint8_t currentZoneId = UNKNOWN_ZONE_ID;
+uint8_t candidateZoneId = UNKNOWN_ZONE_ID;
+uint8_t candidateZonePolls = 0;
+
+NodeDataState lastReportedDataState[Config::NODE_COUNT] = {
+    NodeDataState::UNAVAILABLE,
+    NodeDataState::UNAVAILABLE,
+    NodeDataState::UNAVAILABLE
+};
+
+
+// =====================================================
+// 5. MICROSD CONFIGURATION
+// =====================================================
+
+namespace SDConfig {
+
+    constexpr int CS_PIN   = 10;
+    constexpr int SCK_PIN  = 12;
+    constexpr int MISO_PIN = 13;
+    constexpr int MOSI_PIN = 11;
+
+    constexpr uint32_t SPI_FREQUENCY_HZ = 4000000;
+
+    constexpr size_t MAX_RECORD_SIZE = 4096;
+
+    constexpr UBaseType_t QUEUE_LENGTH = 12;
+
+    constexpr uint32_t MAX_TELEMETRY_FILE_BYTES =
+        5UL * 1024UL * 1024UL;
+
+    constexpr uint32_t MAX_SYSTEM_FILE_BYTES =
+        5UL * 1024UL * 1024UL;
+
+    constexpr uint32_t SD_RETRY_INTERVAL_MS = 5000;
+
+    constexpr uint32_t SD_STATUS_INTERVAL_MS = 10000;
+}
+
+
+// =====================================================
+// 5B. SIK RADIO TELEMETRY CONFIGURATION (UART1)
+// =====================================================
+
+namespace SiKConfig {
+
+    const char* UGV_ID = "UGV-01";
+
+    // Holybro SiK Telemetry Radio 433 MHz (S0..S15 profile)
+    // S0:FORMAT=26, S1:SERIAL_SPEED=57, S2:AIR_SPEED=64, S3:NETID=80,
+    // S4:TXPOWER=20, S5:ECC=1, S6:MAVLINK=0, S7:OPPRESEND=1,
+    // S8:MIN_FREQ=433050, S9:MAX_FREQ=434800, S10:NUM_CHANNELS=20,
+    // S11:DUTY_CYCLE=100, S12:LBT_RSSI=0, S13:MANCHESTER=0,
+    // S14:RTSCTS=0, S15:MAX_WINDOW=131
+    constexpr uint32_t UART_BAUD = 57600;
+    constexpr int TX_PIN = 17;
+    constexpr int RX_PIN = 18;
+    constexpr size_t TX_BUFFER_BYTES = 2048;
+    constexpr size_t RX_BUFFER_BYTES = 1024;
+
+    constexpr size_t MAX_JSON_PAYLOAD = 640;
+    constexpr size_t MAX_FRAME_BYTES = 704;
+
+    // Pacing prevents overflowing SiK TX buffer under S5:ECC=1 and S14:RTSCTS=0.
+    constexpr uint32_t MIN_TX_INTERVAL_MS = 400;
+    constexpr uint32_t HEARTBEAT_INTERVAL_MS = 2000;
+    constexpr uint32_t STATUS_EMIT_INTERVAL_MS = 5000;
+
+    constexpr uint8_t FORMAT_VER = 26;
+    constexpr uint8_t SERIAL_SPEED_PARAM = 57;
+    constexpr uint16_t AIR_SPEED_KBPS = 64;
+    constexpr uint8_t NET_ID = 80;
+    constexpr uint8_t TX_POWER_DBM = 20;
+    constexpr bool ECC_ENABLED = true;
+    constexpr uint8_t MAVLINK_MODE = 0;
+    constexpr bool OPPRESEND_ENABLED = true;
+    constexpr uint32_t MIN_FREQ_KHZ = 433050;
+    constexpr uint32_t MAX_FREQ_KHZ = 434800;
+    constexpr uint8_t NUM_CHANNELS = 20;
+    constexpr uint8_t DUTY_CYCLE_PCT = 100;
+    constexpr uint8_t LBT_RSSI = 0;
+    constexpr bool MANCHESTER_ENABLED = false;
+    constexpr bool RTSCTS_ENABLED = false;
+    constexpr uint8_t MAX_WINDOW_MS = 131;
+}
+
+
+struct SiKForwarderState {
+    bool ready = false;
+    uint32_t seq = 0;
+    uint64_t txOkCount = 0;
+    uint64_t txDeferredCount = 0;
+    uint64_t txErrorCount = 0;
+    uint64_t txBytesTotal = 0;
+    bool hasFirstTx = false;
+    uint32_t firstTxMs = 0;
+    uint32_t lastTxMs = 0;
+    uint32_t lastStatusEmitMs = 0;
+    uint32_t lastForwardedVersion[Config::NODE_COUNT] = {0, 0, 0};
+    size_t roundRobinCursor = 0;
+    uint32_t txPauseUntilMs = 0;
+};
+
+SiKForwarderState sikState;
+
+
+enum class SDRecordType : uint8_t {
+
+    TELEMETRY = 1,
+
+    SYSTEM = 2
+
+};
+
+
+struct SDQueueRecord {
+
+    SDRecordType type;
+
+    char json[SDConfig::MAX_RECORD_SIZE];
+
+};
+
+
+QueueHandle_t sdQueue = nullptr;
+
+volatile bool sdReady = false;
+
+volatile bool sdWriterTaskStarted = false;
+
+uint32_t sdQueueDropped = 0;
+
+uint32_t sdWriteErrors = 0;
+
+char ugvBootId[17] = {0};
+
+String currentRunDirectory;
+
+uint32_t telemetryFileIndex = 1;
+uint32_t systemFileIndex = 1;
+
+uint32_t lastSDStatusMs = 0;
+
+portMUX_TYPE sdCounterMux = portMUX_INITIALIZER_UNLOCKED;
+
+
+// =====================================================
+// 6. MICROSD COUNTER HELPERS
+// =====================================================
+
+void incrementSDQueueDropped() {
+
+    portENTER_CRITICAL(&sdCounterMux);
+
+    sdQueueDropped++;
+
+    portEXIT_CRITICAL(&sdCounterMux);
+}
+
+
+void incrementSDWriteErrors() {
+
+    portENTER_CRITICAL(&sdCounterMux);
+
+    sdWriteErrors++;
+
+    portEXIT_CRITICAL(&sdCounterMux);
+}
+
+
+uint32_t getSDQueueDropped() {
+
+    uint32_t value;
+
+    portENTER_CRITICAL(&sdCounterMux);
+
+    value = sdQueueDropped;
+
+    portEXIT_CRITICAL(&sdCounterMux);
+
+    return value;
+}
+
+
+uint32_t getSDWriteErrors() {
+
+    uint32_t value;
+
+    portENTER_CRITICAL(&sdCounterMux);
+
+    value = sdWriteErrors;
+
+    portEXIT_CRITICAL(&sdCounterMux);
+
+    return value;
+}
+
+
+// =====================================================
+// 7. UGV BOOT ID
+// =====================================================
+
+void generateUGVBootId() {
+
+    const uint32_t randomHigh = esp_random();
+
+    const uint32_t randomLow = esp_random();
+
+    snprintf(
+        ugvBootId,
+        sizeof(ugvBootId),
+        "%08lX%08lX",
+        static_cast<unsigned long>(randomHigh),
+        static_cast<unsigned long>(randomLow)
+    );
+
+    currentRunDirectory =
+        String("/UGV/runs/run_") + ugvBootId;
+}
+
+
+// =====================================================
+// 8. STORAGE DIRECTORY
+// =====================================================
+
+bool ensureDirectory(const char* path) {
+
+    if (SD.exists(path)) {
+        return true;
+    }
+
+    return SD.mkdir(path);
+}
+
+
+bool createStorageDirectories() {
+
+    if (!ensureDirectory("/UGV")) {
+        return false;
+    }
+
+    if (!ensureDirectory("/UGV/runs")) {
+        return false;
+    }
+
+    if (!SD.exists(currentRunDirectory.c_str())) {
+
+        if (!SD.mkdir(currentRunDirectory.c_str())) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+
+// =====================================================
+// 9. RUN MANIFEST
+// =====================================================
+
+bool createRunManifest() {
+
+    const String path =
+        currentRunDirectory + "/manifest.json";
+
+    if (SD.exists(path.c_str())) {
+        return true;
+    }
+
+    JsonDocument manifest;
+
+    manifest["schema_version"] = 1;
+
+    manifest["record_type"] = "run_manifest";
+
+    manifest["run_id"] =
+        String("run_") + ugvBootId;
+
+    manifest["ugv_boot_id"] = ugvBootId;
+
+    manifest["storage_mode"] = "FULL_LOG";
+
+    manifest["udp_port"] = Config::UDP_PORT;
+
+    manifest["ap_ssid"] = Config::AP_SSID;
+
+    manifest["ap_ip"] = Config::AP_IP.toString();
+
+    manifest["started_uptime_ms"] = millis();
+
+    manifest["sd_cs_gpio"] = SDConfig::CS_PIN;
+
+    manifest["sd_sck_gpio"] = SDConfig::SCK_PIN;
+
+    manifest["sd_miso_gpio"] = SDConfig::MISO_PIN;
+
+    manifest["sd_mosi_gpio"] = SDConfig::MOSI_PIN;
+
+    manifest["wifi_monitor_interval_ms"] =
+        Config::WIFI_MONITOR_INTERVAL_MS;
+    manifest["data_stale_timeout_ms"] =
+        Config::DATA_STALE_TIMEOUT_MS;
+    manifest["zone_confirm_polls"] =
+        Config::ZONE_CONFIRM_POLLS;
+    manifest["rssi_ema_alpha"] =
+        Config::RSSI_EMA_ALPHA;
+    manifest["min_usable_rssi_dbm"] =
+        Config::MIN_USABLE_RSSI_DBM;
+    manifest["qos_basis"] = "TX_OK_SEQUENCE_WINDOW";
+    manifest["sik_ugv_id"] = SiKConfig::UGV_ID;
+    manifest["sik_baud"] = SiKConfig::UART_BAUD;
+    manifest["sik_tx_gpio"] = SiKConfig::TX_PIN;
+    manifest["sik_rx_gpio"] = SiKConfig::RX_PIN;
+    manifest["sik_netid"] = SiKConfig::NET_ID;
+    manifest["sik_air_speed_kbps"] = SiKConfig::AIR_SPEED_KBPS;
+    manifest["sik_tx_power_dbm"] = SiKConfig::TX_POWER_DBM;
+    manifest["sik_ecc"] = SiKConfig::ECC_ENABLED;
+    manifest["sik_mavlink"] = SiKConfig::MAVLINK_MODE;
+    manifest["sik_oppresend"] = SiKConfig::OPPRESEND_ENABLED;
+    manifest["sik_rtscts"] = SiKConfig::RTSCTS_ENABLED;
+    manifest["sik_min_freq_khz"] = SiKConfig::MIN_FREQ_KHZ;
+    manifest["sik_max_freq_khz"] = SiKConfig::MAX_FREQ_KHZ;
+    manifest["sik_num_channels"] = SiKConfig::NUM_CHANNELS;
+    manifest["sik_max_window_ms"] = SiKConfig::MAX_WINDOW_MS;
+
+    String json;
+
+    serializeJson(manifest, json);
+
+    File file = SD.open(
+        path.c_str(),
+        FILE_WRITE
+    );
+
+    if (!file) {
+        return false;
+    }
+
+    const size_t written = file.println(json);
+
+    file.flush();
+
+    file.close();
+
+    return written > 0;
+}
+
+
+// =====================================================
+// 10. MICROSD MOUNT
+// =====================================================
+
+bool mountStorageCard() {
+
+    if (!SD.begin(
+        SDConfig::CS_PIN,
+        SPI,
+        SDConfig::SPI_FREQUENCY_HZ
+    )) {
+
+        return false;
+    }
+
+    if (!createStorageDirectories()) {
+
+        SD.end();
+
+        return false;
+    }
+
+    if (!createRunManifest()) {
+
+        SD.end();
+
+        return false;
+    }
+
+    return true;
+}
+
+
+// =====================================================
+// 11. JSONL APPEND
+// =====================================================
+
+bool appendJSONL(
+    const String &path,
+    const char* json
+) {
+
+    if (json == nullptr) {
+        return false;
+    }
+
+    File file = SD.open(
+        path.c_str(),
+        FILE_APPEND
+    );
+
+    if (!file) {
+        return false;
+    }
+
+    const size_t written = file.println(json);
+
+    file.flush();
+
+    file.close();
+
+    return written > 0;
+}
+
+
+// =====================================================
+// 12. TELEMETRY FILE ROTATION
+// =====================================================
+
+String getTelemetryFilePath() {
+
+    char filename[40];
+
+    snprintf(
+        filename,
+        sizeof(filename),
+        "/telemetry_%04lu.jsonl",
+        static_cast<unsigned long>(telemetryFileIndex)
+    );
+
+    String path = currentRunDirectory + filename;
+
+    if (SD.exists(path.c_str())) {
+
+        File file = SD.open(
+            path.c_str(),
+            FILE_READ
+        );
+
+        if (!file) {
+            return path;
+        }
+
+        const uint32_t currentSize = file.size();
+
+        file.close();
+
+        if (
+            currentSize >=
+            SDConfig::MAX_TELEMETRY_FILE_BYTES
+        ) {
+
+            telemetryFileIndex++;
+
+            snprintf(
+                filename,
+                sizeof(filename),
+                "/telemetry_%04lu.jsonl",
+                static_cast<unsigned long>(telemetryFileIndex)
+            );
+
+            path = currentRunDirectory + filename;
+        }
+    }
+
+    return path;
+}
+
+
+String getSystemFilePath() {
+    char filename[40];
+
+    if (systemFileIndex == 1) {
+        snprintf(filename, sizeof(filename), "/system.jsonl");
+    } else {
+        snprintf(
+            filename,
+            sizeof(filename),
+            "/system_%04lu.jsonl",
+            static_cast<unsigned long>(systemFileIndex)
+        );
+    }
+
+    String path = currentRunDirectory + filename;
+
+    if (SD.exists(path.c_str())) {
+        File file = SD.open(path.c_str(), FILE_READ);
+        if (!file) {
+            return path;
+        }
+
+        const uint32_t currentSize = file.size();
+        file.close();
+
+        if (currentSize >= SDConfig::MAX_SYSTEM_FILE_BYTES) {
+            systemFileIndex++;
+
+            if (systemFileIndex == 1) {
+                snprintf(filename, sizeof(filename), "/system.jsonl");
+            } else {
+                snprintf(
+                    filename,
+                    sizeof(filename),
+                    "/system_%04lu.jsonl",
+                    static_cast<unsigned long>(systemFileIndex)
+                );
+            }
+
+            path = currentRunDirectory + filename;
+        }
+    }
+
+    return path;
+}
+
+
+// =====================================================
+// 13. STORAGE QUEUE
+// =====================================================
+
+void queueSDRecord(
+    SDRecordType type,
+    const char* json
+) {
+
+    if (json == nullptr || sdQueue == nullptr) {
+
+        incrementSDQueueDropped();
+
+        return;
+    }
+
+    if (!sdReady) {
+
+        incrementSDQueueDropped();
+
+        return;
+    }
+
+    const size_t length = strlen(json);
+
+    if (length >= SDConfig::MAX_RECORD_SIZE) {
+
+        incrementSDQueueDropped();
+
+        return;
+    }
+
+    // queueSDRecord() is currently called only from the Arduino loop/setup
+    // task. Static storage avoids placing a 4 KB queue item on that task's
+    // stack; xQueueSend() copies the item before this buffer is reused.
+    static SDQueueRecord record{};
+
+    record.type = type;
+
+    memcpy(
+        record.json,
+        json,
+        length + 1
+    );
+
+    if (
+        xQueueSend(
+            sdQueue,
+            &record,
+            0
+        ) != pdTRUE
+    ) {
+
+        incrementSDQueueDropped();
+    }
+}
+
+
+// =====================================================
+// 14. STORAGE RECORD WRITER
+// =====================================================
+
+bool writeSDRecord(const SDQueueRecord &record) {
+
+    String path;
+
+    if (record.type == SDRecordType::TELEMETRY) {
+
+        path = getTelemetryFilePath();
+
+    } else {
+
+        path = getSystemFilePath();
+    }
+
+    return appendJSONL(
+        path,
+        record.json
+    );
+}
+
+
+// =====================================================
+// 15. BACKGROUND SD WRITER TASK
+// =====================================================
+
+void sdWriterTask(void *parameter) {
+
+    (void)parameter;
+
+    uint32_t lastRetryMs = millis();
+
+    for (;;) {
+
+        if (!sdReady) {
+
+            const uint32_t nowMs = millis();
+
+            if (
+                static_cast<uint32_t>(nowMs - lastRetryMs) >=
+                SDConfig::SD_RETRY_INTERVAL_MS
+            ) {
+
+                lastRetryMs = nowMs;
+
+                if (mountStorageCard()) {
+
+                    sdReady = true;
+
+                }
+            }
+
+            vTaskDelay(pdMS_TO_TICKS(100));
+
+            continue;
+        }
+
+
+        SDQueueRecord record{};
+
+        if (
+            xQueueReceive(
+                sdQueue,
+                &record,
+                pdMS_TO_TICKS(100)
+            ) != pdTRUE
+        ) {
+
+            continue;
+        }
+
+
+        if (!writeSDRecord(record)) {
+
+            incrementSDWriteErrors();
+
+            sdReady = false;
+
+            SD.end();
+
+            if (
+                xQueueSendToFront(
+                    sdQueue,
+                    &record,
+                    0
+                ) != pdTRUE
+            ) {
+
+                incrementSDQueueDropped();
+            }
+
+            lastRetryMs = millis();
+        }
+    }
+}
+
+
+// =====================================================
+// 16. MICROSD INITIALIZATION
+// =====================================================
+
+void setupSDStorage() {
+
+    generateUGVBootId();
+
+    Serial.println();
+
+    Serial.println(
+        "===== MICROSD INITIALIZATION ====="
+    );
+
+    Serial.printf(
+        "UGV Boot ID : %s\n",
+        ugvBootId
+    );
+
+    Serial.printf(
+        "CS          : GPIO%d\n",
+        SDConfig::CS_PIN
+    );
+
+    Serial.printf(
+        "SCK         : GPIO%d\n",
+        SDConfig::SCK_PIN
+    );
+
+    Serial.printf(
+        "MISO        : GPIO%d\n",
+        SDConfig::MISO_PIN
+    );
+
+    Serial.printf(
+        "MOSI        : GPIO%d\n",
+        SDConfig::MOSI_PIN
+    );
+
+
+    sdQueue = xQueueCreate(
+        SDConfig::QUEUE_LENGTH,
+        sizeof(SDQueueRecord)
+    );
+
+    if (sdQueue == nullptr) {
+
+        Serial.println(
+            "[SD] ERROR: Queue allocation failed"
+        );
+
+        return;
+    }
+
+
+    SPI.begin(
+        SDConfig::SCK_PIN,
+        SDConfig::MISO_PIN,
+        SDConfig::MOSI_PIN,
+        SDConfig::CS_PIN
+    );
+
+
+    if (mountStorageCard()) {
+
+        sdReady = true;
+
+        Serial.println(
+            "[SD] MicroSD initialized successfully"
+        );
+
+        Serial.print(
+            "[SD] Run directory: "
+        );
+
+        Serial.println(currentRunDirectory);
+
+    } else {
+
+        sdReady = false;
+
+        Serial.println(
+            "[SD] WARNING: MicroSD unavailable"
+        );
+
+        Serial.println(
+            "[SD] Wi-Fi and UDP will continue"
+        );
+    }
+
+
+    const BaseType_t taskResult = xTaskCreate(
+        sdWriterTask,
+        "sd_writer",
+        10240,
+        nullptr,
+        1,
+        nullptr
+    );
+
+    if (taskResult == pdPASS) {
+
+        sdWriterTaskStarted = true;
+
+    } else {
+
+        sdWriterTaskStarted = false;
+
+        sdReady = false;
+
+        if (SD.cardType() != CARD_NONE) {
+
+            SD.end();
+        }
+
+        Serial.println(
+            "[SD] ERROR: Writer task creation failed"
+        );
+    }
+
+    Serial.println(
+        "=================================="
+    );
+}
+
+
+// =====================================================
+// 17. SYSTEM JSON OUTPUT
+// =====================================================
+
+void emitSystemRecord(JsonDocument &record) {
+
+    record["ugv_boot_id"] = ugvBootId;
+
+    record["rx_uptime_ms"] = millis();
+
+    String json;
+
+    serializeJson(record, json);
+
+    Serial.print("SYSTEM_JSON:");
+
+    Serial.println(json);
+
+    queueSDRecord(
+        SDRecordType::SYSTEM,
+        json.c_str()
+    );
+}
+
+
+// =====================================================
+// 18. PERIODIC SD STATUS
+// =====================================================
+
+void emitSDStatus() {
+
+    JsonDocument record;
+
+    record["record_type"] = "sd_status";
+
+    record["sd_ready"] = sdReady;
+
+    record["storage_mode"] = "FULL_LOG";
+
+    record["sd_queue_dropped"] =
+        getSDQueueDropped();
+
+    record["sd_write_errors"] =
+        getSDWriteErrors();
+
+    record["sd_writer_task_started"] =
+        sdWriterTaskStarted;
+
+    record["queue_free_slots"] =
+        (sdQueue != nullptr)
+        ? uxQueueSpacesAvailable(sdQueue)
+        : 0;
+
+    emitSystemRecord(record);
+}
+
+
+// =====================================================
+// 19. QOS SNAPSHOT
+// =====================================================
+
+struct QosSnapshot {
+
+    float pdrPct = 0.0f;
+
+    float plrPct = 0.0f;
+
+    float throughputBps = 0.0f;
+
+    float iatMs = 0.0f;
+
+    float iatJitterMs = 0.0f;
+
+    bool iatValid = false;
+
+    bool iatJitterValid = false;
+};
+
+
+// =====================================================
+// 20. NODE IDENTIFICATION
+// =====================================================
+
+int findNodeIndexByIP(const IPAddress &senderIP) {
+
+    for (size_t i = 0; i < Config::NODE_COUNT; i++) {
+
+        if (senderIP == Config::NODES[i].ip) {
+
+            return static_cast<int>(i);
+        }
+    }
+
+    return -1;
+}
+
+
+// =====================================================
+// 21. WIFI STATION RSSI
+// =====================================================
+
+int getStationRssiByIP(
+    const IPAddress &senderIP,
+    bool &valid,
+    int &stationCount
+) {
+
+    valid = false;
+
+    stationCount = 0;
+
+    wifi_sta_list_t wifiStaList = {};
+
+    if (
+        esp_wifi_ap_get_sta_list(&wifiStaList)
+        != ESP_OK
+    ) {
+
+        return -127;
+    }
+
+    stationCount = wifiStaList.num;
+
+
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 0, 0)
+
+    wifi_sta_mac_ip_list_t ipMacList = {};
+
+    if (
+        esp_wifi_ap_get_sta_list_with_ip(
+            &wifiStaList,
+            &ipMacList
+        ) != ESP_OK
+    ) {
+
+        return -127;
+    }
+
+    const int count =
+        (wifiStaList.num < ipMacList.num)
+        ? wifiStaList.num
+        : ipMacList.num;
+
+
+    for (int i = 0; i < count; i++) {
+
+        const esp_ip4_addr_t &ip =
+            ipMacList.sta[i].ip;
+
+        IPAddress stationIP(
+            ip4_addr1(&ip),
+            ip4_addr2(&ip),
+            ip4_addr3(&ip),
+            ip4_addr4(&ip)
+        );
+
+        if (stationIP == senderIP) {
+
+            valid = true;
+
+            return static_cast<int>(
+                wifiStaList.sta[i].rssi
+            );
+        }
+    }
+
+
+#else
+
+    esp_netif_sta_list_t netifList = {};
+
+    if (
+        esp_netif_get_sta_list(
+            &wifiStaList,
+            &netifList
+        ) != ESP_OK
+    ) {
+
+        return -127;
+    }
+
+    const int count =
+        (wifiStaList.num < netifList.num)
+        ? wifiStaList.num
+        : netifList.num;
+
+
+    for (int i = 0; i < count; i++) {
+
+        const esp_ip4_addr_t &ip =
+            netifList.sta[i].ip;
+
+        IPAddress stationIP(
+            ip4_addr1(&ip),
+            ip4_addr2(&ip),
+            ip4_addr3(&ip),
+            ip4_addr4(&ip)
+        );
+
+        if (stationIP == senderIP) {
+
+            valid = true;
+
+            return static_cast<int>(
+                wifiStaList.sta[i].rssi
+            );
+        }
+    }
+
+#endif
+
+    return -127;
+}
+
+
+bool collectWifiStationSnapshot(uint32_t &stationCount) {
+    stationCount = 0;
+
+    wifi_sta_list_t wifiStaList = {};
+
+    if (esp_wifi_ap_get_sta_list(&wifiStaList) != ESP_OK) {
+        return false;
+    }
+
+    stationCount = wifiStaList.num;
+
+    bool wasAssociated[Config::NODE_COUNT] = {false};
+
+    for (size_t i = 0; i < Config::NODE_COUNT; i++) {
+        wasAssociated[i] = wifiNodeMonitorStates[i].associated;
+        wifiNodeMonitorStates[i].associated = false;
+        wifiNodeMonitorStates[i].rssiValid = false;
+        wifiNodeMonitorStates[i].rssiDbm = -127;
+    }
+
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 0, 0)
+
+    wifi_sta_mac_ip_list_t ipMacList = {};
+
+    if (
+        esp_wifi_ap_get_sta_list_with_ip(
+            &wifiStaList,
+            &ipMacList
+        ) != ESP_OK
+    ) {
+        return false;
+    }
+
+    const int count =
+        (wifiStaList.num < ipMacList.num)
+        ? wifiStaList.num
+        : ipMacList.num;
+
+    for (int i = 0; i < count; i++) {
+        const esp_ip4_addr_t &ip = ipMacList.sta[i].ip;
+
+        IPAddress stationIP(
+            ip4_addr1(&ip),
+            ip4_addr2(&ip),
+            ip4_addr3(&ip),
+            ip4_addr4(&ip)
+        );
+
+        const int nodeIndex = findNodeIndexByIP(stationIP);
+
+        if (nodeIndex >= 0) {
+            wifiNodeMonitorStates[nodeIndex].associated = true;
+            wifiNodeMonitorStates[nodeIndex].rssiValid = true;
+            wifiNodeMonitorStates[nodeIndex].rssiDbm =
+                static_cast<int>(wifiStaList.sta[i].rssi);
+        }
+    }
+
+#else
+
+    esp_netif_sta_list_t netifList = {};
+
+    if (
+        esp_netif_get_sta_list(
+            &wifiStaList,
+            &netifList
+        ) != ESP_OK
+    ) {
+        return false;
+    }
+
+    const int count =
+        (wifiStaList.num < netifList.num)
+        ? wifiStaList.num
+        : netifList.num;
+
+    for (int i = 0; i < count; i++) {
+        const esp_ip4_addr_t &ip = netifList.sta[i].ip;
+
+        IPAddress stationIP(
+            ip4_addr1(&ip),
+            ip4_addr2(&ip),
+            ip4_addr3(&ip),
+            ip4_addr4(&ip)
+        );
+
+        const int nodeIndex = findNodeIndexByIP(stationIP);
+
+        if (nodeIndex >= 0) {
+            wifiNodeMonitorStates[nodeIndex].associated = true;
+            wifiNodeMonitorStates[nodeIndex].rssiValid = true;
+            wifiNodeMonitorStates[nodeIndex].rssiDbm =
+                static_cast<int>(wifiStaList.sta[i].rssi);
+        }
+    }
+
+#endif
+
+    for (size_t i = 0; i < Config::NODE_COUNT; i++) {
+        WifiNodeMonitorState &state = wifiNodeMonitorStates[i];
+
+        if (state.associated && state.rssiValid) {
+            if (!wasAssociated[i] || !state.rssiEmaInitialized) {
+                state.rssiEmaDbm = static_cast<float>(state.rssiDbm);
+                state.rssiEmaInitialized = true;
+            } else {
+                state.rssiEmaDbm =
+                    (Config::RSSI_EMA_ALPHA * static_cast<float>(state.rssiDbm)) +
+                    ((1.0f - Config::RSSI_EMA_ALPHA) * state.rssiEmaDbm);
+            }
+        }
+    }
+
+    return true;
+}
+
+
+// =====================================================
+// 22. JSON VALIDATION HELPERS
+// =====================================================
+
+bool isJsonNumber(JsonVariant value) {
+
+    return
+        value.is<int>() ||
+        value.is<unsigned int>() ||
+        value.is<int64_t>() ||
+        value.is<uint64_t>() ||
+        value.is<float>();
+}
+
+
+bool isValidBootId(const char* value) {
+
+    if (value == nullptr) {
+        return false;
+    }
+
+    if (strlen(value) != 16) {
+        return false;
+    }
+
+    for (int i = 0; i < 16; i++) {
+
+        const char c = value[i];
+
+        const bool validCharacter =
+            (c >= '0' && c <= '9') ||
+            (c >= 'A' && c <= 'F') ||
+            (c >= 'a' && c <= 'f');
+
+        if (!validCharacter) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+
+// =====================================================
+// 23. NODE-SPECIFIC PACKET VALIDATION
+// =====================================================
+
+const char* validatePacket(
+    JsonDocument &doc,
+    uint8_t expectedNodeId
+) {
+
+    if (!doc.is<JsonObject>()) {
+
+        return "ROOT_NOT_OBJECT";
+    }
+
+
+    if (
+        !doc["v"].is<int>() ||
+        doc["v"].as<int>() != 1
+    ) {
+
+        return "INVALID_VERSION";
+    }
+
+
+    if (
+        !doc["node_id"].is<int>() ||
+        doc["node_id"].as<int>() != expectedNodeId
+    ) {
+
+        return "NODE_ID_MISMATCH";
+    }
+
+
+    if (
+        !doc["boot_id"].is<const char*>() ||
+        !isValidBootId(
+            doc["boot_id"].as<const char*>()
+        )
+    ) {
+
+        return "INVALID_BOOT_ID";
+    }
+
+
+    if (
+        !doc["seq"].is<uint32_t>() ||
+        doc["seq"].as<uint32_t>() == 0
+    ) {
+
+        return "INVALID_SEQUENCE";
+    }
+
+
+    if (
+        !doc["tx_attempt"].is<uint32_t>() ||
+        !doc["tx_ok"].is<uint32_t>() ||
+        !doc["tx_fail"].is<uint32_t>()
+    ) {
+
+        return "INVALID_TX_COUNTERS";
+    }
+
+
+    const uint32_t seq =
+        doc["seq"].as<uint32_t>();
+
+    const uint32_t txAttempt =
+        doc["tx_attempt"].as<uint32_t>();
+
+    const uint32_t txOk =
+        doc["tx_ok"].as<uint32_t>();
+
+    const uint32_t txFail =
+        doc["tx_fail"].as<uint32_t>();
+
+
+    if (
+        txOk != seq ||
+        txAttempt < txOk ||
+        (txAttempt - txOk) != txFail
+    ) {
+
+        return "INCONSISTENT_TX_COUNTERS";
+    }
+
+
+    if (!doc["tx_ts_utc_ms"].is<uint64_t>()) {
+
+        return "INVALID_TIMESTAMP_FIELD";
+    }
+
+
+    if (!doc["data"].is<JsonObject>()) {
+
+        return "MISSING_DATA_OBJECT";
+    }
+
+
+    JsonObject data =
+        doc["data"].as<JsonObject>();
+
+
+    if (!data["features"].is<JsonObject>()) {
+
+        return "MISSING_FEATURES";
+    }
+
+
+    JsonObject features =
+        data["features"].as<JsonObject>();
+
+
+    switch (expectedNodeId) {
+
+        case 1:
+
+            if (
+                !isJsonNumber(features["strain_ue"]) ||
+                !isJsonNumber(features["pressure_kpa"]) ||
+                !isJsonNumber(features["accel_rms_x_m_s2"]) ||
+                !isJsonNumber(features["accel_rms_y_m_s2"]) ||
+                !isJsonNumber(features["accel_rms_z_m_s2"])
+            ) {
+
+                return "INVALID_SHM_FEATURES";
+            }
+
+            break;
+
+
+        case 2:
+
+            if (
+                !isJsonNumber(features["rainfall_mm_h"]) ||
+                !isJsonNumber(features["slope_deg"]) ||
+                !isJsonNumber(features["soil_moisture_pct"])
+            ) {
+
+                return "INVALID_STABILITY_FEATURES";
+            }
+
+            break;
+
+
+        case 3:
+
+            if (
+                !isJsonNumber(features["acoustic_rms"]) ||
+                !isJsonNumber(features["acoustic_centroid_hz"]) ||
+                !isJsonNumber(features["vibration_rms"]) ||
+                !isJsonNumber(features["vibration_dominant_hz"])
+            ) {
+
+                return "INVALID_VICTIM_FEATURES";
+            }
+
+            break;
+
+
+        default:
+
+            return "UNSUPPORTED_NODE";
+    }
+
+
+    if (!data["decision"].is<JsonObject>()) {
+
+        return "MISSING_DECISION";
+    }
+
+
+    JsonObject decision =
+        data["decision"].as<JsonObject>();
+
+
+    const char* labelKey =
+        (expectedNodeId == 3)
+        ? "event_class"
+        : "class";
+
+
+    if (!decision[labelKey].is<const char*>()) {
+
+        return "INVALID_DECISION_LABEL";
+    }
+
+
+    const char* label =
+        decision[labelKey].as<const char*>();
+
+    if (
+        label == nullptr ||
+        label[0] == '\0'
+    ) {
+
+        return "INVALID_DECISION_LABEL";
+    }
+
+
+    if (!isJsonNumber(decision["score"])) {
+
+        return "INVALID_DECISION_SCORE";
+    }
+
+
+    return "VALID";
+}
+
+
+// =====================================================
+// 24. DECISION EXTRACTION
+// =====================================================
+
+const char* getDecisionLabel(
+    JsonDocument &doc,
+    uint8_t nodeId
+) {
+
+    const char* key =
+        (nodeId == 3)
+        ? "event_class"
+        : "class";
+
+    const char* label =
+        doc["data"]["decision"][key].as<const char*>();
+
+    return (label != nullptr) ? label : "";
+}
+
+
+float getDecisionScore(JsonDocument &doc) {
+
+    return doc["data"]["decision"]["score"].as<float>();
+}
+
+
+// =====================================================
+// 25. LATEST-STATE BUFFER
+// =====================================================
+
+const char* dataStateName(NodeDataState state) {
+    switch (state) {
+        case NodeDataState::AVAILABLE:
+            return "AVAILABLE";
+
+        case NodeDataState::STALE:
+            return "STALE";
+
+        default:
+            return "UNAVAILABLE";
+    }
+}
+
+
+NodeDataState getNodeDataState(size_t nodeIndex, uint32_t nowMs) {
+    const LatestNodeState &latest = latestNodeStates[nodeIndex];
+
+    if (!latest.hasData) {
+        return NodeDataState::UNAVAILABLE;
+    }
+
+    const uint32_t ageMs =
+        static_cast<uint32_t>(nowMs - latest.lastRxUptimeMs);
+
+    if (ageMs >= Config::DATA_STALE_TIMEOUT_MS) {
+        return NodeDataState::STALE;
+    }
+
+    return NodeDataState::AVAILABLE;
+}
+
+
+const char* getNodeLinkState(size_t nodeIndex) {
+    if (!wifiMonitorOk) {
+        return "UNKNOWN";
+    }
+
+    return wifiNodeMonitorStates[nodeIndex].associated
+        ? "CONNECTED"
+        : "DISCONNECTED";
+}
+
+
+void updateLatestState(
+    int nodeIndex,
+    JsonDocument &doc,
+    const char* bootId,
+    uint32_t seq,
+    const char* payloadJson
+) {
+    if (
+        nodeIndex < 0 ||
+        nodeIndex >= static_cast<int>(Config::NODE_COUNT) ||
+        bootId == nullptr ||
+        payloadJson == nullptr
+    ) {
+        return;
+    }
+
+    LatestNodeState &latest = latestNodeStates[nodeIndex];
+
+    strncpy(
+        latest.bootId,
+        bootId,
+        sizeof(latest.bootId) - 1
+    );
+    latest.bootId[sizeof(latest.bootId) - 1] = '\0';
+
+    latest.latestSeq = seq;
+    latest.stateVersion++;
+    latest.lastRxUptimeMs = millis();
+
+    const size_t payloadLength = strlen(payloadJson);
+    const size_t copyLength =
+        (payloadLength > Config::MAX_UDP_PAYLOAD)
+        ? Config::MAX_UDP_PAYLOAD
+        : payloadLength;
+
+    memcpy(
+        latest.payloadJson,
+        payloadJson,
+        copyLength
+    );
+    latest.payloadJson[copyLength] = '\0';
+    latest.payloadLength = static_cast<uint16_t>(copyLength);
+
+    const char* decisionLabel = getDecisionLabel(
+        doc,
+        Config::NODES[nodeIndex].nodeId
+    );
+
+    strncpy(
+        latest.decisionLabel,
+        decisionLabel,
+        sizeof(latest.decisionLabel) - 1
+    );
+    latest.decisionLabel[sizeof(latest.decisionLabel) - 1] = '\0';
+
+    latest.decisionScore = getDecisionScore(doc);
+    latest.hasData = true;
+}
+
+
+// =====================================================
+// 26. WIFI ZONE MONITOR
+// =====================================================
+
+uint8_t getConnectedMask() {
+    uint8_t mask = 0;
+
+    for (size_t i = 0; i < Config::NODE_COUNT; i++) {
+        if (wifiNodeMonitorStates[i].associated) {
+            mask |= static_cast<uint8_t>(1U << i);
+        }
+    }
+
+    return mask;
+}
+
+
+uint8_t getUsableMask(uint32_t nowMs) {
+    if (!wifiMonitorOk) {
+        return 0;
+    }
+
+    uint8_t mask = 0;
+
+    for (size_t i = 0; i < Config::NODE_COUNT; i++) {
+        const WifiNodeMonitorState &wifiState =
+            wifiNodeMonitorStates[i];
+
+        const bool dataAvailable =
+            getNodeDataState(i, nowMs) == NodeDataState::AVAILABLE;
+
+        const bool rssiAcceptable =
+            wifiState.rssiValid &&
+            wifiState.rssiEmaInitialized &&
+            wifiState.rssiEmaDbm >=
+                static_cast<float>(Config::MIN_USABLE_RSSI_DBM);
+
+        if (
+            wifiState.associated &&
+            dataAvailable &&
+            rssiAcceptable
+        ) {
+            mask |= static_cast<uint8_t>(1U << i);
+        }
+    }
+
+    return mask;
+}
+
+
+const char* zoneLabel(uint8_t zoneId) {
+    switch (zoneId) {
+        case 0:
+            return "NO_NODE";
+
+        case 1:
+            return "NODE1_ONLY";
+
+        case 2:
+            return "NODE2_ONLY";
+
+        case 3:
+            return "NODE1_NODE2";
+
+        case 4:
+            return "NODE3_ONLY";
+
+        case 5:
+            return "NODE1_NODE3";
+
+        case 6:
+            return "NODE2_NODE3";
+
+        case 7:
+            return "ALL_NODES";
+
+        default:
+            return "UNKNOWN";
+    }
+}
+
+
+void emitClusterSnapshot(const char* reason) {
+    JsonDocument record;
+
+    const uint32_t nowMs = millis();
+
+    record["record_type"] = "cluster_snapshot";
+    record["event_type"] = "LATEST_STATE_SNAPSHOT";
+    record["reason"] = (reason != nullptr) ? reason : "UNSPECIFIED";
+
+    record["wifi_monitor_ok"] = wifiMonitorOk;
+    record["station_count"] = wifiMonitorStationCount;
+
+    record["connected_mask"] =
+        wifiMonitorOk ? getConnectedMask() : -1;
+
+    record["usable_mask"] =
+        wifiMonitorOk ? getUsableMask(nowMs) : -1;
+
+    record["zone_id"] =
+        (currentZoneId == UNKNOWN_ZONE_ID)
+        ? -1
+        : static_cast<int>(currentZoneId);
+
+    record["zone_label"] =
+        (currentZoneId == UNKNOWN_ZONE_ID)
+        ? "UNKNOWN"
+        : zoneLabel(currentZoneId);
+
+    JsonArray nodes = record["nodes"].to<JsonArray>();
+
+    for (size_t i = 0; i < Config::NODE_COUNT; i++) {
+        const Config::NodeConfig &config = Config::NODES[i];
+        const LatestNodeState &latest = latestNodeStates[i];
+
+        JsonObject node = nodes.add<JsonObject>();
+
+        node["node_id"] = config.nodeId;
+        node["node_name"] = config.name;
+        node["link_state"] = getNodeLinkState(i);
+        node["data_state"] = dataStateName(
+            getNodeDataState(i, nowMs)
+        );
+
+        node["has_data"] = latest.hasData;
+        node["latest_seq"] = latest.hasData ? latest.latestSeq : 0;
+        node["state_version"] = latest.stateVersion;
+
+        if (latest.hasData) {
+            node["boot_id"] = latest.bootId;
+            node["age_ms"] =
+                static_cast<uint32_t>(nowMs - latest.lastRxUptimeMs);
+            node["decision_class"] = latest.decisionLabel;
+            node["decision_score"] = latest.decisionScore;
+            node["payload_bytes"] = latest.payloadLength;
+            node["payload_json"] = latest.payloadJson;
+        } else {
+            node["boot_id"] = nullptr;
+            node["age_ms"] = nullptr;
+            node["decision_class"] = nullptr;
+            node["decision_score"] = nullptr;
+            node["payload_bytes"] = 0;
+            node["payload_json"] = nullptr;
+        }
+
+        const WifiNodeMonitorState &wifiState =
+            wifiNodeMonitorStates[i];
+
+        node["rssi_valid"] =
+            wifiMonitorOk && wifiState.rssiValid;
+
+        if (wifiMonitorOk && wifiState.rssiValid) {
+            node["rssi_dbm"] = wifiState.rssiDbm;
+        } else {
+            node["rssi_dbm"] = nullptr;
+        }
+
+        node["rssi_ema_valid"] =
+            wifiMonitorOk &&
+            wifiState.associated &&
+            wifiState.rssiEmaInitialized;
+
+        if (
+            wifiMonitorOk &&
+            wifiState.associated &&
+            wifiState.rssiEmaInitialized
+        ) {
+            node["rssi_ema_dbm"] = wifiState.rssiEmaDbm;
+        } else {
+            node["rssi_ema_dbm"] = nullptr;
+        }
+    }
+
+    emitSystemRecord(record);
+}
+
+
+void emitNodeDataStateTransition(
+    size_t nodeIndex,
+    NodeDataState oldState,
+    NodeDataState newState,
+    uint32_t nowMs
+) {
+    JsonDocument record;
+
+    const Config::NodeConfig &node = Config::NODES[nodeIndex];
+    const LatestNodeState &latest = latestNodeStates[nodeIndex];
+
+    record["record_type"] = "node_state_transition";
+    record["event_type"] = "DATA_STATE_CHANGE";
+    record["node_id"] = node.nodeId;
+    record["node_name"] = node.name;
+    record["old_data_state"] = dataStateName(oldState);
+    record["new_data_state"] = dataStateName(newState);
+    record["link_state"] = getNodeLinkState(nodeIndex);
+    record["has_data"] = latest.hasData;
+    record["latest_seq"] = latest.hasData ? latest.latestSeq : 0;
+    record["state_version"] = latest.stateVersion;
+
+    if (latest.hasData) {
+        record["age_ms"] =
+            static_cast<uint32_t>(nowMs - latest.lastRxUptimeMs);
+    } else {
+        record["age_ms"] = nullptr;
+    }
+
+    emitSystemRecord(record);
+}
+
+
+void emitDataStateTransitions(uint32_t nowMs) {
+    for (size_t i = 0; i < Config::NODE_COUNT; i++) {
+        const NodeDataState currentState =
+            getNodeDataState(i, nowMs);
+
+        if (currentState == lastReportedDataState[i]) {
+            continue;
+        }
+
+        const NodeDataState previousState =
+            lastReportedDataState[i];
+
+        lastReportedDataState[i] = currentState;
+
+        emitNodeDataStateTransition(
+            i,
+            previousState,
+            currentState,
+            nowMs
+        );
+
+        // Emit a snapshot when a node first provides fresh data, becomes stale,
+        // or returns with fresh data after a stale interval. The cached payload
+        // remains available in all three cases.
+        if (currentState == NodeDataState::AVAILABLE) {
+            emitClusterSnapshot("NODE_DATA_AVAILABLE");
+        } else if (currentState == NodeDataState::STALE) {
+            emitClusterSnapshot("NODE_BECAME_STALE");
+        }
+    }
+}
+
+
+void emitZoneTransition(uint8_t oldZone, uint8_t newZone) {
+    JsonDocument record;
+
+    record["record_type"] = "zone_transition";
+    record["event_type"] = "ZONE_CHANGE";
+
+    record["old_zone_id"] =
+        (oldZone == UNKNOWN_ZONE_ID)
+        ? -1
+        : static_cast<int>(oldZone);
+
+    record["new_zone_id"] = static_cast<int>(newZone);
+    record["zone_id"] = static_cast<int>(newZone);
+    record["zone_label"] = zoneLabel(newZone);
+    record["connected_mask"] = getConnectedMask();
+    record["usable_mask"] = getUsableMask(millis());
+
+    emitSystemRecord(record);
+
+    // Include the retained payload of nodes that are no longer connected.
+    emitClusterSnapshot("ZONE_TRANSITION");
+}
+
+
+void updateZoneDebounce(uint8_t observedMask) {
+    if (observedMask == currentZoneId) {
+        candidateZoneId = observedMask;
+        candidateZonePolls = 0;
+        return;
+    }
+
+    if (candidateZoneId != observedMask) {
+        candidateZoneId = observedMask;
+        candidateZonePolls = 1;
+        return;
+    }
+
+    if (candidateZonePolls < Config::ZONE_CONFIRM_POLLS) {
+        candidateZonePolls++;
+    }
+
+    if (
+        candidateZonePolls >= Config::ZONE_CONFIRM_POLLS &&
+        currentZoneId != candidateZoneId
+    ) {
+        const uint8_t oldZone = currentZoneId;
+        currentZoneId = candidateZoneId;
+        candidateZonePolls = 0;
+
+        emitZoneTransition(oldZone, currentZoneId);
+    }
+}
+
+
+void emitWifiStatus(uint8_t observedMask) {
+    JsonDocument record;
+
+    const uint32_t nowMs = millis();
+
+    record["record_type"] = "wifi_status";
+    record["wifi_monitor_ok"] = wifiMonitorOk;
+    record["station_count"] = wifiMonitorStationCount;
+
+    record["connected_mask"] =
+        wifiMonitorOk ? observedMask : -1;
+
+    record["usable_mask"] =
+        wifiMonitorOk ? getUsableMask(nowMs) : -1;
+
+    record["raw_zone_id"] =
+        wifiMonitorOk ? observedMask : -1;
+
+    record["zone_id"] =
+        (currentZoneId == UNKNOWN_ZONE_ID)
+        ? -1
+        : static_cast<int>(currentZoneId);
+
+    record["zone_label"] =
+        (currentZoneId == UNKNOWN_ZONE_ID)
+        ? "UNKNOWN"
+        : zoneLabel(currentZoneId);
+
+    JsonArray nodes = record["nodes"].to<JsonArray>();
+
+    for (size_t i = 0; i < Config::NODE_COUNT; i++) {
+        const Config::NodeConfig &config = Config::NODES[i];
+        const LatestNodeState &latest = latestNodeStates[i];
+        const WifiNodeMonitorState &wifiState =
+            wifiNodeMonitorStates[i];
+
+        JsonObject node = nodes.add<JsonObject>();
+
+        node["node_id"] = config.nodeId;
+        node["node_name"] = config.name;
+        node["link_state"] = getNodeLinkState(i);
+        node["data_state"] = dataStateName(
+            getNodeDataState(i, nowMs)
+        );
+
+        node["has_data"] = latest.hasData;
+        node["latest_seq"] = latest.hasData ? latest.latestSeq : 0;
+        node["state_version"] = latest.stateVersion;
+
+        if (latest.hasData) {
+            node["age_ms"] =
+                static_cast<uint32_t>(nowMs - latest.lastRxUptimeMs);
+        } else {
+            node["age_ms"] = nullptr;
+        }
+
+        node["rssi_valid"] =
+            wifiMonitorOk && wifiState.rssiValid;
+
+        if (wifiMonitorOk && wifiState.rssiValid) {
+            node["rssi_dbm"] = wifiState.rssiDbm;
+        } else {
+            node["rssi_dbm"] = nullptr;
+        }
+
+        node["rssi_ema_valid"] =
+            wifiMonitorOk &&
+            wifiState.associated &&
+            wifiState.rssiEmaInitialized;
+
+        if (
+            wifiMonitorOk &&
+            wifiState.associated &&
+            wifiState.rssiEmaInitialized
+        ) {
+            node["rssi_ema_dbm"] = wifiState.rssiEmaDbm;
+        } else {
+            node["rssi_ema_dbm"] = nullptr;
+        }
+    }
+
+    emitSystemRecord(record);
+}
+
+
+void runWifiZoneMonitor() {
+    const uint32_t nowMs = millis();
+
+    if (
+        static_cast<uint32_t>(nowMs - lastWifiMonitorMs) <
+        Config::WIFI_MONITOR_INTERVAL_MS
+    ) {
+        return;
+    }
+
+    lastWifiMonitorMs = nowMs;
+
+    uint32_t stationCount = 0;
+
+    if (!collectWifiStationSnapshot(stationCount)) {
+        wifiMonitorOk = false;
+        wifiMonitorStationCount = 0;
+
+        // Data freshness is independent of the AP station-list API. Continue
+        // evaluating AVAILABLE/STALE transitions even when link monitoring
+        // temporarily fails.
+        emitDataStateTransitions(nowMs);
+        emitWifiStatus(0);
+        return;
+    }
+
+    wifiMonitorOk = true;
+    wifiMonitorStationCount = stationCount;
+
+    const uint8_t observedMask = getConnectedMask();
+
+    updateZoneDebounce(observedMask);
+    emitDataStateTransitions(nowMs);
+    emitWifiStatus(observedMask);
+}
+
+
+// =====================================================
+// 27. QOS CALCULATION
+// =====================================================
+
+QosSnapshot calculateQos(
+    NodeState &state,
+    uint32_t nowMs,
+    bool isUniquePacket
+) {
+
+    QosSnapshot qos;
+
+    // PDR/PLR are evaluated over the observed TX_OK sequence interval:
+    // [first observed tx_ok, highest observed tx_ok]. validatePacket()
+    // enforces tx_ok == seq, so sequence gaps represent missing successful
+    // transmissions within the measured UGV reception window.
+    const uint64_t expected =
+        state.sequence.expectedPackets();
+
+    const uint64_t unique =
+        state.sequence.uniqueRx();
+
+
+    if (expected > 0) {
+
+        qos.pdrPct =
+            (
+                static_cast<float>(unique) /
+                static_cast<float>(expected)
+            ) * 100.0f;
+
+        if (qos.pdrPct > 100.0f) {
+
+            qos.pdrPct = 100.0f;
+        }
+
+        qos.plrPct = 100.0f - qos.pdrPct;
+    }
+
+
+    if (state.hasFirstValidPacket) {
+
+        const uint32_t elapsed =
+            nowMs - state.firstValidRxMs;
+
+        if (elapsed > 0) {
+
+            qos.throughputBps =
+                (
+                    static_cast<float>(
+                        state.uniquePayloadBytes
+                    ) * 8.0f * 1000.0f
+                ) / static_cast<float>(elapsed);
+        }
+    }
+
+
+    if (isUniquePacket) {
+
+        if (state.hasLastUniqueRx) {
+
+            qos.iatMs = static_cast<float>(
+                nowMs - state.lastUniqueRxMs
+            );
+
+            qos.iatValid = true;
+
+
+            if (state.hasPreviousIat) {
+
+                qos.iatJitterMs = fabsf(
+                    qos.iatMs - state.previousIatMs
+                );
+
+                qos.iatJitterValid = true;
+            }
+
+
+            state.previousIatMs = qos.iatMs;
+
+            state.hasPreviousIat = true;
+        }
+
+
+        state.lastUniqueRxMs = nowMs;
+
+        state.hasLastUniqueRx = true;
+    }
+
+
+    return qos;
+}
+
+
+QosSnapshot getCurrentQos(int nodeIndex) {
+
+    if (nodeIndex < 0) {
+
+        return QosSnapshot{};
+    }
+
+    return calculateQos(
+        nodeStates[nodeIndex],
+        millis(),
+        false
+    );
+}
+
+
+// =====================================================
+// 28. INVALID PACKET COUNTERS
+// =====================================================
+
+void markInvalidPacket(int nodeIndex) {
+
+    totalInvalidDatagrams++;
+
+    if (nodeIndex >= 0) {
+
+        nodeStates[nodeIndex].invalidDatagrams++;
+    }
+}
+
+
+// =====================================================
+// 29. TELEMETRY METADATA
+// =====================================================
+
+struct PacketMeta {
+
+    const char* status = "UNKNOWN";
+
+    IPAddress senderIP;
+
+    uint16_t senderPort = 0;
+
+    int packetBytes = 0;
+
+    int nodeIndex = -1;
+
+    int payloadNodeId = -1;
+
+    const char* bootId = "";
+
+    uint32_t seq = 0;
+
+    uint32_t txAttempt = 0;
+
+    uint32_t txOk = 0;
+
+    uint32_t txFail = 0;
+
+    uint64_t txTimestamp = 0;
+
+    int rssiDbm = -127;
+
+    bool rssiValid = false;
+
+    int stationCount = 0;
+
+    const char* decisionLabel = "";
+
+    float decisionScore = 0.0f;
+
+    const char* payloadJson = "";
+
+    bool sessionChanged = false;
+};
+
+
+// =====================================================
+// 30. SERIAL TELEMETRY + MICROSD LOGGING
+// =====================================================
+
+void emitTelemetryRecord(
+    const PacketMeta &p,
+    const QosSnapshot &qos
+) {
+
+    JsonDocument record;
+
+
+    record["record_type"] = "udp_rx";
+
+    record["rx_uptime_ms"] = millis();
+
+    record["src_ip"] = p.senderIP.toString();
+
+    record["src_port"] = p.senderPort;
+
+    record["packet_bytes"] = p.packetBytes;
+
+    record["status"] = p.status;
+
+
+    if (p.nodeIndex >= 0) {
+
+        const Config::NodeConfig &node =
+            Config::NODES[p.nodeIndex];
+
+        NodeState &state =
+            nodeStates[p.nodeIndex];
+
+
+        record["node_id"] = node.nodeId;
+
+        record["node_name"] = node.name;
+
+        record["expected_src_port"] =
+            node.sourcePort;
+
+        record["session_index"] =
+            state.sessionIndex;
+
+        record["first_seq"] =
+            state.sequence.firstSequence();
+
+        record["expected_rx_window"] =
+            state.sequence.expectedPackets();
+
+        // tx_ok is validated to equal seq in validatePacket(), so the
+        // sequence interval is the observed successful-transmission window.
+        record["qos_basis"] = "TX_OK_SEQUENCE_WINDOW";
+        record["qos_window_first_tx_ok"] =
+            state.sequence.firstSequence();
+        record["qos_window_last_tx_ok"] =
+            state.sequence.highestSeq();
+        record["qos_expected_tx_ok"] =
+            state.sequence.expectedPackets();
+        record["qos_unique_rx"] =
+            state.sequence.uniqueRx();
+
+    } else {
+
+        record["node_id"] = -1;
+
+        record["node_name"] = "UNKNOWN";
+
+        record["expected_src_port"] = 0;
+
+        record["session_index"] = 0;
+
+        record["first_seq"] = 0;
+
+        record["expected_rx_window"] = 0;
+    }
+
+
+    record["payload_node_id"] = p.payloadNodeId;
+
+    if (p.bootId != nullptr && p.bootId[0] != '\0') {
+
+        record["boot_id"] = p.bootId;
+
+    } else {
+
+        record["boot_id"] = nullptr;
+    }
+
+
+    record["session_changed"] = p.sessionChanged;
+
+    record["seq"] = p.seq;
+
+    record["tx_attempt"] = p.txAttempt;
+
+    record["tx_ok"] = p.txOk;
+
+    record["tx_fail"] = p.txFail;
+
+    record["tx_ts_utc_ms"] = p.txTimestamp;
+
+
+    record["rssi_dbm"] = p.rssiDbm;
+
+    record["rssi_valid"] = p.rssiValid;
+
+    record["station_count"] = p.stationCount;
+
+
+    if (p.nodeIndex >= 0) {
+
+        record["rx_datagrams"] =
+            nodeStates[p.nodeIndex].rxDatagrams;
+
+        record["invalid_rx"] =
+            nodeStates[p.nodeIndex].invalidDatagrams;
+
+    } else {
+
+        record["rx_datagrams"] = 0;
+
+        record["invalid_rx"] = 0;
+    }
+
+
+    record["rx_datagrams_total"] =
+        totalRxDatagrams;
+
+    record["invalid_rx_total"] =
+        totalInvalidDatagrams;
+
+
+    if (p.nodeIndex >= 0) {
+
+        NodeState &state =
+            nodeStates[p.nodeIndex];
+
+        record["unique_rx"] =
+            state.sequence.uniqueRx();
+
+        record["duplicate_rx"] =
+            state.sequence.duplicates();
+
+        record["out_of_order_rx"] =
+            state.sequence.outOfOrder();
+
+        record["outside_window_rx"] =
+            state.sequence.outsideWindow();
+
+        record["highest_seq"] =
+            state.sequence.highestSeq();
+
+        record["missing_est"] =
+            state.sequence.missing();
+
+    } else {
+
+        record["unique_rx"] = 0;
+
+        record["duplicate_rx"] = 0;
+
+        record["out_of_order_rx"] = 0;
+
+        record["outside_window_rx"] = 0;
+
+        record["highest_seq"] = 0;
+
+        record["missing_est"] = 0;
+    }
+
+
+    record["pdr_est_pct"] = qos.pdrPct;
+
+    record["plr_est_pct"] = qos.plrPct;
+
+    record["throughput_bps"] = qos.throughputBps;
+
+
+    if (qos.iatValid) {
+
+        record["iat_ms"] = qos.iatMs;
+
+    } else {
+
+        record["iat_ms"] = nullptr;
+    }
+
+
+    if (qos.iatJitterValid) {
+
+        record["iat_jitter_ms"] =
+            qos.iatJitterMs;
+
+    } else {
+
+        record["iat_jitter_ms"] = nullptr;
+    }
+
+
+    record["owd_ms"] = nullptr;
+
+
+    record["decision_class"] =
+        (p.decisionLabel != nullptr)
+        ? p.decisionLabel
+        : "";
+
+    record["decision_score"] =
+        p.decisionScore;
+
+    record["payload_json"] =
+        (p.payloadJson != nullptr)
+        ? p.payloadJson
+        : "";
+
+
+    record["ugv_boot_id"] = ugvBootId;
+
+    record["run_id"] =
+        String("run_") + ugvBootId;
+
+
+    String telemetryJson;
+
+    telemetryJson.reserve(
+        SDConfig::MAX_RECORD_SIZE
+    );
+
+    serializeJson(record, telemetryJson);
+
+
+    Serial.print("TELEMETRY_JSON:");
+
+    Serial.println(telemetryJson);
+
+
+    queueSDRecord(
+        SDRecordType::TELEMETRY,
+        telemetryJson.c_str()
+    );
+}
+
+
+// =====================================================
+// 31. SERIAL DEBUG OUTPUT
+// =====================================================
+
+void printAcceptedPacket(
+    JsonDocument &doc,
+    int nodeIndex,
+    int packetBytes,
+    int rssiDbm,
+    bool rssiValid,
+    const QosSnapshot &qos
+) {
+
+    NodeState &state =
+        nodeStates[nodeIndex];
+
+    const Config::NodeConfig &node =
+        Config::NODES[nodeIndex];
+
+
+    Serial.println();
+
+    Serial.printf(
+        "========== %s UDP RX ==========\n",
+        node.name
+    );
+
+
+    Serial.printf(
+        "Node ID       : %u\n",
+        node.nodeId
+    );
+
+    Serial.printf(
+        "Boot ID       : %s\n",
+        doc["boot_id"].as<const char*>()
+    );
+
+    Serial.printf(
+        "Sequence      : %lu\n",
+        static_cast<unsigned long>(
+            doc["seq"].as<uint32_t>()
+        )
+    );
+
+    Serial.printf(
+        "Payload Size  : %d bytes\n",
+        packetBytes
+    );
+
+
+    Serial.print("Features      : ");
+
+    serializeJson(
+        doc["data"]["features"],
+        Serial
+    );
+
+    Serial.println();
+
+
+    Serial.print("Decision      : ");
+
+    serializeJson(
+        doc["data"]["decision"],
+        Serial
+    );
+
+    Serial.println();
+
+
+    if (rssiValid) {
+
+        Serial.printf(
+            "RSSI AP-side  : %d dBm\n",
+            rssiDbm
+        );
+
+    } else {
+
+        Serial.println("RSSI AP-side  : N/A");
+    }
+
+
+    Serial.println("---------- NODE QOS ----------");
+
+
+    Serial.printf(
+        "Unique RX     : %llu\n",
+        static_cast<unsigned long long>(
+            state.sequence.uniqueRx()
+        )
+    );
+
+    Serial.printf(
+        "Duplicate RX  : %llu\n",
+        static_cast<unsigned long long>(
+            state.sequence.duplicates()
+        )
+    );
+
+    Serial.printf(
+        "Out of order  : %llu\n",
+        static_cast<unsigned long long>(
+            state.sequence.outOfOrder()
+        )
+    );
+
+    Serial.printf(
+        "Missing est.  : %llu\n",
+        static_cast<unsigned long long>(
+            state.sequence.missing()
+        )
+    );
+
+
+    Serial.printf(
+        "PDR           : %.2f %%\n",
+        qos.pdrPct
+    );
+
+    Serial.printf(
+        "PLR           : %.2f %%\n",
+        qos.plrPct
+    );
+
+    Serial.printf(
+        "Throughput    : %.2f bit/s\n",
+        qos.throughputBps
+    );
+
+
+    if (qos.iatValid) {
+
+        Serial.printf(
+            "IAT           : %.2f ms\n",
+            qos.iatMs
+        );
+
+    } else {
+
+        Serial.println("IAT           : N/A");
+    }
+
+
+    if (qos.iatJitterValid) {
+
+        Serial.printf(
+            "IAT variation : %.2f ms\n",
+            qos.iatJitterMs
+        );
+
+    } else {
+
+        Serial.println("IAT variation : N/A");
+    }
+
+
+    Serial.println(
+        "One-way delay : N/A (UTC not synchronized)"
+    );
+
+    Serial.println("==============================");
+}
+
+
+// =====================================================
+// 32. UDP BUFFER MANAGEMENT
+// =====================================================
+
+void discardCurrentDatagram() {
+
+    uint8_t discardBuffer[64];
+
+    while (udp.available() > 0) {
+
+        const int availableBytes =
+            udp.available();
+
+        const size_t chunk =
+            (availableBytes > static_cast<int>(
+                sizeof(discardBuffer)
+            ))
+            ? sizeof(discardBuffer)
+            : static_cast<size_t>(availableBytes);
+
+
+        const int readBytes =
+            udp.read(discardBuffer, chunk);
+
+        if (readBytes <= 0) {
+            break;
+        }
+    }
+}
+
+
+// =====================================================
+// 33. MAIN UDP RECEIVER
+// =====================================================
+
+void handleUDP() {
+
+    const int packetSize =
+        udp.parsePacket();
+
+    if (packetSize <= 0) {
+        return;
+    }
+
+
+    totalRxDatagrams++;
+
+
+    PacketMeta meta;
+
+    meta.senderIP = udp.remoteIP();
+
+    meta.senderPort = udp.remotePort();
+
+    meta.packetBytes = packetSize;
+
+    meta.nodeIndex =
+        findNodeIndexByIP(meta.senderIP);
+
+
+    if (meta.nodeIndex >= 0) {
+
+        nodeStates[meta.nodeIndex].rxDatagrams++;
+    }
+
+
+    meta.rssiDbm = getStationRssiByIP(
+        meta.senderIP,
+        meta.rssiValid,
+        meta.stationCount
+    );
+
+
+    if (
+        packetSize >
+        static_cast<int>(Config::MAX_UDP_PAYLOAD)
+    ) {
+
+        discardCurrentDatagram();
+
+        markInvalidPacket(meta.nodeIndex);
+
+        meta.status = "PAYLOAD_TOO_LARGE";
+
+        emitTelemetryRecord(
+            meta,
+            getCurrentQos(meta.nodeIndex)
+        );
+
+        return;
+    }
+
+
+    const int bytesRead =
+        udp.read(rxBuffer, packetSize);
+
+
+    if (
+        bytesRead != packetSize ||
+        bytesRead <= 0
+    ) {
+
+        discardCurrentDatagram();
+
+        markInvalidPacket(meta.nodeIndex);
+
+        meta.status = "READ_ERROR";
+
+        emitTelemetryRecord(
+            meta,
+            getCurrentQos(meta.nodeIndex)
+        );
+
+        return;
+    }
+
+
+    rxBuffer[bytesRead] = '\0';
+
+
+    if (meta.nodeIndex < 0) {
+
+        markInvalidPacket(-1);
+
+        meta.status = "UNKNOWN_SOURCE_IP";
+
+        meta.payloadJson = rxBuffer;
+
+        emitTelemetryRecord(
+            meta,
+            QosSnapshot{}
+        );
+
+        return;
+    }
+
+
+    const Config::NodeConfig &node =
+        Config::NODES[meta.nodeIndex];
+
+
+    if (meta.senderPort != node.sourcePort) {
+
+        markInvalidPacket(meta.nodeIndex);
+
+        meta.status = "UNEXPECTED_SOURCE_PORT";
+
+        meta.payloadJson = rxBuffer;
+
+        emitTelemetryRecord(
+            meta,
+            getCurrentQos(meta.nodeIndex)
+        );
+
+        return;
+    }
+
+
+    JsonDocument doc;
+
+    const DeserializationError jsonError =
+        deserializeJson(
+            doc,
+            static_cast<const char*>(rxBuffer),
+            static_cast<size_t>(bytesRead)
+        );
+
+
+    if (jsonError) {
+
+        markInvalidPacket(meta.nodeIndex);
+
+        meta.status = "INVALID_JSON";
+
+        meta.payloadJson = rxBuffer;
+
+        Serial.print("[JSON ERROR] ");
+
+        Serial.println(jsonError.c_str());
+
+        emitTelemetryRecord(
+            meta,
+            getCurrentQos(meta.nodeIndex)
+        );
+
+        return;
+    }
+
+
+    meta.payloadNodeId =
+        doc["node_id"].is<int>()
+        ? doc["node_id"].as<int>()
+        : -1;
+
+
+    meta.bootId =
+        doc["boot_id"].is<const char*>()
+        ? doc["boot_id"].as<const char*>()
+        : "";
+
+
+    meta.seq =
+        doc["seq"].as<uint32_t>();
+
+    meta.txAttempt =
+        doc["tx_attempt"].as<uint32_t>();
+
+    meta.txOk =
+        doc["tx_ok"].as<uint32_t>();
+
+    meta.txFail =
+        doc["tx_fail"].as<uint32_t>();
+
+    meta.txTimestamp =
+        doc["tx_ts_utc_ms"].as<uint64_t>();
+
+    meta.payloadJson = rxBuffer;
+
+
+    const char* validation =
+        validatePacket(
+            doc,
+            node.nodeId
+        );
+
+
+    if (strcmp(validation, "VALID") != 0) {
+
+        markInvalidPacket(meta.nodeIndex);
+
+        meta.status = validation;
+
+        Serial.print("[REJECTED] ");
+
+        Serial.println(validation);
+
+        emitTelemetryRecord(
+            meta,
+            getCurrentQos(meta.nodeIndex)
+        );
+
+        return;
+    }
+
+
+    NodeState &state =
+        nodeStates[meta.nodeIndex];
+
+
+    if (
+        !state.hasBootId ||
+        strcmp(state.bootId, meta.bootId) != 0
+    ) {
+
+        state.startNewSession(meta.bootId);
+
+        meta.sessionChanged = true;
+
+        Serial.printf(
+            "[NEW SESSION] Node %u | Boot ID: %s | Session: %lu\n",
+            node.nodeId,
+            meta.bootId,
+            static_cast<unsigned long>(
+                state.sessionIndex
+            )
+        );
+    }
+
+
+    const SequenceTracker::Result seqResult =
+        state.sequence.observe(meta.seq);
+
+
+    const bool isUnique =
+
+        seqResult == SequenceTracker::Result::FIRST ||
+
+        seqResult == SequenceTracker::Result::IN_ORDER ||
+
+        seqResult == SequenceTracker::Result::OUT_OF_ORDER_NEW;
+
+
+    const uint32_t nowMs = millis();
+
+
+    if (isUnique) {
+
+        if (!state.hasFirstValidPacket) {
+
+            state.hasFirstValidPacket = true;
+
+            state.firstValidRxMs = nowMs;
+        }
+
+        state.uniquePayloadBytes +=
+            static_cast<uint64_t>(packetSize);
+    }
+
+
+    QosSnapshot qos = calculateQos(
+        state,
+        nowMs,
+        isUnique
+    );
+
+    // The latest-state cache only accepts a new highest sequence. A delayed
+    // out-of-order packet is logged for QoS but must not replace newer data.
+    if (
+        seqResult == SequenceTracker::Result::FIRST ||
+        seqResult == SequenceTracker::Result::IN_ORDER
+    ) {
+        updateLatestState(
+            meta.nodeIndex,
+            doc,
+            meta.bootId,
+            meta.seq,
+            rxBuffer
+        );
+    }
+
+
+    switch (seqResult) {
+
+        case SequenceTracker::Result::DUPLICATE:
+
+            meta.status = "DUPLICATE";
+
+            Serial.println(
+                "[WARNING] Duplicate sequence"
+            );
+
+            break;
+
+
+        case SequenceTracker::Result::OUTSIDE_WINDOW:
+
+            meta.status = "OUTSIDE_WINDOW";
+
+            Serial.println(
+                "[WARNING] Sequence outside tracking window"
+            );
+
+            break;
+
+
+        case SequenceTracker::Result::OUT_OF_ORDER_NEW:
+
+            meta.status = "OUT_OF_ORDER";
+
+            Serial.println(
+                "[WARNING] Out-of-order packet"
+            );
+
+            break;
+
+
+        default:
+
+            meta.status = "ACCEPTED";
+
+            break;
+    }
+
+
+    if (isUnique) {
+
+        printAcceptedPacket(
+            doc,
+            meta.nodeIndex,
+            packetSize,
+            meta.rssiDbm,
+            meta.rssiValid,
+            qos
+        );
+    }
+
+
+    emitTelemetryRecord(
+        meta,
+        qos
+    );
+}
+
+
+// =====================================================
+// 34. WIFI STATION EVENTS
+// =====================================================
+
+void onWiFiEvent(
+    WiFiEvent_t event,
+    WiFiEventInfo_t info
+) {
+
+    switch (event) {
+
+        case ARDUINO_EVENT_WIFI_AP_STACONNECTED:
+
+            Serial.printf(
+                "[STA CONNECTED] MAC: %02X:%02X:%02X:%02X:%02X:%02X | AID: %u\n",
+
+                info.wifi_ap_staconnected.mac[0],
+                info.wifi_ap_staconnected.mac[1],
+                info.wifi_ap_staconnected.mac[2],
+                info.wifi_ap_staconnected.mac[3],
+                info.wifi_ap_staconnected.mac[4],
+                info.wifi_ap_staconnected.mac[5],
+
+                static_cast<unsigned>(
+                    info.wifi_ap_staconnected.aid
+                )
+            );
+
+            break;
+
+
+        case ARDUINO_EVENT_WIFI_AP_STADISCONNECTED:
+
+            Serial.printf(
+                "[STA DISCONNECTED] MAC: %02X:%02X:%02X:%02X:%02X:%02X | AID: %u\n",
+
+                info.wifi_ap_stadisconnected.mac[0],
+                info.wifi_ap_stadisconnected.mac[1],
+                info.wifi_ap_stadisconnected.mac[2],
+                info.wifi_ap_stadisconnected.mac[3],
+                info.wifi_ap_stadisconnected.mac[4],
+                info.wifi_ap_stadisconnected.mac[5],
+
+                static_cast<unsigned>(
+                    info.wifi_ap_stadisconnected.aid
+                )
+            );
+
+            break;
+
+
+        default:
+
+            break;
+    }
+}
+
+
+// =====================================================
+// 35. SOFTAP INITIALIZATION
+// =====================================================
+
+bool setupSoftAP() {
+
+    WiFi.onEvent(onWiFiEvent);
+
+    WiFi.mode(WIFI_AP);
+
+
+    if (
+        !WiFi.softAPConfig(
+            Config::AP_IP,
+            Config::GATEWAY,
+            Config::SUBNET
+        )
+    ) {
+
+        Serial.println(
+            "[ERROR] SoftAP IP configuration failed"
+        );
+
+        return false;
+    }
+
+
+    if (
+        !WiFi.softAP(
+            Config::AP_SSID,
+            Config::AP_PASSWORD,
+            Config::AP_CHANNEL,
+            false,
+            Config::MAX_STATIONS
+        )
+    ) {
+
+        Serial.println(
+            "[ERROR] SoftAP initialization failed"
+        );
+
+        return false;
+    }
+
+
+    Serial.println();
+
+    Serial.println("===== UGV MULTI-NODE SOFTAP =====");
+
+    Serial.print("SSID    : ");
+    Serial.println(Config::AP_SSID);
+
+    Serial.print("IP      : ");
+    Serial.println(WiFi.softAPIP());
+
+    Serial.print("Channel : ");
+    Serial.println(Config::AP_CHANNEL);
+
+    Serial.printf(
+        "Max STA  : %u\n",
+        Config::MAX_STATIONS
+    );
+
+    Serial.println("Nodes    : SHM / STABILITY / VICTIM");
+
+    Serial.println("=================================");
+
+    return true;
+}
+
+
+// =====================================================
+// 36. UDP INITIALIZATION
+// =====================================================
+
+bool setupUDP() {
+
+    if (udp.begin(Config::UDP_PORT) != 1) {
+
+        Serial.println("[ERROR] UDP begin failed");
+
+        return false;
+    }
+
+
+    Serial.printf(
+        "[UDP] Receiver listening on port %u\n",
+        Config::UDP_PORT
+    );
+
+    return true;
+}
+
+
+// =====================================================
+// 36B. SIK RADIO CRC-32, SETUP & PACED BUFFER FORWARDER
+// =====================================================
+
+uint32_t computeCrc32(const uint8_t* data, size_t length) {
+    uint32_t crc = 0xFFFFFFFFUL;
+    for (size_t i = 0; i < length; i++) {
+        crc ^= static_cast<uint32_t>(data[i]);
+        for (int bit = 0; bit < 8; bit++) {
+            const uint32_t mask = -(crc & 1UL);
+            crc = (crc >> 1) ^ (0xEDB88320UL & mask);
+        }
+    }
+    return ~crc;
+}
+
+
+uint8_t getBufferedNodeMask() {
+    uint8_t mask = 0;
+    for (size_t i = 0; i < Config::NODE_COUNT; i++) {
+        if (latestNodeStates[i].hasData) {
+            mask |= static_cast<uint8_t>(1U << i);
+        }
+    }
+    return mask;
+}
+
+
+float getSiKTxThroughputBps(uint32_t nowMs) {
+    if (!sikState.hasFirstTx) {
+        return 0.0f;
+    }
+    const uint32_t elapsedMs = static_cast<uint32_t>(nowMs - sikState.firstTxMs);
+    if (elapsedMs == 0) {
+        return 0.0f;
+    }
+    return (static_cast<float>(sikState.txBytesTotal) * 8.0f * 1000.0f) / static_cast<float>(elapsedMs);
+}
+
+
+void setupSiKRadio() {
+    Serial1.setTxBufferSize(SiKConfig::TX_BUFFER_BYTES);
+    Serial1.setRxBufferSize(SiKConfig::RX_BUFFER_BYTES);
+    // ESP32 HardwareSerial::begin signature: (baud, config, rxPin, txPin)
+    Serial1.begin(
+        SiKConfig::UART_BAUD,
+        SERIAL_8N1,
+        SiKConfig::RX_PIN,
+        SiKConfig::TX_PIN
+    );
+
+    sikState.ready = true;
+    sikState.lastStatusEmitMs = millis();
+
+    Serial.println();
+    Serial.println("===== SIK RADIO TELEMETRY (UART1) =====");
+    Serial.printf("Baud / Pins : %lu baud | TX=GPIO%d | RX=GPIO%d\n",
+        static_cast<unsigned long>(SiKConfig::UART_BAUD),
+        SiKConfig::TX_PIN,
+        SiKConfig::RX_PIN);
+    Serial.printf("Radio Prof  : NetID=%u | Air=%u kbps | Power=%u dBm | ECC=%u | RTSCTS=%u\n",
+        SiKConfig::NET_ID,
+        SiKConfig::AIR_SPEED_KBPS,
+        SiKConfig::TX_POWER_DBM,
+        SiKConfig::ECC_ENABLED ? 1 : 0,
+        SiKConfig::RTSCTS_ENABLED ? 1 : 0);
+    Serial.printf("Band / Ch   : %lu-%lu kHz (%u ch) | MaxWin=%u ms | Pacing>=%lu ms\n",
+        static_cast<unsigned long>(SiKConfig::MIN_FREQ_KHZ),
+        static_cast<unsigned long>(SiKConfig::MAX_FREQ_KHZ),
+        SiKConfig::NUM_CHANNELS,
+        SiKConfig::MAX_WINDOW_MS,
+        static_cast<unsigned long>(SiKConfig::MIN_TX_INTERVAL_MS));
+    Serial.println("=======================================");
+}
+
+
+bool transmitSiKFrame(
+    const char* frameType,
+    int nodeIndex,
+    uint32_t nodeSeq,
+    uint32_t stateVersion,
+    uint32_t sikSeq,
+    uint32_t nowMs,
+    const String& jsonPayload
+) {
+    if (!sikState.ready) {
+        return false;
+    }
+
+    const size_t payloadLen = jsonPayload.length();
+    if (payloadLen == 0 || payloadLen > SiKConfig::MAX_JSON_PAYLOAD) {
+        sikState.txErrorCount++;
+        Serial.printf("[SIK][ERROR] Frame payload size %lu exceeds limit %lu\n",
+            static_cast<unsigned long>(payloadLen),
+            static_cast<unsigned long>(SiKConfig::MAX_JSON_PAYLOAD));
+        return false;
+    }
+
+    const uint32_t crc = computeCrc32(
+        reinterpret_cast<const uint8_t*>(jsonPayload.c_str()),
+        payloadLen
+    );
+
+    static char frameBuf[SiKConfig::MAX_FRAME_BYTES];
+    const int frameLen = snprintf(
+        frameBuf,
+        sizeof(frameBuf),
+        "@SIK|%08lX|%s\n",
+        static_cast<unsigned long>(crc),
+        jsonPayload.c_str()
+    );
+
+    if (frameLen <= 0 || frameLen >= static_cast<int>(sizeof(frameBuf))) {
+        sikState.txErrorCount++;
+        return false;
+    }
+
+    // Non-blocking guard: never stall UDP RX or SoftAP monitoring when UART TX fills.
+    if (Serial1.availableForWrite() < frameLen) {
+        sikState.txDeferredCount++;
+        return false;
+    }
+
+    const size_t written = Serial1.write(
+        reinterpret_cast<const uint8_t*>(frameBuf),
+        static_cast<size_t>(frameLen)
+    );
+
+    if (written != static_cast<size_t>(frameLen)) {
+        sikState.txErrorCount++;
+        return false;
+    }
+
+    if (!sikState.hasFirstTx) {
+        sikState.hasFirstTx = true;
+        sikState.firstTxMs = nowMs;
+    }
+
+    sikState.txOkCount++;
+    sikState.txBytesTotal += static_cast<uint64_t>(written);
+    sikState.lastTxMs = nowMs;
+
+    char crcHex[9];
+    snprintf(crcHex, sizeof(crcHex), "%08lX", static_cast<unsigned long>(crc));
+
+    JsonDocument txRecord;
+    txRecord["record_type"] = "sik_tx";
+    txRecord["ugv_id"] = SiKConfig::UGV_ID;
+    txRecord["sik_seq"] = sikSeq;
+    txRecord["frame_type"] = frameType;
+    if (nodeIndex >= 0 && nodeIndex < static_cast<int>(Config::NODE_COUNT)) {
+        txRecord["node_id"] = Config::NODES[nodeIndex].nodeId;
+        txRecord["node_name"] = Config::NODES[nodeIndex].name;
+        txRecord["node_seq"] = nodeSeq;
+        txRecord["state_version"] = stateVersion;
+    } else {
+        txRecord["node_id"] = -1;
+        txRecord["node_name"] = "CLUSTER";
+        txRecord["node_seq"] = 0;
+        txRecord["state_version"] = 0;
+    }
+    txRecord["frame_bytes"] = static_cast<int>(written);
+    txRecord["payload_bytes"] = static_cast<int>(payloadLen);
+    txRecord["crc32_hex"] = crcHex;
+    txRecord["ugv_tx_ms"] = nowMs;
+    txRecord["sik_tx_ok"] = sikState.txOkCount;
+    txRecord["sik_tx_deferred"] = sikState.txDeferredCount;
+    txRecord["sik_tx_errors"] = sikState.txErrorCount;
+    txRecord["throughput_bps"] = getSiKTxThroughputBps(nowMs);
+    emitSystemRecord(txRecord);
+
+    return true;
+}
+
+
+bool forwardBufferedNodeToSiK(size_t nodeIndex, uint32_t nowMs) {
+    const LatestNodeState& latest = latestNodeStates[nodeIndex];
+    if (!latest.hasData) {
+        return false;
+    }
+
+    const Config::NodeConfig& node = Config::NODES[nodeIndex];
+    const WifiNodeMonitorState& wifiState = wifiNodeMonitorStates[nodeIndex];
+    const QosSnapshot nodeQos = getCurrentQos(static_cast<int>(nodeIndex));
+    const uint32_t nextSeq = sikState.seq + 1;
+
+    JsonDocument outDoc;
+    outDoc["v"] = 1;
+    outDoc["type"] = "sik_node";
+    outDoc["ugv_id"] = SiKConfig::UGV_ID;
+    outDoc["ugv_boot_id"] = ugvBootId;
+    outDoc["sik_seq"] = nextSeq;
+    outDoc["ugv_tx_ms"] = nowMs;
+    outDoc["zone_id"] = (currentZoneId == UNKNOWN_ZONE_ID) ? -1 : static_cast<int>(currentZoneId);
+    outDoc["connected_mask"] = wifiMonitorOk ? getConnectedMask() : -1;
+    outDoc["usable_mask"] = wifiMonitorOk ? getUsableMask(nowMs) : -1;
+    outDoc["sd_ready"] = sdReady;
+
+    outDoc["node_id"] = node.nodeId;
+    outDoc["node_name"] = node.name;
+    outDoc["boot_id"] = latest.bootId;
+    outDoc["seq"] = latest.latestSeq;
+    outDoc["state_version"] = latest.stateVersion;
+    outDoc["age_ms"] = static_cast<uint32_t>(nowMs - latest.lastRxUptimeMs);
+    outDoc["link_state"] = getNodeLinkState(nodeIndex);
+    outDoc["data_state"] = dataStateName(getNodeDataState(nodeIndex, nowMs));
+
+    if (wifiMonitorOk && wifiState.rssiValid) {
+        outDoc["rssi_dbm"] = wifiState.rssiDbm;
+    } else {
+        outDoc["rssi_dbm"] = nullptr;
+    }
+
+    outDoc["node_pdr_pct"] = roundf(nodeQos.pdrPct * 100.0f) / 100.0f;
+    outDoc["node_thr_bps"] = roundf(nodeQos.throughputBps * 10.0f) / 10.0f;
+    outDoc["decision_class"] = latest.decisionLabel;
+    outDoc["decision_score"] = roundf(latest.decisionScore * 10000.0f) / 10000.0f;
+
+    JsonDocument srcDoc;
+    if (deserializeJson(srcDoc, latest.payloadJson) == DeserializationError::Ok &&
+        srcDoc["data"]["features"].is<JsonObject>()) {
+        outDoc["features"] = srcDoc["data"]["features"];
+    } else {
+        outDoc["features"].to<JsonObject>();
+    }
+
+    String jsonPayload;
+    jsonPayload.reserve(SiKConfig::MAX_JSON_PAYLOAD);
+    serializeJson(outDoc, jsonPayload);
+
+    if (transmitSiKFrame(
+            "sik_node",
+            static_cast<int>(nodeIndex),
+            latest.latestSeq,
+            latest.stateVersion,
+            nextSeq,
+            nowMs,
+            jsonPayload)) {
+        sikState.seq = nextSeq;
+        sikState.lastForwardedVersion[nodeIndex] = latest.stateVersion;
+        return true;
+    }
+
+    return false;
+}
+
+
+bool sendSiKHeartbeat(uint32_t nowMs) {
+    const uint32_t nextSeq = sikState.seq + 1;
+
+    JsonDocument outDoc;
+    outDoc["v"] = 1;
+    outDoc["type"] = "sik_hb";
+    outDoc["ugv_id"] = SiKConfig::UGV_ID;
+    outDoc["ugv_boot_id"] = ugvBootId;
+    outDoc["sik_seq"] = nextSeq;
+    outDoc["ugv_tx_ms"] = nowMs;
+    outDoc["zone_id"] = (currentZoneId == UNKNOWN_ZONE_ID) ? -1 : static_cast<int>(currentZoneId);
+    outDoc["connected_mask"] = wifiMonitorOk ? getConnectedMask() : -1;
+    outDoc["usable_mask"] = wifiMonitorOk ? getUsableMask(nowMs) : -1;
+    outDoc["buf_mask"] = getBufferedNodeMask();
+    outDoc["sd_ready"] = sdReady;
+    outDoc["sd_queue_dropped"] = getSDQueueDropped();
+    outDoc["sd_write_errors"] = getSDWriteErrors();
+    outDoc["sik_tx_ok"] = sikState.txOkCount;
+    outDoc["sik_tx_deferred"] = sikState.txDeferredCount;
+
+    String jsonPayload;
+    jsonPayload.reserve(256);
+    serializeJson(outDoc, jsonPayload);
+
+    if (transmitSiKFrame("sik_hb", -1, 0, 0, nextSeq, nowMs, jsonPayload)) {
+        sikState.seq = nextSeq;
+        return true;
+    }
+
+    return false;
+}
+
+
+void emitSiKStatus(uint32_t nowMs) {
+    JsonDocument record;
+    record["record_type"] = "sik_status";
+    record["ugv_id"] = SiKConfig::UGV_ID;
+    record["sik_ready"] = sikState.ready;
+    record["sik_baud"] = SiKConfig::UART_BAUD;
+    record["sik_tx_gpio"] = SiKConfig::TX_PIN;
+    record["sik_rx_gpio"] = SiKConfig::RX_PIN;
+    record["sik_netid"] = SiKConfig::NET_ID;
+    record["sik_air_speed_kbps"] = SiKConfig::AIR_SPEED_KBPS;
+    record["sik_tx_power_dbm"] = SiKConfig::TX_POWER_DBM;
+    record["sik_ecc"] = SiKConfig::ECC_ENABLED;
+    record["sik_mavlink"] = SiKConfig::MAVLINK_MODE;
+    record["sik_oppresend"] = SiKConfig::OPPRESEND_ENABLED;
+    record["sik_rtscts"] = SiKConfig::RTSCTS_ENABLED;
+    record["sik_min_tx_interval_ms"] = SiKConfig::MIN_TX_INTERVAL_MS;
+    record["sik_seq"] = sikState.seq;
+    record["sik_tx_ok"] = sikState.txOkCount;
+    record["sik_tx_deferred"] = sikState.txDeferredCount;
+    record["sik_tx_errors"] = sikState.txErrorCount;
+    record["sik_tx_bytes"] = sikState.txBytesTotal;
+    record["throughput_bps"] = getSiKTxThroughputBps(nowMs);
+    record["buf_mask"] = getBufferedNodeMask();
+    emitSystemRecord(record);
+}
+
+
+void runSiKForwarder() {
+    if (!sikState.ready) {
+        return;
+    }
+
+    const uint32_t nowMs = millis();
+
+    if (static_cast<uint32_t>(nowMs - sikState.lastStatusEmitMs) >= SiKConfig::STATUS_EMIT_INTERVAL_MS) {
+        sikState.lastStatusEmitMs = nowMs;
+        emitSiKStatus(nowMs);
+    }
+
+    if (sikState.txPauseUntilMs != 0) {
+        if (static_cast<int32_t>(sikState.txPauseUntilMs - nowMs) > 0) {
+            return;
+        }
+        sikState.txPauseUntilMs = 0;
+    }
+
+    if (sikState.hasFirstTx &&
+        static_cast<uint32_t>(nowMs - sikState.lastTxMs) < SiKConfig::MIN_TX_INTERVAL_MS) {
+        return;
+    }
+
+    // Round-robin through Latest-State RAM Buffer so one noisy node never starves others.
+    for (size_t offset = 0; offset < Config::NODE_COUNT; offset++) {
+        const size_t idx = (sikState.roundRobinCursor + offset) % Config::NODE_COUNT;
+        const LatestNodeState& latest = latestNodeStates[idx];
+        if (latest.hasData && latest.stateVersion != sikState.lastForwardedVersion[idx]) {
+            if (forwardBufferedNodeToSiK(idx, nowMs)) {
+                sikState.roundRobinCursor = (idx + 1) % Config::NODE_COUNT;
+            }
+            return;
+        }
+    }
+
+    if (!sikState.hasFirstTx ||
+        static_cast<uint32_t>(nowMs - sikState.lastTxMs) >= SiKConfig::HEARTBEAT_INTERVAL_MS) {
+        sendSiKHeartbeat(nowMs);
+    }
+}
+
+
+// =====================================================
+// 36C. READ-ONLY SIK AT DIAGNOSTIC PROBE
+// =====================================================
+
+// Read buffered Serial1 bytes during AT probing while yielding to FreeRTOS.
+String readSiKDiagResponse(uint32_t waitMs) {
+    String response;
+    response.reserve(512);
+    const uint32_t startMs = millis();
+    while (static_cast<uint32_t>(millis() - startMs) < waitMs) {
+        while (Serial1.available() > 0) {
+            const int ch = Serial1.read();
+            if (ch >= 0) {
+                response += static_cast<char>(ch);
+            }
+        }
+        delay(2);
+    }
+    return response;
+}
+
+
+// Print trimmed non-empty lines from an AT command reply with `prefix`.
+void printSiKPrefixedLines(const char* prefix, const String& response) {
+    int startIdx = 0;
+    const int len = static_cast<int>(response.length());
+    while (startIdx <= len) {
+        int lineEnd = response.indexOf('\n', startIdx);
+        if (lineEnd < 0) {
+            lineEnd = len;
+        }
+        String line = response.substring(startIdx, lineEnd);
+        line.trim();
+        if (line.length() > 0) {
+            Serial.printf("%s   %s\n", prefix, line.c_str());
+        }
+        startIdx = lineEnd + 1;
+        if (lineEnd == len) {
+            break;
+        }
+    }
+}
+
+
+// Print trimmed non-empty lines from an AT command reply under [SIK_DIAG].
+void printSiKDiagLines(const char* cmd, const String& response) {
+    Serial.printf("[SIK_DIAG][%s]\n", cmd);
+    printSiKPrefixedLines("[SIK_DIAG]", response);
+}
+
+
+// Flush UART1, switch to `baud`, wait for AT guard silence, and enter AT mode.
+bool enterSiKAtMode(uint32_t baud, size_t* outRxBytes = nullptr) {
+    Serial1.flush();
+    Serial1.updateBaudRate(baud);
+    // SiK AT guard interval requires >=1 s silence before sending "+++".
+    delay(1250);
+
+    while (Serial1.available() > 0) {
+        Serial1.read();
+    }
+
+    Serial1.print("+++");
+    Serial1.flush();
+    String resp = readSiKDiagResponse(1350);
+    size_t rxBytes = resp.length();
+
+    if (resp.indexOf("OK") < 0) {
+        Serial1.print("\r\nAT\r\n");
+        Serial1.flush();
+        String atResp = readSiKDiagResponse(450);
+        rxBytes += atResp.length();
+        resp = atResp;
+    }
+
+    if (outRxBytes != nullptr) {
+        *outRxBytes = rxBytes;
+    }
+    return resp.indexOf("OK") >= 0;
+}
+
+
+// Send a single AT command terminated with CRLF and return the raw reply.
+String sendSiKAtCommand(const char* cmd, uint32_t waitMs) {
+    while (Serial1.available() > 0) {
+        Serial1.read();
+    }
+    Serial1.print(cmd);
+    Serial1.print("\r\n");
+    Serial1.flush();
+    return readSiKDiagResponse(waitMs);
+}
+
+
+// Enter read-only AT mode at `baud`, dump ATI/ATI2/ATI5/ATI7, and exit via ATO.
+bool probeSiKAtBaud(uint32_t baud) {
+    size_t rxBytes = 0;
+    if (!enterSiKAtMode(baud, &rxBytes)) {
+        Serial.printf("[SIK_DIAG] baud=%lu -> NO_AT_REPLY (rx_bytes=%lu)\n",
+            static_cast<unsigned long>(baud),
+            static_cast<unsigned long>(rxBytes));
+        return false;
+    }
+
+    Serial.printf("[SIK_DIAG] baud=%lu -> AT_MODE_OK\n",
+        static_cast<unsigned long>(baud));
+
+    const char* cmds[] = {"ATI", "ATI2", "ATI5", "ATI7"};
+    for (size_t i = 0; i < sizeof(cmds) / sizeof(cmds[0]); i++) {
+        const uint32_t waitMs = (strcmp(cmds[i], "ATI5") == 0) ? 750UL : 450UL;
+        const String cmdResp = sendSiKAtCommand(cmds[i], waitMs);
+        printSiKDiagLines(cmds[i], cmdResp);
+    }
+
+    sendSiKAtCommand("ATO", 300);
+    return true;
+}
+
+
+// Probe common SiK UART baud rates without changing radio EEPROM settings.
+void runSiKDiagnosticProbe() {
+    Serial.printf("[SIK_DIAG] BEGIN UGV (UART1 TX=GPIO%d RX=GPIO%d)\n",
+        SiKConfig::TX_PIN,
+        SiKConfig::RX_PIN);
+
+    const uint32_t bauds[] = {57600, 115200, 38400, 19200, 9600};
+    bool found = false;
+    for (size_t i = 0; i < sizeof(bauds) / sizeof(bauds[0]); i++) {
+        if (probeSiKAtBaud(bauds[i])) {
+            found = true;
+            break;
+        }
+    }
+
+    Serial1.updateBaudRate(SiKConfig::UART_BAUD);
+    while (Serial1.available() > 0) {
+        Serial1.read();
+    }
+
+    Serial.printf("[SIK_DIAG] END UGV found=%s\n", found ? "true" : "false");
+}
+
+
+// Manually apply S10=20 and S15=131 to the UGV SiK radio and verify via ATI5.
+void applySiK433OptimizedConfig() {
+    Serial.println("[SIK_APPLY] BEGIN UGV (S10=20, S15=131)");
+
+    if (!enterSiKAtMode(SiKConfig::UART_BAUD)) {
+        Serial.println("[SIK_APPLY] ERROR no AT reply");
+        Serial1.updateBaudRate(SiKConfig::UART_BAUD);
+        while (Serial1.available() > 0) {
+            Serial1.read();
+        }
+        Serial.println("[SIK_APPLY] END UGV ok=false");
+        return;
+    }
+
+    const char* writeCmds[] = {"ATS10=20", "ATS15=131", "AT&W"};
+    bool writeOk = true;
+    for (size_t i = 0; i < sizeof(writeCmds) / sizeof(writeCmds[0]); i++) {
+        const String reply = sendSiKAtCommand(writeCmds[i], 450);
+        printSiKPrefixedLines("[SIK_APPLY]", reply);
+        if (reply.indexOf("OK") < 0) {
+            writeOk = false;
+            break;
+        }
+    }
+
+    if (!writeOk) {
+        sendSiKAtCommand("ATO", 300);
+        Serial1.updateBaudRate(SiKConfig::UART_BAUD);
+        while (Serial1.available() > 0) {
+            Serial1.read();
+        }
+        Serial.println("[SIK_APPLY] END UGV ok=false");
+        return;
+    }
+
+    Serial1.print("ATZ\r\n");
+    Serial1.flush();
+    delay(1400);
+
+    if (!enterSiKAtMode(SiKConfig::UART_BAUD)) {
+        Serial.println("[SIK_APPLY] ERROR no AT reply after ATZ");
+        Serial1.updateBaudRate(SiKConfig::UART_BAUD);
+        while (Serial1.available() > 0) {
+            Serial1.read();
+        }
+        Serial.println("[SIK_APPLY] END UGV ok=false");
+        return;
+    }
+
+    const String ati5Resp = sendSiKAtCommand("ATI5", 750);
+    printSiKPrefixedLines("[SIK_APPLY]", ati5Resp);
+    const bool verified =
+        (ati5Resp.indexOf("S10:NUM_CHANNELS=20") >= 0) &&
+        (ati5Resp.indexOf("S15:MAX_WINDOW=131") >= 0);
+
+    sendSiKAtCommand("ATO", 300);
+    Serial1.updateBaudRate(SiKConfig::UART_BAUD);
+    while (Serial1.available() > 0) {
+        Serial1.read();
+    }
+
+    Serial.printf("[SIK_APPLY] END UGV ok=%s\n", verified ? "true" : "false");
+}
+
+
+// Poll USB Serial for non-blocking manual diagnostic commands.
+void pollUsbDiagCommand() {
+    static char cmdBuffer[48];
+    static size_t cmdLen = 0;
+
+    while (Serial.available() > 0) {
+        const int byteRead = Serial.read();
+        if (byteRead < 0) {
+            break;
+        }
+        const char ch = static_cast<char>(byteRead);
+        if (ch == '\r') {
+            continue;
+        }
+        if (ch == '\n') {
+            cmdBuffer[cmdLen] = '\0';
+            if (strcmp(cmdBuffer, "SIK_DIAG") == 0) {
+                runSiKDiagnosticProbe();
+            } else if (strcmp(cmdBuffer, "SIK_PAUSE") == 0) {
+                sikState.txPauseUntilMs = millis() + 10000UL;
+                Serial.println("[SIK_DIAG] UGV TX paused for 10000 ms");
+            } else if (strcmp(cmdBuffer, "SIK_APPLY_433_OPT") == 0) {
+                applySiK433OptimizedConfig();
+            }
+            cmdLen = 0;
+            continue;
+        }
+        if (cmdLen < sizeof(cmdBuffer) - 1) {
+            cmdBuffer[cmdLen++] = ch;
+        }
+    }
+}
+
+
+// =====================================================
+// 37. SETUP
+// =====================================================
+
+void setup() {
+
+    Serial.begin(115200);
+
+    delay(500);
+
+    Serial.println();
+
+    Serial.println(
+        "Starting UGV Multi-Node UDP Receiver..."
+    );
+
+
+    setupSDStorage();
+
+
+    softAPReady = setupSoftAP();
+
+    if (!softAPReady) {
+
+        Serial.println("[FATAL] SoftAP failed");
+
+        return;
+    }
+
+
+    udpReady = setupUDP();
+
+    if (!udpReady) {
+
+        Serial.println("[FATAL] UDP receiver failed");
+
+        return;
+    }
+
+    setupSiKRadio();
+
+
+    JsonDocument startupRecord;
+
+    startupRecord["record_type"] = "system_status";
+
+    startupRecord["status"] = "UGV_READY";
+
+    startupRecord["storage_mode"] = "FULL_LOG";
+
+    startupRecord["sd_ready"] = sdReady;
+
+    startupRecord["udp_port"] = Config::UDP_PORT;
+
+    startupRecord["ap_ip"] = WiFi.softAPIP().toString();
+
+    startupRecord["sik_ready"] = sikState.ready;
+    startupRecord["sik_ugv_id"] = SiKConfig::UGV_ID;
+    startupRecord["sik_baud"] = SiKConfig::UART_BAUD;
+    startupRecord["sik_tx_gpio"] = SiKConfig::TX_PIN;
+    startupRecord["sik_rx_gpio"] = SiKConfig::RX_PIN;
+    startupRecord["sik_netid"] = SiKConfig::NET_ID;
+    startupRecord["sik_air_speed_kbps"] = SiKConfig::AIR_SPEED_KBPS;
+    startupRecord["sik_tx_power_dbm"] = SiKConfig::TX_POWER_DBM;
+    startupRecord["sik_ecc"] = SiKConfig::ECC_ENABLED;
+    startupRecord["sik_mavlink"] = SiKConfig::MAVLINK_MODE;
+    startupRecord["sik_oppresend"] = SiKConfig::OPPRESEND_ENABLED;
+    startupRecord["sik_rtscts"] = SiKConfig::RTSCTS_ENABLED;
+
+    emitSystemRecord(startupRecord);
+
+
+    Serial.println();
+
+    Serial.println("========================================");
+
+    Serial.println(
+        "UGV READY: SOFTAP + UDP + MICROSD + SIK"
+    );
+
+    Serial.println(
+        "Supported Node ID: 1, 2, 3"
+    );
+
+    Serial.println(
+        "UDP Port: 5005"
+    );
+
+    Serial.println(
+        "Storage Mode: FULL_LOG"
+    );
+
+    Serial.println(
+        "SiK Radio UART1: 57600 baud (TX=GPIO17, RX=GPIO18)"
+    );
+
+    Serial.println("========================================");
+}
+
+
+// =====================================================
+// 38. MAIN LOOP
+// =====================================================
+
+void loop() {
+
+    if (softAPReady && udpReady) {
+
+        handleUDP();
+    }
+
+    if (softAPReady) {
+        runWifiZoneMonitor();
+    }
+
+    pollUsbDiagCommand();
+
+    runSiKForwarder();
+
+
+    const uint32_t nowMs = millis();
+
+    if (
+        static_cast<uint32_t>(nowMs - lastSDStatusMs) >=
+        SDConfig::SD_STATUS_INTERVAL_MS
+    ) {
+
+        lastSDStatusMs = nowMs;
+
+        emitSDStatus();
+    }
+
+    delay(1);
+}

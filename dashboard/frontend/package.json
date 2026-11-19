@@ -1,0 +1,6 @@
+{
+  "name": "sanchar-client",
+  "private": true,
+  "type": "module",
+  "scripts": { "check": "node --check app.js && node --check ui.js && node --check charts.js && node --check report.js && node --check icons.js && node --check map.js" }
+}

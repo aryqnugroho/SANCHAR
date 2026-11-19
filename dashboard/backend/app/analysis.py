@@ -1,0 +1,742 @@
+"""Metrics with explicit source windows and nullable measurement results."""
+import json
+import math
+from collections import Counter, defaultdict
+from statistics import mean, median, pstdev
+
+from .parsers import FEATURES, NODE_NAMES, number
+from .latest_state import reconstruct_latest
+from .qos import compare_window
+
+VALID = {"ACCEPTED", "OUT_OF_ORDER", "DUPLICATE", "OUTSIDE_WINDOW"}
+ZONES = ["NO_NODE", "NODE1_ONLY", "NODE2_ONLY", "NODE1_NODE2", "NODE3_ONLY", "NODE1_NODE3", "NODE2_NODE3", "ALL_NODES"]
+SIK_RADIO_PROFILE = {
+    "band": "433.050–434.800 MHz",
+    "channels": 20,
+    "net_id": 80,
+    "serial_baud": 57600,
+    "air_speed_kbps": 64,
+    "tx_power_dbm": 20,
+    "ecc": True,
+    "mavlink": 0,
+    "oppresend": True,
+    "rtscts": False,
+    "max_window_ms": 131,
+    "uart_pins": "GPIO17 TX / GPIO18 RX",
+}
+
+
+def statistics(values):
+    values = [n for v in values if (n := number(v)) is not None]
+    return dict(count=len(values), min=min(values), max=max(values), mean=mean(values), median=median(values), std=pstdev(values)) if values else dict(count=0, min=None, max=None, mean=None, median=None, std=None)
+
+
+def metric(value, unit, reason=None, **extra):
+    return {"value": value, "unit": unit, "validity": "VALID" if value is not None else "NOT MEASURED", "reason": reason if value is None else None, **extra}
+
+
+def haversine_m(lat1, lon1, lat2, lon2):
+    a1, o1, a2, o2 = number(lat1), number(lon1), number(lat2), number(lon2)
+    if None in (a1, o1, a2, o2):
+        return None
+    r_earth = 6371000.0
+    p1, p2 = math.radians(a1), math.radians(a2)
+    dp = math.radians(a2 - a1)
+    dl = math.radians(o2 - o1)
+    h = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2 * r_earth * math.asin(min(1.0, math.sqrt(h)))
+
+
+def _thin_trajectory(points, limit=300):
+    if len(points) <= limit:
+        return points
+    step = math.ceil(len(points) / limit)
+    picked = [points[i] for i in range(0, len(points), step)]
+    if picked[-1] != points[-1]:
+        picked.append(points[-1])
+    return picked
+
+
+def _valid_gnss(gnss):
+    return (isinstance(gnss, dict) and gnss.get("fix_valid") is True
+            and number(gnss.get("lat")) is not None and number(gnss.get("lon")) is not None)
+
+
+def _vehicle_label(prefix, raw_id):
+    text = str(raw_id or "1").strip()
+    if text.upper().startswith(prefix):
+        return text.upper()
+    return f"{prefix} {text}"
+
+
+def _group_unique_duration_bytes(group, time_of, seq_key="seq", byte_keys=("packet_bytes",)):
+    seen = set()
+    unique = []
+    for r in group:
+        seq = number(r.get(seq_key))
+        if r.get("status") in {"ACCEPTED", "OUT_OF_ORDER"} and seq is not None and seq > 0 and seq not in seen:
+            seen.add(seq)
+            unique.append(r)
+    first, last = (min(seen), max(seen)) if seen else (None, None)
+    expected = int(last - first + 1) if seen else 0
+    ratio = len(seen) / expected * 100 if expected else None
+    clocks = [(time_of(r), r) for r in unique if time_of(r) is not None]
+    deltas = [1000 * (b[0] - a[0]) for a, b in zip(clocks, clocks[1:]) if b[0] >= a[0]]
+    variations = [abs(b - a) for a, b in zip(deltas, deltas[1:])]
+    duration = clocks[-1][0] - clocks[0][0] if len(clocks) > 1 and clocks[-1][0] > clocks[0][0] else None
+    byte_values = []
+    for r in unique:
+        val = next((number(r.get(k)) for k in byte_keys if number(r.get(k)) is not None), None)
+        byte_values.append(val)
+    payload_bytes = sum(byte_values) if unique and all(n is not None and n >= 0 for n in byte_values) else None
+    return {
+        "seen": seen, "unique": unique, "first": first, "last": last, "expected": expected,
+        "ratio": ratio, "deltas": deltas, "variations": variations,
+        "duration": duration, "payload_bytes": payload_bytes,
+    }
+
+
+def summarize_sik(records, time_of):
+    sik_tx = [r for r in records if r.get("record_type") == "sik_tx"]
+    sik_status = [r for r in records if r.get("record_type") == "sik_status"]
+    sik_rx = [r for r in records if r.get("record_type") == "sik_rx"]
+    uav_status = [r for r in records if r.get("record_type") == "uav_status"]
+    uav_ready = [r for r in records if r.get("record_type") == "uav_ready"]
+
+    groups = defaultdict(list)
+    previous = {}
+    previous_rx = {}
+    previous_seq = {}
+    occurrence = Counter()
+    for r in sik_rx:
+        if r.get("status") not in VALID:
+            continue
+        uav_boot = r.get("uav_boot_id") or "UNKNOWN"
+        ugv_boot = r.get("ugv_boot_id") or "UNKNOWN"
+        pkey = (uav_boot, ugv_boot)
+        rx_ms = number(r.get("rx_uptime_ms"))
+        seq = number(r.get("sik_seq"))
+        clock_backwards = rx_ms is not None and pkey in previous_rx and rx_ms < previous_rx[pkey]
+        restart = r.get("status") == "ACCEPTED" and pkey in previous_seq and seq is not None and seq < previous_seq[pkey]
+        if pkey in previous and (previous[pkey] != r.get("session_index") or clock_backwards or restart):
+            occurrence[pkey] += 1
+        previous[pkey] = r.get("session_index")
+        if rx_ms is not None:
+            previous_rx[pkey] = rx_ms
+        if seq is not None:
+            previous_seq[pkey] = seq
+        groups[(uav_boot, ugv_boot, occurrence[pkey])].append(r)
+
+    sessions = []
+    all_deltas, all_variations = [], []
+    total_unique = 0
+    total_expected = 0
+    total_bytes = 0
+    bytes_complete = True
+    total_span = 0.0
+    for (uav_boot, ugv_boot, part), group in groups.items():
+        stats = _group_unique_duration_bytes(group, time_of, seq_key="sik_seq", byte_keys=("frame_bytes", "payload_bytes"))
+        status_counts = Counter(r.get("status", "UNKNOWN") for r in group)
+        last_report = group[-1]
+        ratio = stats["ratio"]
+        dur = stats["duration"]
+        pbytes = stats["payload_bytes"]
+        total_unique += len(stats["seen"])
+        total_expected += stats["expected"]
+        if pbytes is not None:
+            total_bytes += pbytes
+        elif stats["unique"]:
+            bytes_complete = False
+        if dur:
+            total_span += dur
+        all_deltas.extend(stats["deltas"])
+        all_variations.extend(stats["variations"])
+        sessions.append({
+            "uav_id": last_report.get("uav_id") or "UAV-01",
+            "uav_boot_id": None if uav_boot == "UNKNOWN" else uav_boot,
+            "ugv_id": last_report.get("ugv_id") or "UGV-01",
+            "ugv_boot_id": None if ugv_boot == "UNKNOWN" else ugv_boot,
+            "occurrence": part,
+            "records": len(group),
+            "unique": len(stats["seen"]),
+            "expected": stats["expected"],
+            "first_seq": stats["first"],
+            "last_seq": stats["last"],
+            "statuses": dict(status_counts),
+            "pdr": metric(ratio, "%", "Belum ada frame SiK unik valid." if ratio is None else None,
+                          numerator=len(stats["seen"]), denominator=stats["expected"]),
+            "plr": metric(100 - ratio if ratio is not None else None, "%"),
+            "throughput": metric(8 * pbytes / dur if pbytes is not None and dur else None, "bit/s",
+                                 "Perlu ukuran frame dan durasi positif."),
+            "iat": statistics(stats["deltas"]),
+            "iat_variation": statistics(stats["variations"]),
+            "firmware_pdr": number(last_report.get("pdr_est_pct")),
+            "firmware_plr": number(last_report.get("plr_est_pct")),
+            "firmware_throughput": number(last_report.get("throughput_bps")),
+            "owd": metric(None, "ms", "UTC UGV/UAV belum tervalidasi."),
+            "basis": "UAV SIK OBSERVED SEQUENCE WINDOW",
+        })
+
+    error_counts = Counter(r.get("status") for r in sik_rx if r.get("status") in {"CRC_ERROR", "FRAMING_ERROR", "FRAME_OVERFLOW", "INVALID_JSON", "INVALID_SCHEMA"})
+    latest_uav = max(
+        [*sik_rx, *uav_status, *uav_ready],
+        key=lambda r: (time_of(r) is not None, time_of(r) or 0),
+        default=None,
+    )
+    latest_ugv_tx = max(
+        [*sik_tx, *sik_status],
+        key=lambda r: (time_of(r) is not None, time_of(r) or 0),
+        default=None,
+    )
+
+    crc_err = error_counts["CRC_ERROR"]
+    framing_err = error_counts["FRAMING_ERROR"] + error_counts["FRAME_OVERFLOW"]
+    json_err = error_counts["INVALID_JSON"]
+    schema_err = error_counts["INVALID_SCHEMA"]
+    if not sik_rx and latest_uav:
+        crc_err = int(number(latest_uav.get("crc_errors")) or 0)
+        framing_err = int(number(latest_uav.get("framing_errors")) or 0)
+        json_err = int(number(latest_uav.get("json_errors")) or 0)
+        schema_err = int(number(latest_uav.get("schema_errors")) or 0)
+
+    if latest_uav:
+        link_state = latest_uav.get("link_state") or ("CONNECTED" if latest_uav.get("crc_ok") is True else "WAITING")
+        link_source = "BOTH" if latest_ugv_tx else "UAV_RX"
+    elif latest_ugv_tx:
+        link_state = "TX_ONLY"
+        link_source = "UGV_TX"
+    else:
+        link_state = "NOT MEASURED"
+        link_source = "NONE"
+
+    agg_pdr = (total_unique / total_expected * 100) if total_expected else (
+        number(latest_uav.get("pdr_est_pct")) if latest_uav and number(latest_uav.get("unique_rx")) else None
+    )
+    agg_plr = (100 - agg_pdr) if agg_pdr is not None else None
+    agg_thr = (8 * total_bytes / total_span) if (total_unique and bytes_complete and total_span > 0) else (
+        number(latest_uav.get("throughput_bps")) if latest_uav and number(latest_uav.get("unique_rx")) else None
+    )
+    iat_stats = statistics(all_deltas)
+    jitter_stats = statistics(all_variations)
+
+    ugv_tx_frames = len(sik_tx) or int(number(latest_ugv_tx.get("sik_tx_ok")) or 0) if latest_ugv_tx else 0
+    ugv_tx_deferred = int(number(latest_ugv_tx.get("sik_tx_deferred")) or 0) if latest_ugv_tx else 0
+    ugv_tx_errors = int(number(latest_ugv_tx.get("sik_tx_errors")) or 0) if latest_ugv_tx else 0
+    ugv_tx_thr = number(latest_ugv_tx.get("throughput_bps")) if latest_ugv_tx else None
+
+    uav_nodes = {n: {
+        "node_id": n, "node_name": name, "has_data": False, "link_state": "UNKNOWN", "data_state": "UNAVAILABLE",
+        "latest_seq": 0, "boot_id": None, "rssi_dbm": None, "rssi_valid": False,
+        "node_pdr_pct": None, "node_thr_bps": None, "decision_class": None, "decision_score": None,
+        "features": {}, "state_basis": "UAV_SIK_RELAY", "relayed_via_sik": True,
+    } for n, name in NODE_NAMES.items()}
+    for st in uav_status:
+        for n in st.get("nodes", []):
+            nid = n.get("node_id")
+            if nid in uav_nodes and n.get("has_data"):
+                uav_nodes[nid].update({
+                    "has_data": True,
+                    "boot_id": n.get("boot_id"),
+                    "latest_seq": n.get("latest_seq"),
+                    "state_version": n.get("state_version"),
+                    "link_state": n.get("link_state") or "UNKNOWN",
+                    "data_state": n.get("data_state") or "AVAILABLE",
+                    "rssi_dbm": number(n.get("rssi_dbm")),
+                    "rssi_valid": number(n.get("rssi_dbm")) is not None,
+                    "node_pdr_pct": number(n.get("node_pdr_pct")),
+                    "node_thr_bps": number(n.get("node_thr_bps")),
+                    "decision_class": n.get("decision_class"),
+                    "decision_score": number(n.get("decision_score")),
+                    "age_ms": number(n.get("uav_rx_age_ms")),
+                })
+    for r in sik_rx:
+        if r.get("frame_type") != "sik_node" or r.get("status") not in {"ACCEPTED", "OUT_OF_ORDER"}:
+            continue
+        nid = r.get("node_id")
+        if nid in uav_nodes:
+            payload_obj = {
+                "node_id": nid, "boot_id": r.get("boot_id"), "seq": r.get("node_seq"),
+                "data": {"features": r.get("features") or {}, "decision": {"class": r.get("decision_class"), "score": r.get("decision_score")}},
+            }
+            uav_nodes[nid].update({
+                "has_data": True,
+                "boot_id": r.get("boot_id"),
+                "latest_seq": r.get("node_seq"),
+                "state_version": r.get("state_version"),
+                "link_state": r.get("node_link_state") or uav_nodes[nid]["link_state"],
+                "data_state": r.get("node_data_state") or "AVAILABLE",
+                "rssi_dbm": number(r.get("rssi_dbm")),
+                "rssi_valid": number(r.get("rssi_dbm")) is not None,
+                "node_pdr_pct": number(r.get("node_pdr_pct")),
+                "node_thr_bps": number(r.get("node_thr_bps")),
+                "decision_class": r.get("decision_class"),
+                "decision_score": number(r.get("decision_score")),
+                "age_ms": number(r.get("node_age_ms")),
+                "features": r.get("features") or {},
+                "payload_json": json.dumps(payload_obj, ensure_ascii=False),
+                "payload_status": "AVAILABLE (SIK RELAY)",
+                "ugv_boot_id": r.get("ugv_boot_id"),
+                "observed_uptime_ms": r.get("rx_uptime_ms"),
+                "observed_at": r.get("logger_timestamp_local"),
+            })
+
+    valid_rx = [r for r in sik_rx if r.get("status") in VALID and time_of(r) is not None]
+    thr_series = thin(segment_series([[time_of(r), number(r.get("throughput_bps")), r.get("uav_boot_id") or "U", r.get("ugv_boot_id") or "G"] for r in valid_rx]))
+    iat_series = thin(segment_series([[time_of(r), number(r.get("iat_ms")), r.get("uav_boot_id") or "U", r.get("ugv_boot_id") or "G"] for r in valid_rx]))
+    pdr_series = thin(segment_series([[time_of(r), number(r.get("pdr_est_pct")), r.get("uav_boot_id") or "U", r.get("ugv_boot_id") or "G"] for r in valid_rx]))
+
+    return {
+        "link": {
+            "state": link_state,
+            "source": link_source,
+            "last_rx_age_ms": number(latest_uav.get("last_rx_age_ms")) if latest_uav else None,
+            "uav_id": (latest_uav or {}).get("uav_id") or "UAV-01",
+            "uav_boot_id": (latest_uav or {}).get("uav_boot_id"),
+            "ugv_id": (latest_uav or latest_ugv_tx or {}).get("ugv_id") or "UGV-01",
+            "ugv_boot_id": (latest_uav or latest_ugv_tx or {}).get("ugv_boot_id"),
+            "wifi_enabled": (latest_uav or {}).get("wifi_enabled"),
+            "mode": (latest_uav or {}).get("mode") or "RX_ONLY",
+            "zone_id": number((latest_uav or {}).get("zone_id")),
+            "connected_mask": number((latest_uav or {}).get("connected_mask")),
+            "usable_mask": number((latest_uav or {}).get("usable_mask")),
+            "sd_ready": (latest_uav or {}).get("sd_ready"),
+            "radio_config": SIK_RADIO_PROFILE,
+        },
+        "overview": {
+            "total_rx_frames": len(sik_rx),
+            "unique_rx": total_unique,
+            "expected": total_expected,
+            "node_frames": sum(1 for r in sik_rx if r.get("frame_type") == "sik_node" and r.get("status") in VALID),
+            "hb_frames": sum(1 for r in sik_rx if r.get("frame_type") == "sik_hb" and r.get("status") in VALID),
+            "pdr": metric(agg_pdr, "%", "Belum ada frame SiK unik valid.", numerator=total_unique, denominator=total_expected),
+            "plr": metric(agg_plr, "%"),
+            "throughput": metric(agg_thr, "bit/s", "Perlu frame SiK valid dan durasi positif."),
+            "iat_mean_ms": iat_stats["mean"],
+            "iat_jitter_mean_ms": jitter_stats["mean"],
+            "crc_errors": crc_err,
+            "framing_errors": framing_err,
+            "json_errors": json_err,
+            "schema_errors": schema_err,
+            "duplicates": sum(s["statuses"].get("DUPLICATE", 0) for s in sessions),
+            "out_of_order": sum(s["statuses"].get("OUT_OF_ORDER", 0) for s in sessions),
+            "outside_window": sum(s["statuses"].get("OUTSIDE_WINDOW", 0) for s in sessions),
+            "missing_est": max(0, total_expected - total_unique),
+            "ugv_tx_frames": ugv_tx_frames,
+            "ugv_tx_deferred": ugv_tx_deferred,
+            "ugv_tx_errors": ugv_tx_errors,
+            "ugv_tx_throughput_bps": ugv_tx_thr,
+            "owd": metric(None, "ms", "UTC UGV/UAV belum tervalidasi."),
+        },
+        "sessions": sessions,
+        "series": {"throughput": thr_series, "iat": iat_series, "pdr": pdr_series},
+        "uav_nodes": list(uav_nodes.values()),
+    }
+
+
+def summarize_spatial(records, telemetry, states, session, time_of, sik=None):
+    state_by_node = {s["node_id"]: s for s in states if s.get("node_id") in NODE_NAMES}
+    node_latest = {}
+    node_seen_gnss = {n: False for n in NODE_NAMES}
+    for r in telemetry:
+        n = r.get("node_id")
+        if n not in NODE_NAMES:
+            continue
+        gnss = r.get("gnss")
+        if isinstance(gnss, dict):
+            node_seen_gnss[n] = True
+        if _valid_gnss(gnss):
+            node_latest[n] = {**gnss, "t": time_of(r), "run": r.get("ugv_boot_id") or "UNKNOWN"}
+
+    ugv_map = {}
+    uav_map = {}
+    for r in records:
+        t = time_of(r)
+        run = r.get("ugv_boot_id") or "UNKNOWN"
+        rtype = r.get("record_type")
+        ugv_key = str(r.get("ugv_id") or r.get("cluster_id") or "1").strip() or "1"
+        if r.get("ugv_id") or r.get("cluster_id") or rtype in {"ugv_status", "ugv_telemetry", "ugv_gps", "wifi_status", "system_status", "sd_status"}:
+            ugv_map.setdefault(ugv_key, {"id": ugv_key, "label": _vehicle_label("UGV", ugv_key), "ugv_boot_id": r.get("ugv_boot_id"), "cluster_id": r.get("cluster_id"), "gnss": None, "trajectory": [], "seen_gnss": False})
+        ugv_gnss = r.get("ugv_gnss") if isinstance(r.get("ugv_gnss"), dict) else (
+            r.get("gnss") if (rtype in {"ugv_status", "ugv_telemetry", "ugv_gps", "wifi_status", "system_status", "sd_status"} or (r.get("node_id") is None and r.get("uav_id") is None and rtype != "udp_rx")) else None
+        )
+        if isinstance(ugv_gnss, dict):
+            entry = ugv_map.setdefault(ugv_key, {"id": ugv_key, "label": _vehicle_label("UGV", ugv_key), "ugv_boot_id": r.get("ugv_boot_id"), "cluster_id": r.get("cluster_id"), "gnss": None, "trajectory": [], "seen_gnss": False})
+            entry["seen_gnss"] = True
+            if _valid_gnss(ugv_gnss):
+                pos = {**ugv_gnss, "t": t, "run": run}
+                entry["gnss"] = pos
+                entry["ugv_boot_id"] = r.get("ugv_boot_id") or entry["ugv_boot_id"]
+                entry["trajectory"].append([t, pos["lat"], pos["lon"], pos.get("alt_m"), pos.get("speed_m_s"), pos.get("course_deg"), run])
+
+        if rtype in {"uav_status", "uav_telemetry", "uav_gps"} or r.get("uav_id") is not None:
+            uav_key = str(r.get("uav_id") or "1").strip() or "1"
+            uentry = uav_map.setdefault(uav_key, {"id": uav_key, "label": _vehicle_label("UAV", uav_key), "gnss": None, "trajectory": [], "records": 0, "seen_gnss": False})
+            uentry["records"] += 1
+            if isinstance(r.get("gnss"), dict):
+                uentry["seen_gnss"] = True
+                if _valid_gnss(r["gnss"]):
+                    pos = {**r["gnss"], "t": t, "run": run}
+                    uentry["gnss"] = pos
+                    uentry["trajectory"].append([t, pos["lat"], pos["lon"], pos.get("alt_m"), pos.get("speed_m_s"), pos.get("course_deg"), run])
+
+    if not ugv_map:
+        ugv_map["1"] = {"id": "1", "label": "UGV 1", "ugv_boot_id": None, "cluster_id": None, "gnss": None, "trajectory": [], "seen_gnss": False}
+    if not uav_map:
+        uav_map["1"] = {"id": "1", "label": "UAV 1", "gnss": None, "trajectory": [], "records": 0, "seen_gnss": False}
+
+    primary_ugv_pos = next((u["gnss"] for u in ugv_map.values() if u["gnss"]), None)
+    nodes_out = []
+    for nid, nname in NODE_NAMES.items():
+        st = state_by_node.get(nid, {})
+        npos = node_latest.get(nid)
+        dist = round(haversine_m(npos["lat"], npos["lon"], primary_ugv_pos["lat"], primary_ugv_pos["lon"]), 2) if npos and primary_ugv_pos else None
+        nodes_out.append({
+            "node_id": nid,
+            "node_name": nname,
+            "link_state": st.get("link_state", "UNKNOWN"),
+            "data_state": st.get("data_state", "UNKNOWN"),
+            "rssi_dbm": st.get("rssi_dbm"),
+            "rssi_valid": st.get("rssi_valid"),
+            "has_gnss": bool(npos),
+            "gnss_present": node_seen_gnss[nid],
+            "gnss": npos,
+            "distance_to_ugv_m": dist,
+        })
+
+    ugvs_out = [{
+        "id": u["id"],
+        "label": u["label"],
+        "ugv_boot_id": u["ugv_boot_id"],
+        "cluster_id": u["cluster_id"],
+        "has_gnss": bool(u["gnss"]),
+        "gnss_present": u["seen_gnss"],
+        "gnss": u["gnss"],
+        "trajectory": _thin_trajectory(u["trajectory"]),
+        "status": "GNSS FIX" if u["gnss"] else ("NO FIX" if u["seen_gnss"] else "NOT MEASURED"),
+    } for u in ugv_map.values()]
+
+    sik_link = (sik or {}).get("link") or {}
+    sik_ov = (sik or {}).get("overview") or {}
+    sik_state = sik_link.get("state")
+
+    uavs_out = []
+    for u in uav_map.values():
+        upos = u["gnss"]
+        dist = round(haversine_m(upos["lat"], upos["lon"], primary_ugv_pos["lat"], primary_ugv_pos["lon"]), 2) if upos and primary_ugv_pos else None
+        if sik_state and sik_state not in {"NOT MEASURED", "TX_ONLY"}:
+            uav_link_state = sik_state
+        elif u["records"] > 0:
+            uav_link_state = "CONNECTED"
+        elif sik_state == "TX_ONLY":
+            uav_link_state = "TX_ONLY"
+        else:
+            uav_link_state = "NOT MEASURED"
+        uavs_out.append({
+            "id": u["id"],
+            "label": u["label"],
+            "has_gnss": bool(upos),
+            "gnss_present": u["seen_gnss"],
+            "gnss": upos,
+            "trajectory": _thin_trajectory(u["trajectory"]),
+            "distance_to_ugv_m": dist,
+            "link_state": uav_link_state,
+            "radio_label": "SiK Radio 433 MHz",
+            "pdr_pct": (sik_ov.get("pdr") or {}).get("value"),
+            "plr_pct": (sik_ov.get("plr") or {}).get("value"),
+            "throughput_bps": (sik_ov.get("throughput") or {}).get("value"),
+            "crc_errors": sik_ov.get("crc_errors"),
+            "last_rx_age_ms": sik_link.get("last_rx_age_ms"),
+            "status": "GNSS FIX" if upos else ("NO FIX" if u["seen_gnss"] else "NOT MEASURED"),
+        })
+
+    raw_pins = (session.get("metadata") or {}).get("map_pins") or {}
+    manual_pins = {}
+    if isinstance(raw_pins, dict):
+        for key, item in raw_pins.items():
+            if isinstance(item, dict) and number(item.get("lat")) is not None and number(item.get("lon")) is not None:
+                lat, lon = number(item["lat"]), number(item["lon"])
+                if -90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0:
+                    manual_pins[str(key)] = {
+                        "lat": lat,
+                        "lon": lon,
+                        "note": str(item.get("note") or "")[:120],
+                        "source": "USER PROVIDED",
+                    }
+
+    any_gnss = any(n["has_gnss"] for n in nodes_out) or any(u["has_gnss"] for u in ugvs_out) or any(u["has_gnss"] for u in uavs_out)
+    return {
+        "has_gnss": any_gnss,
+        "gnss_status": "VALID" if any_gnss else "NOT MEASURED",
+        "nodes": nodes_out,
+        "ugvs": ugvs_out,
+        "uavs": uavs_out,
+        "manual_pins": manual_pins,
+    }
+
+
+def segment_series(points, gap_seconds=5):
+    """Mark real source gaps before thinning; display point spacing is not a gap."""
+    segment, previous = 0, None
+    result = []
+    for point in points:
+        context = (point[2] if len(point) > 2 else None, point[3] if len(point) > 3 else None)
+        valid = number(point[0]) is not None and number(point[1]) is not None
+        if (previous is None or valid != (previous[1] is not None) or context != previous[2]
+                or (valid and previous[1] is not None and (point[0] < previous[0] or point[0] - previous[0] > gap_seconds))):
+            segment += 1
+        result.append([point[0], point[1], *context, segment])
+        previous = (point[0], point[1] if valid else None, context)
+    return result
+
+
+def thin(points, limit=600):
+    if len(points) <= limit:
+        return points
+    # Preserve first/last, extrema and null boundaries. Statistics use full data.
+    step = math.ceil(len(points) / (limit / 3))
+    selected = {0, len(points) - 1}
+    for start in range(0, len(points), step):
+        indexes = range(start, min(start + step, len(points)))
+        valid = [i for i in indexes if number(points[i][1]) is not None]
+        if valid:
+            selected.add(min(valid, key=lambda i: points[i][1]))
+            selected.add(max(valid, key=lambda i: points[i][1]))
+        for i in indexes:
+            if i and (points[i][1] is None) != (points[i - 1][1] is None):
+                selected.update((i - 1, i))
+            if i and points[i][2:] != points[i - 1][2:]:
+                selected.update((i - 1, i))
+    return [points[i] for i in sorted(selected)]
+
+
+def summarize(store, sid, filters=None):
+    filters = filters or {}
+    session = store.session(sid)
+    base_filters = {k: v for k, v in filters.items() if k not in {"node", "boot", "type", "q", "status"}}
+    records = list(store.iter_data(sid, base_filters))
+    with store.connect() as db:
+        all_runs = [r[0] for r in db.execute("SELECT DISTINCT ugv_boot FROM records WHERE session_id=? AND ugv_boot IS NOT NULL ORDER BY ugv_boot", (sid,))]
+    def time_of(record):
+        uptime = number(record.get("rx_uptime_ms"))
+        if uptime is not None:
+            return uptime / 1000
+        return number(record.get("logger_elapsed_s"))
+
+    telemetry = [r for r in records if r.get("record_type") == "udp_rx"
+                 and (filters.get("node") in (None, "", "all") or str(r.get("node_id")) == str(filters["node"]))
+                 and (not filters.get("boot") or r.get("boot_id") == filters["boot"])
+                 and (not filters.get("status") or r.get("status") == filters["status"])]
+    zones = [r for r in records if r.get("record_type") == "wifi_status"]
+    snapshots = [r for r in records if r.get("record_type") == "cluster_snapshot"]
+    storage = [r for r in records if r.get("record_type") in {"sd_status", "system_status"} and r.get("sd_ready") is not None]
+    groups = defaultdict(list)
+    previous = {}
+    previous_rx = {}
+    previous_seq = {}
+    occurrence = Counter()
+    for record in telemetry:
+        node = record.get("node_id")
+        if node not in NODE_NAMES:
+            continue
+        run = record.get("ugv_boot_id") or "UNKNOWN"
+        boot = record.get("boot_id") or "UNKNOWN"
+        previous_key = (run, node)
+        marker = (boot, record.get("session_index"))
+        receiver_time = number(record.get("rx_uptime_ms"))
+        sequence = number(record.get("seq"))
+        clock_backwards = (receiver_time is not None and previous_key in previous_rx
+                           and receiver_time < previous_rx[previous_key])
+        unknown_restart = (boot == "UNKNOWN" and record.get("status") == "ACCEPTED" and previous_key in previous_seq
+                           and sequence is not None and sequence < previous_seq[previous_key])
+        if previous_key in previous and (previous[previous_key] != marker or clock_backwards or unknown_restart):
+            occurrence[previous_key] += 1
+        previous[previous_key] = marker
+        if receiver_time is not None:
+            previous_rx[previous_key] = receiver_time
+        if sequence is not None:
+            previous_seq[previous_key] = sequence
+        groups[(run, node, boot, occurrence[previous_key])].append(record)
+    qos = []
+    rssi = {n: {"raw": [], "ema": [], "values": []} for n in NODE_NAMES}
+    features = {n: {f: [] for f in names} for n, names in FEATURES.items()}
+    total_payload_bytes = 0
+    payload_bytes_complete = True
+    run_unique_times = defaultdict(list)
+    for (run, node, boot, part), group in groups.items():
+        seen = set()
+        unique = []
+        status_counts = Counter(r.get("status", "UNKNOWN") for r in group)
+        for r in group:
+            seq = number(r.get("seq"))
+            if r.get("status") in {"ACCEPTED", "OUT_OF_ORDER"} and seq is not None and seq > 0 and seq not in seen:
+                seen.add(seq); unique.append(r)
+            t = time_of(r)
+            if t is not None:
+                for name, value in r.get("features", {}).items():
+                    if name in features[node]:
+                        features[node][name].append([t, number(value), run, f"{boot}/{part}"])
+        first, last = (min(seen), max(seen)) if seen else (None, None)
+        expected = int(last - first + 1) if seen else 0
+        ratio = len(seen) / expected * 100 if expected else None
+        clocks = [(time_of(r), r) for r in unique if time_of(r) is not None]
+        for t_val, _ in clocks:
+            run_unique_times[run].append(t_val)
+        deltas = [1000 * (b[0] - a[0]) for a, b in zip(clocks, clocks[1:]) if b[0] >= a[0]]
+        variations = [abs(b - a) for a, b in zip(deltas, deltas[1:])]
+        duration = clocks[-1][0] - clocks[0][0] if len(clocks) > 1 and clocks[-1][0] > clocks[0][0] else None
+        byte_values = [number(r.get("packet_bytes")) for r in unique]
+        payload_bytes = sum(byte_values) if unique and all(n is not None and n >= 0 for n in byte_values) else None
+        if payload_bytes is not None:
+            total_payload_bytes += payload_bytes
+        elif unique:
+            payload_bytes_complete = False
+        last_report = next((r for r in reversed(group) if r.get("status") in VALID), group[-1])
+        qos.append({
+            "run": run, "node_id": node, "node_name": NODE_NAMES[node], "boot_id": None if boot == "UNKNOWN" else boot,
+            "occurrence": part, "records": len(group), "unique": len(seen), "expected": expected,
+            "first_seq": first, "last_seq": last, "statuses": dict(status_counts),
+            "pdr": metric(ratio, "%", "Belum ada paket unik valid." if ratio is None else None, numerator=len(seen), denominator=expected),
+            "plr": metric(100 - ratio if ratio is not None else None, "%"),
+            "throughput": metric(8 * payload_bytes / duration if payload_bytes is not None and duration else None, "bit/s", "Perlu byte payload unik dan durasi positif."),
+            "iat": statistics(deltas), "iat_variation": statistics(variations),
+            "firmware_pdr": number(last_report.get("pdr_est_pct")), "firmware_plr": number(last_report.get("plr_est_pct")),
+            "firmware_first_seq": last_report.get("first_seq"), "firmware_expected": last_report.get("expected_rx_window"),
+            "logger_pdr": number(last_report.get("logger_pdr_pct")), "logger_status": last_report.get("qos_validation_status"),
+            "comparison": compare_window(last_report, first, last, len(seen), expected),
+            "clock_basis": "UGV EMISSION UPTIME" if all(r.get("rx_uptime_ms") is not None for r in unique) else "LOGGER MONOTONIC",
+            "basis": "IMPORTED OBSERVED SEQUENCE WINDOW", "owd": metric(None, "ms", "UTC node/receiver belum tervalidasi."),
+            "window_note": "Window impor/filter dapat berbeda dari counter kumulatif firmware.",
+        })
+    for r in telemetry:
+        n, t = r.get("node_id"), time_of(r)
+        if n not in NODE_NAMES or t is None:
+            continue
+        if not zones:
+            value = number(r.get("rssi_dbm")) if r.get("rssi_valid") is True else None
+            rssi[n]["raw"].append([t, value, r.get("ugv_boot_id") or "UNKNOWN"])
+            rssi[n]["values"].append(value)
+    zone_series, transitions = [], []
+    occupancy = Counter()
+    unknown_duration = 0.0
+    last_zone = None
+    for r in zones:
+        t, run = time_of(r), r.get("ugv_boot_id") or "UNKNOWN"
+        valid = r.get("wifi_monitor_ok") is True and number(r.get("zone_id")) in range(8)
+        zone = r.get("zone_id") if valid else None
+        zone_series.append([t, zone, run, r.get("connected_mask"), r.get("usable_mask"), r.get("station_count")])
+        if last_zone and last_zone[2] == run and t is not None and last_zone[0] is not None:
+            delta = t - last_zone[0]
+            # Longer intervals are unobserved, never silently filled as connected.
+            if 0 < delta <= 3 and last_zone[1] is not None and valid:
+                occupancy[str(last_zone[1])] += delta
+            elif delta > 0:
+                unknown_duration += delta
+            if valid and last_zone[1] is not None and last_zone[1] != zone:
+                transitions.append({"time": t, "old": last_zone[1], "new": zone, "run": run, "derived": True})
+        last_zone = (t, zone, run)
+        for n in r.get("nodes", []):
+            nid = n.get("node_id")
+            if nid not in NODE_NAMES:
+                continue
+            raw = number(n.get("rssi_dbm")) if r.get("wifi_monitor_ok") is True and n.get("rssi_valid") is True else None
+            ema = number(n.get("rssi_ema_dbm")) if r.get("wifi_monitor_ok") is True and n.get("rssi_ema_valid") is True else None
+            rssi[nid]["raw"].append([t, raw, run]); rssi[nid]["ema"].append([t, ema, run]); rssi[nid]["values"].append(raw)
+    states, states_run = reconstruct_latest(records)
+    sik = summarize_sik(records, time_of)
+
+    # UAV-only sessions receive WSN node states, features, RSSI, and zone relayed inside SiK frames.
+    relayed_sik = not telemetry and not zones and sik["link"]["source"] in {"UAV_RX", "BOTH"}
+    if relayed_sik:
+        if any(n.get("has_data") for n in sik["uav_nodes"]):
+            states = sik["uav_nodes"]
+            states_run = sik["link"].get("ugv_boot_id")
+        for r in records:
+            if r.get("record_type") != "sik_rx" or r.get("frame_type") != "sik_node" or r.get("status") not in VALID:
+                continue
+            nid, t = r.get("node_id"), time_of(r)
+            if nid not in NODE_NAMES or t is None:
+                continue
+            run = r.get("ugv_boot_id") or r.get("uav_boot_id") or "UNKNOWN"
+            boot = r.get("boot_id") or "UNKNOWN"
+            val = number(r.get("rssi_dbm"))
+            if val is not None:
+                rssi[nid]["raw"].append([t, val, run])
+                rssi[nid]["values"].append(val)
+            for name, value in (r.get("features") or {}).items():
+                if name in features[nid]:
+                    features[nid][name].append([t, number(value), run, boot])
+
+    for n in NODE_NAMES:
+        rssi[n]["statistics"] = statistics(rssi[n].pop("values"))
+        rssi[n]["raw"] = thin(segment_series(rssi[n]["raw"]))
+        rssi[n]["ema"] = thin(segment_series(rssi[n]["ema"]))
+        features[n] = {name: thin(segment_series(points)) for name, points in features[n].items()}
+
+    counts = Counter(r.get("status", "UNKNOWN") for r in telemetry)
+    total_expected = sum(q["expected"] for q in qos)
+    unique = sum(q["unique"] for q in qos)
+    wsn_span = sum(max(ts) - min(ts) for ts in run_unique_times.values() if len(ts) > 1 and max(ts) > min(ts))
+    wsn_thr = (8 * total_payload_bytes / wsn_span) if (unique and payload_bytes_complete and wsn_span > 0) else None
+
+    def run_key(r):
+        return r.get("ugv_boot_id") or r.get("uav_boot_id") or "UNKNOWN"
+
+    durations = [max(time_of(r) for r in records if run_key(r) == run and time_of(r) is not None)
+                 - min(time_of(r) for r in records if run_key(r) == run and time_of(r) is not None)
+                 for run in {run_key(r) for r in records} if any(time_of(r) is not None for r in records if run_key(r) == run)]
+    current_zone = zones[-1] if zones else None
+    if current_zone is None and relayed_sik and sik["link"].get("zone_id") in range(8):
+        zid = int(sik["link"]["zone_id"])
+        current_zone = {
+            "record_type": "wifi_status",
+            "wifi_monitor_ok": True,
+            "zone_id": zid,
+            "zone_label": ZONES[zid],
+            "connected_mask": sik["link"].get("connected_mask"),
+            "usable_mask": sik["link"].get("usable_mask"),
+            "station_count": bin(max(0, int(sik["link"].get("connected_mask") or 0))).count("1"),
+            "relayed_via_sik": True,
+        }
+    if not storage and relayed_sik and sik["link"].get("sd_ready") is not None:
+        storage = [{"sd_ready": sik["link"]["sd_ready"], "storage_mode": "FULL_LOG (via SiK)"}]
+
+    has_ugv = bool(telemetry or zones or any(r.get("record_type") in {"sd_status", "system_status", "sik_tx", "sik_status"} for r in records))
+    has_uav = sik["link"]["source"] in {"UAV_RX", "BOTH"}
+    source_role = "BOTH" if (has_ugv and has_uav) else ("UAV" if has_uav else ("UGV" if has_ugv else "ARCHIVE"))
+
+    overview_packets = len(telemetry) if telemetry else (sik["overview"]["total_rx_frames"] if has_uav else 0)
+    overview_nodes = (
+        len({r.get("node_id") for r in telemetry if r.get("status") in {"ACCEPTED", "OUT_OF_ORDER"} and r.get("node_id") in NODE_NAMES})
+        if telemetry
+        else sum(1 for n in sik["uav_nodes"] if n.get("has_data"))
+    )
+
+    spatial = summarize_spatial(records, telemetry, states, session, time_of, sik=sik)
+    return {
+        "session": session, "runs": all_runs, "filters": filters,
+        "overview": {"telemetry": overview_packets, "udp_telemetry": len(telemetry), "logical_records": len(records),
+                     "observed_nodes": overview_nodes, "source_role": source_role,
+                     "unique": unique, "expected": total_expected,
+                     "pdr": metric(unique / total_expected * 100 if total_expected else None, "%", "Tidak ada telemetry valid."),
+                     "throughput": metric(wsn_thr, "bit/s", "Perlu byte payload unik dan durasi positif."),
+                     "duration": metric(sum(durations) if durations else None, "s", "Durasi observasi belum tersedia."),
+                     "statuses": dict(counts), "zone_transitions": len(transitions)},
+        "qos": qos, "sik": sik, "rssi": rssi, "features": features,
+        "connectivity": {"series": zone_series, "occupancy_seconds": dict(occupancy), "unknown_seconds": unknown_duration, "transitions": transitions[-1000:], "latest": current_zone},
+        "nodes": states, "nodes_run": states_run,
+        "spatial": spatial,
+        "storage": {"latest": storage[-1] if storage else None, "queue_dropped_max": max((number(r.get("sd_queue_dropped")) for r in storage if number(r.get("sd_queue_dropped")) is not None), default=None),
+                    "write_errors_max": max((number(r.get("sd_write_errors")) for r in storage if number(r.get("sd_write_errors")) is not None), default=None),
+                    "samples": [[time_of(r), r.get("sd_queue_dropped"), r.get("sd_write_errors"), r.get("ugv_boot_id")] for r in storage],
+                    "reconciliation": "MICROSD SOURCE NOT IMPORTED" if not any(f["name"].startswith("telemetry_") and f["name"].endswith(".jsonl") for f in store.files(sid)) else "NOT COMPARABLE — inspect source identities"},
+        "snapshots": snapshots[-100:], "issues": store.issues(sid), "files": store.files(sid),
+        "capabilities": {"telemetry": bool(telemetry), "zone": bool(zones), "rssi": any(r["statistics"]["count"] for r in rssi.values()),
+                         "snapshot": bool(snapshots), "storage": bool(storage), "gnss": spatial["has_gnss"],
+                         "sik": bool(sik["overview"]["total_rx_frames"] or sik["overview"]["ugv_tx_frames"] or sik["link"]["state"] != "NOT MEASURED"),
+                         "uav": has_uav},
+        "methodology": {"pdr": "unique accepted/out-of-order packets / observed sequence window × 100",
+                        "throughput": "8 × unique frame/payload bytes / positive observation duration",
+                        "iat": "Arrival interval from receiver monotonic uptime; differs from internal sender timing.",
+                        "owd": "NOT MEASURED: UTC not synchronized", "zone": "Connectivity mask, not physical coordinates",
+                        "analysis_version": "dashboard-2", "chart_gap_seconds": 5},
+    }

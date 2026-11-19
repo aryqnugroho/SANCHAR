@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f7f9f9">
+  <meta name="description" content="Monitoring UART dan analisis QoS WSN–UGV–UAV (SiK Radio 433 MHz) secara lokal.">
+  <title>SANCHAR</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/refinement.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Lewati navigasi</a>
+  <div class="app-shell">
+    <aside id="sidebar" class="sidebar" aria-label="Navigasi utama"></aside>
+    <button id="sidebar-scrim" class="scrim" aria-label="Tutup navigasi" hidden></button>
+    <div class="workspace">
+      <header id="header" class="topbar"></header>
+      <div id="live-banner" class="live-banner" hidden></div>
+      <div id="job-banner" class="job-banner" hidden aria-live="polite"></div>
+      <main id="main" tabindex="-1"></main>
+      <footer class="footer"><span>SANCHAR <span class="footer-dot">·</span> WSN / UGV / UAV</span><span>Data lokal <span class="footer-dot">·</span> Waktu WIB</span></footer>
+    </div>
+  </div>
+  <dialog id="modal" aria-labelledby="modal-title"></dialog>
+  <div id="toast" role="status" aria-live="polite" hidden></div>
+  <input id="file-input" type="file" accept=".zip,.csv,.jsonl,.json" multiple hidden>
+  <input id="folder-input" type="file" webkitdirectory multiple hidden>
+</body>
+</html>

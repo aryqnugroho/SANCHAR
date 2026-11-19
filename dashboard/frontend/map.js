@@ -1,0 +1,723 @@
+// Interactive Web Mercator Cluster Map (Node 1/2/3 · UGV · UAV) with local tile proxy + Offline Grid fallback.
+import {deviceLogo, deviceMeta} from './icons.js';
+
+const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const finite = v => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
+const fmt = (v, digits = 2) => finite(v) ? new Intl.NumberFormat('id-ID', {maximumFractionDigits: digits}).format(Number(v)) : 'N/A';
+
+export const MAP_PROVIDERS = [
+  {id: 'carto_light', label: 'CARTO Positron (Terang)', attr: '© OpenStreetMap contributors · Basemap © CARTO'},
+  {id: 'osm', label: 'OpenStreetMap Standard', attr: '© OpenStreetMap contributors (ODbL)'},
+  {id: 'opentopomap', label: 'OpenTopoMap (Kontur)', attr: '© OpenStreetMap, SRTM | © OpenTopoMap (CC-BY-SA)'},
+  {id: 'esri_sat', label: 'Esri Satelit Imagery', attr: 'Tiles © Esri, Maxar, Earthstar Geographics'},
+  {id: 'offline_grid', label: 'Offline Grid Lokal', attr: 'Mode Offline · Grid Referensi Lokal SANCHAR'},
+];
+
+const TILE_SIZE = 256;
+const MAX_LAT = 85.05112878;
+const DEFAULT_CENTER = {lat: -6.914744, lon: 107.60981, zoom: 13};
+const TILE_CACHE = new Map();
+
+const clampLat = lat => Math.max(-MAX_LAT, Math.min(MAX_LAT, lat));
+const lonToWorldX = (lon, z) => ((lon + 180) / 360) * TILE_SIZE * Math.pow(2, z);
+const latToWorldY = (lat, z) => {
+  const rad = clampLat(lat) * Math.PI / 180;
+  return (0.5 - Math.log((1 + Math.sin(rad)) / (1 - Math.sin(rad))) / (4 * Math.PI)) * TILE_SIZE * Math.pow(2, z);
+};
+const worldXToLon = (px, z) => (px / (TILE_SIZE * Math.pow(2, z))) * 360 - 180;
+const worldYToLat = (py, z) => {
+  const n = Math.PI - (2 * Math.PI * py) / (TILE_SIZE * Math.pow(2, z));
+  return (180 / Math.PI) * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n)));
+};
+
+export function haversineMeters(lat1, lon1, lat2, lon2) {
+  if (![lat1, lon1, lat2, lon2].every(finite)) return null;
+  const r = 6371000;
+  const toRad = d => Number(d) * Math.PI / 180;
+  const p1 = toRad(lat1), p2 = toRad(lat2);
+  const dp = toRad(lat2 - lat1), dl = toRad(lon2 - lon1);
+  const a = Math.sin(dp / 2) ** 2 + Math.cos(p1) * Math.cos(p2) * Math.sin(dl / 2) ** 2;
+  return 2 * r * Math.asin(Math.min(1, Math.sqrt(a)));
+}
+
+function formatDistance(meters) {
+  if (!finite(meters)) return 'N/A';
+  return meters >= 1000 ? `${fmt(meters / 1000, 2)} km` : `${fmt(meters, 1)} m`;
+}
+
+function formatMetricSummary(nodeState) {
+  if (!nodeState?.latest_payload?.data?.features) return [];
+  const f = nodeState.latest_payload.data.features;
+  const pairs = [];
+  for (const [k, v] of Object.entries(f)) {
+    if (pairs.length >= 4) break;
+    if (finite(v)) pairs.push([k, fmt(v, 2)]);
+  }
+  return pairs;
+}
+
+const M = {
+  sessionId: null,
+  provider: 'carto_light',
+  lat: DEFAULT_CENTER.lat,
+  lon: DEFAULT_CENTER.lon,
+  zoom: DEFAULT_CENTER.zoom,
+  userMoved: false,
+  selectedKey: null,
+  pickTarget: null,
+  offlineTilesSeen: false,
+  summary: null,
+  callbacks: {},
+  redraw: null,
+};
+
+function resolveDevices(summary) {
+  const spatial = summary?.spatial || {nodes: [], ugvs: [], uavs: [], manual_pins: {}};
+  const stateByNode = Object.fromEntries((summary?.nodes || []).map(s => [s.node_id, s]));
+  const pins = spatial.manual_pins || {};
+  const list = [];
+
+  for (const ugv of spatial.ugvs || []) {
+    const key = `ugv_${ugv.id}`;
+    const pin = pins[key];
+    const measured = ugv.has_gnss && ugv.gnss;
+    const pos = measured ? {...ugv.gnss, sourceKind: 'MEASURED', sourceLabel: 'GNSS FIX'}
+      : (pin ? {lat: pin.lat, lon: pin.lon, note: pin.note, sourceKind: 'USER PROVIDED', sourceLabel: 'PIN MANUAL'} : null);
+    list.push({
+      key, kind: 'ugv', id: ugv.id, label: ugv.label, subtitle: 'Gateway Kluster · SoftAP',
+      pos, trajectory: ugv.trajectory || [], status: ugv.has_gnss ? 'available' : 'neutral',
+      gnssPresent: ugv.gnss_present, linkState: 'AP HOST', raw: ugv,
+    });
+  }
+
+  for (const uav of spatial.uavs || []) {
+    const key = `uav_${uav.id}`;
+    const pin = pins[key];
+    const measured = uav.has_gnss && uav.gnss;
+    const pos = measured ? {...uav.gnss, sourceKind: 'MEASURED', sourceLabel: 'GNSS FIX'}
+      : (pin ? {lat: pin.lat, lon: pin.lon, note: pin.note, sourceKind: 'USER PROVIDED', sourceLabel: 'PIN MANUAL'} : null);
+    list.push({
+      key, kind: 'uav', id: uav.id, label: uav.label, subtitle: 'Aerial Relay · SiK Radio 433 MHz RX',
+      pos, trajectory: uav.trajectory || [],
+      status: uav.link_state === 'CONNECTED' ? 'available' : uav.link_state === 'DEGRADED' ? 'stale' : uav.link_state === 'DISCONNECTED' ? 'disconnected' : (uav.has_gnss ? 'available' : 'neutral'),
+      gnssPresent: uav.gnss_present, linkState: uav.link_state || 'NOT MEASURED', distanceToUgvM: uav.distance_to_ugv_m, raw: uav,
+    });
+  }
+
+  for (const node of spatial.nodes || []) {
+    const key = `node_${node.node_id}`;
+    const pin = pins[key];
+    const measured = node.has_gnss && node.gnss;
+    const pos = measured ? {...node.gnss, sourceKind: 'MEASURED', sourceLabel: 'GNSS FIX'}
+      : (pin ? {lat: pin.lat, lon: pin.lon, note: pin.note, sourceKind: 'USER PROVIDED', sourceLabel: 'PIN MANUAL'} : null);
+    const meta = deviceMeta('node', node.node_id);
+    const status = node.link_state === 'CONNECTED' ? (node.data_state === 'STALE' ? 'stale' : 'available')
+      : (node.link_state === 'DISCONNECTED' ? 'disconnected' : 'neutral');
+    list.push({
+      key, kind: 'node', id: node.node_id, label: `${meta.code} · ${node.node_name}`, subtitle: meta.title,
+      pos, trajectory: [], status, gnssPresent: node.gnss_present,
+      linkState: node.link_state, dataState: node.data_state, rssiDbm: node.rssi_valid ? node.rssi_dbm : null,
+      distanceToUgvM: node.distance_to_ugv_m, nodeState: stateByNode[node.node_id], raw: node,
+    });
+  }
+  return list;
+}
+
+function fitToDevices(devices, width = 800, height = 400) {
+  const placed = devices.filter(d => d.pos && finite(d.pos.lat) && finite(d.pos.lon));
+  if (!placed.length) {
+    M.lat = DEFAULT_CENTER.lat;
+    M.lon = DEFAULT_CENTER.lon;
+    M.zoom = DEFAULT_CENTER.zoom;
+    return;
+  }
+  if (placed.length === 1) {
+    M.lat = placed[0].pos.lat;
+    M.lon = placed[0].pos.lon;
+    M.zoom = 16;
+    return;
+  }
+  const lats = placed.map(d => Number(d.pos.lat));
+  const lons = placed.map(d => Number(d.pos.lon));
+  const minLat = Math.min(...lats), maxLat = Math.max(...lats);
+  const minLon = Math.min(...lons), maxLon = Math.max(...lons);
+  M.lat = (minLat + maxLat) / 2;
+  M.lon = (minLon + maxLon) / 2;
+  for (let z = 18; z >= 4; z--) {
+    const dx = Math.abs(lonToWorldX(maxLon, z) - lonToWorldX(minLon, z));
+    const dy = Math.abs(latToWorldY(minLat, z) - latToWorldY(maxLat, z));
+    if (dx <= Math.max(180, width - 130) && dy <= Math.max(120, height - 110)) {
+      M.zoom = z;
+      return;
+    }
+  }
+  M.zoom = 4;
+}
+
+function scaleInfo(lat, z) {
+  const mpp = 156543.03392 * Math.cos(lat * Math.PI / 180) / Math.pow(2, z);
+  const steps = [5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 25000, 50000, 100000];
+  let best = steps[0];
+  for (const m of steps) {
+    if (m / mpp <= 115) best = m;
+  }
+  return {
+    px: Math.max(28, Math.round(best / mpp)),
+    label: best >= 1000 ? `${best / 1000} km` : `${best} m`,
+  };
+}
+
+function fetchTile(provider, z, x, y, onReady) {
+  const maxIdx = Math.pow(2, z);
+  const wx = ((x % maxIdx) + maxIdx) % maxIdx;
+  if (y < 0 || y >= maxIdx) return {state: 'oob'};
+  const key = `${provider}/${z}/${wx}/${y}`;
+  const cached = TILE_CACHE.get(key);
+  if (cached) return cached;
+
+  const entry = {state: 'loading', img: null};
+  if (TILE_CACHE.size > 360) {
+    const oldest = TILE_CACHE.keys().next().value;
+    const old = TILE_CACHE.get(oldest);
+    if (old?.url) URL.revokeObjectURL(old.url);
+    TILE_CACHE.delete(oldest);
+  }
+  TILE_CACHE.set(key, entry);
+
+  fetch(`/api/map/tile/${provider}/${z}/${wx}/${y}.png`)
+    .then(async res => {
+      if (res.status === 200) {
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const img = new Image();
+        img.onload = () => {
+          entry.state = 'ready';
+          entry.img = img;
+          entry.url = url;
+          onReady();
+        };
+        img.onerror = () => {
+          URL.revokeObjectURL(url);
+          entry.state = 'offline';
+          onReady();
+        };
+        img.src = url;
+      } else {
+        entry.state = 'offline';
+        M.offlineTilesSeen = true;
+        onReady();
+      }
+    })
+    .catch(() => {
+      entry.state = 'offline';
+      M.offlineTilesSeen = true;
+      onReady();
+    });
+  return entry;
+}
+
+function drawGridTile(ctx, px, py, size, provider) {
+  ctx.fillStyle = provider === 'esri_sat' ? '#233038' : '#f1f5f3';
+  ctx.fillRect(px, py, size, size);
+  ctx.strokeStyle = provider === 'esri_sat' ? 'rgba(255,255,255,0.08)' : 'rgba(49,109,103,0.10)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  for (let i = 0; i <= 4; i++) {
+    const p = Math.round((size / 4) * i) + 0.5;
+    ctx.moveTo(px + p, py);
+    ctx.lineTo(px + p, py + size);
+    ctx.moveTo(px, py + p);
+    ctx.lineTo(px + size, py + p);
+  }
+  ctx.stroke();
+  ctx.strokeStyle = provider === 'esri_sat' ? 'rgba(255,255,255,0.16)' : 'rgba(49,109,103,0.2)';
+  ctx.strokeRect(px + 0.5, py + 0.5, size - 1, size - 1);
+}
+
+function project(lat, lon, width, height) {
+  const cx = lonToWorldX(M.lon, M.zoom);
+  const cy = latToWorldY(M.lat, M.zoom);
+  const px = lonToWorldX(lon, M.zoom);
+  const py = latToWorldY(lat, M.zoom);
+  return {
+    x: width / 2 + (px - cx),
+    y: height / 2 + (py - cy),
+  };
+}
+
+function unproject(x, y, width, height) {
+  const cx = lonToWorldX(M.lon, M.zoom);
+  const cy = latToWorldY(M.lat, M.zoom);
+  return {
+    lat: Math.max(-85, Math.min(85, worldYToLat(cy + (y - height / 2), M.zoom))),
+    lon: Math.max(-180, Math.min(180, worldXToLon(cx + (x - width / 2), M.zoom))),
+  };
+}
+
+export function renderMapPanel(summary) {
+  const devices = resolveDevices(summary);
+  const placed = devices.filter(d => d.pos);
+  const measuredCount = placed.filter(d => d.pos.sourceKind === 'MEASURED').length;
+  const manualCount = placed.filter(d => d.pos.sourceKind === 'USER PROVIDED').length;
+  const gnssBadge = measuredCount > 0
+    ? `<span class="badge teal"><span class="dot"></span>${measuredCount} GNSS FIX</span>`
+    : manualCount > 0
+      ? `<span class="badge amber">${manualCount} PIN MANUAL (USER PROVIDED)</span>`
+      : `<span class="badge gray">GNSS: NOT MEASURED</span>`;
+  const provMeta = MAP_PROVIDERS.find(p => p.id === M.provider) || MAP_PROVIDERS[0];
+
+  return `<section class="card map-card" aria-label="Peta lokasi cluster">
+    <div class="card-header">
+      <div>
+        <h2>Peta Lokasi Cluster (Node · UGV · UAV)</h2>
+        <p>Pemantauan spasial perangkat lapangan. Data GPS terukur diprioritaskan; pin manual diberi label <code>USER PROVIDED</code>.</p>
+      </div>
+      <div class="map-header-actions">
+        ${gnssBadge}
+        <select id="map-provider" class="map-provider-select" aria-label="Pilih sumber peta">
+          ${MAP_PROVIDERS.map(p => `<option value="${p.id}" ${M.provider === p.id ? 'selected' : ''}>${esc(p.label)}</option>`).join('')}
+        </select>
+        <button class="btn small" data-action="map-pin-modal">Atur Pin Manual</button>
+      </div>
+    </div>
+    <div class="map-layout">
+      <div class="map-stage-wrap">
+        <div id="sanchar-map-stage" class="map-stage" data-preserve-dom="true"></div>
+      </div>
+      <aside class="map-sidebar" id="sanchar-map-dock" aria-label="Daftar posisi perangkat"></aside>
+    </div>
+    <div class="card-foot">
+      <span>Sumber tile: ${esc(provMeta.attr)}</span>
+      <span>Node 1 SHM · Node 2 STABILITY · Node 3 VICTIM · UGV · UAV</span>
+    </div>
+  </section>`;
+}
+
+function buildInspector(device, primaryUgv) {
+  if (!device) return '';
+  const meta = deviceMeta(device.kind, device.id);
+  const pos = device.pos;
+  const dist = pos && primaryUgv?.pos && device.key !== primaryUgv.key
+    ? haversineMeters(pos.lat, pos.lon, primaryUgv.pos.lat, primaryUgv.pos.lon)
+    : device.distanceToUgvM;
+  const feats = formatMetricSummary(device.nodeState);
+  return `<div class="map-inspector" role="dialog" aria-label="Detail ${esc(device.label)}">
+    <div class="map-inspector-head">
+      <div class="map-inspector-title">
+        ${deviceLogo(device.kind, device.id, {size: 34, compact: true, status: device.status, manual: pos?.sourceKind === 'USER PROVIDED'})}
+        <div>
+          <strong>${esc(device.label)}</strong>
+          <span>${esc(device.subtitle)}</span>
+        </div>
+      </div>
+      <button class="icon-button map-inspector-close" data-map-inspect-close="true" aria-label="Tutup detail perangkat">&times;</button>
+    </div>
+    <div class="map-inspector-badges">
+      <span class="badge ${pos?.sourceKind === 'MEASURED' ? 'teal' : pos?.sourceKind === 'USER PROVIDED' ? 'amber' : 'gray'}">${esc(pos?.sourceLabel || 'NOT MEASURED')}</span>
+      ${device.linkState ? `<span class="badge ${device.linkState === 'CONNECTED' || device.linkState === 'AP HOST' ? 'teal' : 'gray'}">${esc(device.linkState)}</span>` : ''}
+      ${finite(device.rssiDbm) ? `<span class="badge blue">${fmt(device.rssiDbm, 0)} dBm</span>` : ''}
+    </div>
+    <div class="map-inspector-rows">
+      <div><span>Koordinat</span><code class="mono">${pos ? `${Number(pos.lat).toFixed(6)}, ${Number(pos.lon).toFixed(6)}` : 'NOT MEASURED'}</code></div>
+      ${device.kind === 'uav' && finite(device.raw?.pdr_pct) ? `<div><span>SiK PDR / PLR</span><span class="mono">${fmt(device.raw.pdr_pct, 2)}% / ${fmt(device.raw.plr_pct, 2)}%</span></div>` : ''}
+      ${device.kind === 'uav' && finite(device.raw?.throughput_bps) ? `<div><span>SiK Throughput</span><span class="mono">${fmt(device.raw.throughput_bps, 1)} bit/s</span></div>` : ''}
+      ${device.kind === 'uav' && finite(device.raw?.crc_errors) ? `<div><span>CRC Errors</span><span class="mono">${fmt(device.raw.crc_errors, 0)}</span></div>` : ''}
+      ${finite(pos?.alt_m) ? `<div><span>Ketinggian</span><span>${fmt(pos.alt_m, 1)} m</span></div>` : ''}
+      ${finite(pos?.satellites_used) ? `<div><span>Satelit / HDOP</span><span>${fmt(pos.satellites_used, 0)} sat · ${fmt(pos.hdop, 2)}</span></div>` : ''}
+      ${finite(pos?.speed_m_s) ? `<div><span>Kecepatan / Arah</span><span>${fmt(pos.speed_m_s, 2)} m/s · ${fmt(pos.course_deg, 0)}°</span></div>` : ''}
+      ${finite(dist) ? `<div><span>Jarak ke ${esc(primaryUgv?.label || 'UGV')}</span><strong>${formatDistance(dist)}${pos?.sourceKind === 'USER PROVIDED' || primaryUgv?.pos?.sourceKind === 'USER PROVIDED' ? ' (pin)' : ''}</strong></div>` : ''}
+      ${feats.map(([k, v]) => `<div><span>${esc(k)}</span><code class="mono">${esc(v)}</code></div>`).join('')}
+      ${pos?.note ? `<div><span>Catatan pin</span><span>${esc(pos.note)}</span></div>` : ''}
+    </div>
+    <div class="map-inspector-actions">
+      <button class="btn small" data-map-pick="${esc(device.key)}">Pilih titik di peta</button>
+      <button class="btn small" data-action="map-pin-modal" data-pin-key="${esc(device.key)}">Edit koordinat</button>
+    </div>
+  </div>`;
+}
+
+function renderDock(dock, devices, primaryUgv) {
+  if (!dock) return;
+  const pickBanner = M.pickTarget
+    ? `<div class="map-pick-banner">
+        <div><strong>Mode Tandai Peta aktif:</strong> Klik area pada peta untuk menempatkan <code>${esc(M.pickTarget)}</code> (berlabel USER PROVIDED).</div>
+        <button class="btn small" data-map-pick-cancel="true">Batal</button>
+      </div>`
+    : '';
+  dock.innerHTML = `${pickBanner}
+    <div class="map-dock-head">
+      <strong>Perangkat Cluster (${devices.filter(d => d.pos).length}/${devices.length} terpetakan)</strong>
+      <button class="btn small subtle" data-map-fit="true">Pusatkan</button>
+    </div>
+    <div class="map-device-list">
+      ${devices.map(d => {
+        const dist = d.pos && primaryUgv?.pos && d.key !== primaryUgv.key
+          ? haversineMeters(d.pos.lat, d.pos.lon, primaryUgv.pos.lat, primaryUgv.pos.lon)
+          : d.distanceToUgvM;
+        const active = M.selectedKey === d.key;
+        return `<div class="map-device-row ${active ? 'is-selected' : ''}">
+          <button class="map-device-btn" data-map-focus="${esc(d.key)}">
+            ${deviceLogo(d.kind, d.id, {size: 36, compact: true, status: d.status, manual: d.pos?.sourceKind === 'USER PROVIDED'})}
+            <div class="map-device-info">
+              <div class="map-device-title">${esc(d.label)}</div>
+              <div class="map-device-meta">
+                ${d.pos
+                  ? `<span class="mono">${Number(d.pos.lat).toFixed(5)}, ${Number(d.pos.lon).toFixed(5)}</span>${finite(dist) ? ` · ${formatDistance(dist)}` : ''}`
+                  : `<span>${d.gnssPresent ? 'Menunggu GPS Fix' : 'GNSS NOT MEASURED'}</span>`}
+              </div>
+            </div>
+            <span class="badge ${d.pos?.sourceKind === 'MEASURED' ? 'teal' : d.pos?.sourceKind === 'USER PROVIDED' ? 'amber' : 'gray'}">
+              ${d.pos ? (d.pos.sourceKind === 'MEASURED' ? 'GPS' : 'PIN') : 'N/A'}
+            </span>
+          </button>
+          <button class="icon-button map-quick-pin" title="Tandai ${esc(d.label)} di peta" aria-label="Tandai ${esc(d.label)} di peta" data-map-pick="${esc(d.key)}">+</button>
+        </div>`;
+      }).join('')}
+    </div>
+    <div class="map-legend">
+      <span><i class="leg-swatch solid"></i> Lintasan UGV</span>
+      <span><i class="leg-swatch dashed-blue"></i> Lintasan UAV</span>
+      <span><i class="leg-swatch link"></i> Tautan Node–UGV</span>
+      <span><i class="leg-swatch pin"></i> Pin USER PROVIDED</span>
+    </div>`;
+}
+
+function initStage(stage) {
+  stage.innerHTML = `
+    <canvas class="map-canvas" aria-hidden="true"></canvas>
+    <svg class="map-vectors" aria-hidden="true"></svg>
+    <div class="map-markers"></div>
+    <div class="map-controls">
+      <button class="icon-button" data-map-zoom="in" aria-label="Perbesar peta" title="Perbesar peta">+</button>
+      <button class="icon-button" data-map-zoom="out" aria-label="Perkecil peta" title="Perkecil peta">&minus;</button>
+      <button class="icon-button" data-map-fit="true" aria-label="Pusatkan ke perangkat" title="Pusatkan peta">&#8982;</button>
+    </div>
+    <div class="map-hud-bottom">
+      <div class="map-scale"><span class="map-scale-bar"></span><span class="map-scale-label"></span></div>
+      <div class="map-coords"></div>
+    </div>
+    <div class="map-empty-hint" hidden></div>
+    <div class="map-inspector-slot"></div>
+  `;
+
+  let drag = null;
+  stage.addEventListener('pointerdown', e => {
+    if (e.target.closest('button, select, input, .map-inspector, .map-controls')) return;
+    if (M.pickTarget) return;
+    drag = {x: e.clientX, y: e.clientY, startLat: M.lat, startLon: M.lon, moved: false};
+    stage.setPointerCapture?.(e.pointerId);
+    stage.classList.add('is-dragging');
+  });
+
+  stage.addEventListener('pointermove', e => {
+    const rect = stage.getBoundingClientRect();
+    const coordsEl = stage.querySelector('.map-coords');
+    if (coordsEl && rect.width > 0) {
+      const pt = unproject(e.clientX - rect.left, e.clientY - rect.top, rect.width, rect.height);
+      coordsEl.textContent = `${pt.lat.toFixed(5)}, ${pt.lon.toFixed(5)} · z${M.zoom}`;
+    }
+    if (!drag) return;
+    const dx = e.clientX - drag.x;
+    const dy = e.clientY - drag.y;
+    if (Math.abs(dx) > 3 || Math.abs(dy) > 3) drag.moved = true;
+    const wx = lonToWorldX(drag.startLon, M.zoom) - dx;
+    const wy = latToWorldY(drag.startLat, M.zoom) - dy;
+    M.lon = Math.max(-180, Math.min(180, worldXToLon(wx, M.zoom)));
+    M.lat = Math.max(-85, Math.min(85, worldYToLat(wy, M.zoom)));
+    M.userMoved = true;
+    M.redraw?.();
+  });
+
+  const endDrag = () => {
+    if (!drag) return;
+    drag = null;
+    stage.classList.remove('is-dragging');
+  };
+  stage.addEventListener('pointerup', endDrag);
+  stage.addEventListener('pointercancel', endDrag);
+
+  stage.addEventListener('click', e => {
+    if (M.pickTarget && !e.target.closest('.map-controls, .map-inspector')) {
+      const rect = stage.getBoundingClientRect();
+      const pt = unproject(e.clientX - rect.left, e.clientY - rect.top, rect.width, rect.height);
+      const targetKey = M.pickTarget;
+      M.pickTarget = null;
+      stage.classList.remove('is-picking');
+      M.callbacks.onSavePin?.(targetKey, {lat: Number(pt.lat.toFixed(6)), lon: Number(pt.lon.toFixed(6)), note: 'Dipilih dari peta'});
+      return;
+    }
+    const markerBtn = e.target.closest('[data-map-select]');
+    if (markerBtn) {
+      M.selectedKey = markerBtn.dataset.mapSelect === M.selectedKey ? null : markerBtn.dataset.mapSelect;
+      M.redraw?.();
+      return;
+    }
+    if (e.target.closest('[data-map-inspect-close]')) {
+      M.selectedKey = null;
+      M.redraw?.();
+      return;
+    }
+    const zBtn = e.target.closest('[data-map-zoom]');
+    if (zBtn) {
+      M.zoom = zBtn.dataset.mapZoom === 'in' ? Math.min(19, M.zoom + 1) : Math.max(3, M.zoom - 1);
+      M.userMoved = true;
+      M.redraw?.();
+      return;
+    }
+    if (e.target.closest('[data-map-fit]')) {
+      const devices = resolveDevices(M.summary);
+      fitToDevices(devices, stage.clientWidth, stage.clientHeight);
+      M.userMoved = false;
+      M.redraw?.();
+    }
+  });
+
+  stage.addEventListener('wheel', e => {
+    if (e.target.closest('.map-inspector')) return;
+    e.preventDefault();
+    const delta = e.deltaY < 0 ? 1 : -1;
+    const nextZoom = Math.max(3, Math.min(19, M.zoom + delta));
+    if (nextZoom === M.zoom) return;
+    M.zoom = nextZoom;
+    M.userMoved = true;
+    M.redraw?.();
+  }, {passive: false});
+
+  stage.__sancharMapReady = true;
+  if (typeof ResizeObserver !== 'undefined') {
+    const ro = new ResizeObserver(() => M.redraw?.());
+    ro.observe(stage);
+  }
+}
+
+export function mountMaps(summary, callbacks = {}) {
+  M.summary = summary;
+  M.callbacks = callbacks;
+  const stage = document.getElementById('sanchar-map-stage');
+  const dock = document.getElementById('sanchar-map-dock');
+  if (!stage) return;
+
+  const devices = resolveDevices(summary);
+  const sid = summary?.session?.id || null;
+  if (sid !== M.sessionId) {
+    M.sessionId = sid;
+    M.userMoved = false;
+    M.selectedKey = null;
+    M.pickTarget = null;
+    M.offlineTilesSeen = false;
+    fitToDevices(devices, stage.clientWidth || 720, stage.clientHeight || 400);
+  } else if (!M.userMoved && !devices.some(d => d.pos)) {
+    fitToDevices(devices, stage.clientWidth || 720, stage.clientHeight || 400);
+  }
+
+  if (!stage.__sancharMapReady) initStage(stage);
+
+  M.redraw = () => {
+    if (!document.body.contains(stage)) return;
+    stage.classList.toggle('is-picking', Boolean(M.pickTarget));
+    const width = stage.clientWidth || 720;
+    const height = stage.clientHeight || 390;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+    const canvas = stage.querySelector('.map-canvas');
+    if (canvas) {
+      if (canvas.width !== Math.round(width * dpr) || canvas.height !== Math.round(height * dpr)) {
+        canvas.width = Math.round(width * dpr);
+        canvas.height = Math.round(height * dpr);
+      }
+      const ctx = canvas.getContext('2d');
+      ctx.save();
+      ctx.scale(dpr, dpr);
+      ctx.fillStyle = M.provider === 'esri_sat' ? '#1d272e' : '#edf2ef';
+      ctx.fillRect(0, 0, width, height);
+
+      const cx = lonToWorldX(M.lon, M.zoom);
+      const cy = latToWorldY(M.lat, M.zoom);
+      const topLeftX = cx - width / 2;
+      const topLeftY = cy - height / 2;
+      const startTx = Math.floor(topLeftX / TILE_SIZE);
+      const endTx = Math.floor((topLeftX + width) / TILE_SIZE);
+      const startTy = Math.floor(topLeftY / TILE_SIZE);
+      const endTy = Math.floor((topLeftY + height) / TILE_SIZE);
+
+      for (let ty = startTy; ty <= endTy; ty++) {
+        for (let tx = startTx; tx <= endTx; tx++) {
+          const px = Math.floor(tx * TILE_SIZE - topLeftX);
+          const py = Math.floor(ty * TILE_SIZE - topLeftY);
+          if (M.provider === 'offline_grid') {
+            drawGridTile(ctx, px, py, TILE_SIZE, M.provider);
+            continue;
+          }
+          const tile = fetchTile(M.provider, M.zoom, tx, ty, () => M.redraw?.());
+          if (tile.state === 'ready' && tile.img) {
+            ctx.drawImage(tile.img, px, py, TILE_SIZE, TILE_SIZE);
+          } else {
+            drawGridTile(ctx, px, py, TILE_SIZE, M.provider);
+          }
+        }
+      }
+      ctx.restore();
+    }
+
+    const activeDevices = resolveDevices(M.summary);
+    const primaryUgv = activeDevices.find(d => d.kind === 'ugv' && d.pos) || activeDevices.find(d => d.kind === 'ugv');
+    const primaryUav = activeDevices.find(d => d.kind === 'uav' && d.pos);
+
+    // Draw SVG vector overlays (trajectories + Haversine links).
+    const svg = stage.querySelector('.map-vectors');
+    if (svg) {
+      svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
+      let paths = '';
+      for (const dev of activeDevices) {
+        if (!dev.trajectory || dev.trajectory.length < 2) continue;
+        const pts = dev.trajectory.map(pt => project(pt[1], pt[2], width, height));
+        const dAttr = pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
+        const stroke = dev.kind === 'ugv' ? '#1f645b' : '#3b5882';
+        paths += `<path d="${dAttr}" fill="none" stroke="${stroke}" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" ${dev.kind === 'uav' ? 'stroke-dasharray="6 5"' : ''} opacity="0.88"/>`;
+      }
+      if (primaryUgv?.pos) {
+        const up = project(primaryUgv.pos.lat, primaryUgv.pos.lon, width, height);
+        for (const dev of activeDevices) {
+          if (!dev.pos || dev.key === primaryUgv.key) continue;
+          const dp = project(dev.pos.lat, dev.pos.lon, width, height);
+          const uavLinkColors = {CONNECTED: '#1e6b62', DEGRADED: '#b07d24', DISCONNECTED: '#b4534a', TX_ONLY: '#3b5882'};
+          const color = dev.kind === 'uav'
+            ? (uavLinkColors[dev.linkState] || '#8f9ca6')
+            : dev.linkState === 'CONNECTED' ? (dev.status === 'stale' ? '#b08a4a' : '#2d7a64') : '#8f9ca6';
+          const dashed = (dev.kind === 'uav' ? dev.linkState !== 'CONNECTED' : dev.linkState !== 'CONNECTED') ? 'stroke-dasharray="5 4"' : '';
+          paths += `<line x1="${up.x.toFixed(1)}" y1="${up.y.toFixed(1)}" x2="${dp.x.toFixed(1)}" y2="${dp.y.toFixed(1)}" stroke="${color}" stroke-width="2" ${dashed} opacity="0.85"/>`;
+          const dist = haversineMeters(primaryUgv.pos.lat, primaryUgv.pos.lon, dev.pos.lat, dev.pos.lon);
+          if (finite(dist)) {
+            const mx = (up.x + dp.x) / 2, my = (up.y + dp.y) / 2;
+            const sikLabel = dev.kind === 'uav'
+              ? ` · SiK ${dev.linkState}${finite(dev.raw?.pdr_pct) ? ` (${fmt(dev.raw.pdr_pct, 1)}%)` : ''}`
+              : (finite(dev.rssiDbm) ? ` · ${fmt(dev.rssiDbm, 0)} dBm` : '');
+            const txt = formatDistance(dist) + sikLabel;
+            const pillW = Math.max(54, Math.round(txt.length * 6.2 + 16));
+            paths += `<g transform="translate(${mx.toFixed(1)},${my.toFixed(1)})"><rect x="${(-pillW / 2).toFixed(1)}" y="-10" width="${pillW}" height="19" rx="6" fill="rgba(255,255,255,0.94)" stroke="#d5e0db"/><text text-anchor="middle" y="3" font-size="10" font-weight="600" fill="#2c4540">${esc(txt)}</text></g>`;
+          }
+        }
+      }
+      if (primaryUav?.pos && !primaryUgv?.pos) {
+        const ap = project(primaryUav.pos.lat, primaryUav.pos.lon, width, height);
+        paths += `<circle cx="${ap.x.toFixed(1)}" cy="${ap.y.toFixed(1)}" r="26" fill="rgba(59,88,130,0.08)" stroke="#3b5882" stroke-dasharray="4 4"/>`;
+      }
+      svg.innerHTML = paths;
+    }
+
+    // Draw interactive device markers.
+    const markersLayer = stage.querySelector('.map-markers');
+    if (markersLayer) {
+      markersLayer.innerHTML = activeDevices.filter(d => d.pos).map(d => {
+        const pt = project(d.pos.lat, d.pos.lon, width, height);
+        const manual = d.pos.sourceKind === 'USER PROVIDED';
+        const selected = M.selectedKey === d.key;
+        const shortName = d.kind === 'node' ? `${deviceMeta('node', d.id).code} ${deviceMeta('node', d.id).name}` : d.label;
+        return `<button class="map-marker ${selected ? 'is-selected' : ''} ${manual ? 'is-manual' : ''}" data-map-select="${esc(d.key)}" style="left:${pt.x.toFixed(1)}px;top:${pt.y.toFixed(1)}px" aria-label="${esc(d.label)}: ${esc(d.pos.sourceLabel)}">
+          ${deviceLogo(d.kind, d.id, {size: 40, compact: true, headingDeg: d.pos.course_deg, status: d.status, manual})}
+          <span class="map-marker-tag">${esc(shortName)}${manual ? ' · PIN' : ''}</span>
+        </button>`;
+      }).join('');
+    }
+
+    // Update scale bar, coordinates, and empty GNSS hint.
+    const scale = scaleInfo(M.lat, M.zoom);
+    const bar = stage.querySelector('.map-scale-bar');
+    const barLabel = stage.querySelector('.map-scale-label');
+    if (bar && barLabel) {
+      bar.style.width = `${scale.px}px`;
+      barLabel.textContent = scale.label;
+    }
+    const coordsEl = stage.querySelector('.map-coords');
+    if (coordsEl && !coordsEl.textContent) {
+      coordsEl.textContent = `${M.lat.toFixed(5)}, ${M.lon.toFixed(5)} · z${M.zoom}`;
+    }
+
+    const hintEl = stage.querySelector('.map-empty-hint');
+    if (hintEl) {
+      const anyPlaced = activeDevices.some(d => d.pos);
+      if (!anyPlaced && !M.pickTarget) {
+        hintEl.hidden = false;
+        hintEl.innerHTML = `<strong>Belum ada fix GPS/GNSS pada sesi ini (NOT MEASURED)</strong><span>Hubungkan modul GPS ke Node/UGV/UAV di rilis mendatang, atau klik tombol <b>+</b> di daftar perangkat untuk menandai posisi referensi manual (<code>USER PROVIDED</code>).</span>`;
+      } else {
+        hintEl.hidden = true;
+      }
+    }
+
+    const slot = stage.querySelector('.map-inspector-slot');
+    if (slot) {
+      const sel = activeDevices.find(d => d.key === M.selectedKey);
+      slot.innerHTML = sel ? buildInspector(sel, primaryUgv) : '';
+    }
+
+    renderDock(dock, activeDevices, primaryUgv);
+  };
+
+  M.redraw();
+}
+
+export function setMapProvider(providerId) {
+  if (MAP_PROVIDERS.some(p => p.id === providerId)) {
+    M.provider = providerId;
+    M.offlineTilesSeen = false;
+    M.redraw?.();
+  }
+}
+
+export function focusMapDevice(key) {
+  const devices = resolveDevices(M.summary);
+  const dev = devices.find(d => d.key === key);
+  if (!dev) return;
+  M.selectedKey = key;
+  if (dev.pos) {
+    M.lat = Number(dev.pos.lat);
+    M.lon = Number(dev.pos.lon);
+    M.zoom = Math.max(M.zoom, 16);
+    M.userMoved = true;
+  }
+  M.redraw?.();
+}
+
+export function fitMapToSession() {
+  const stage = document.getElementById('sanchar-map-stage');
+  if (!stage || !M.summary) return;
+  fitToDevices(resolveDevices(M.summary), stage.clientWidth || 720, stage.clientHeight || 390);
+  M.userMoved = false;
+  M.redraw?.();
+}
+
+export function startPickOnMap(key) {
+  M.pickTarget = key;
+  M.redraw?.();
+}
+
+export function cancelPickOnMap() {
+  M.pickTarget = null;
+  M.redraw?.();
+}
+
+export function buildPinModalHtml(summary, focusKey = null) {
+  const devices = resolveDevices(summary);
+  const pins = summary?.spatial?.manual_pins || {};
+  return `<p>Atur koordinat referensi lapangan (WGS84 desimal) untuk simulasi peta sebelum modul GPS fisik terpasang. Seluruh titik dari form ini diberi label eksplisit <strong>USER PROVIDED</strong> dan tersimpan pada metadata sesi.</p>
+    <div class="pin-presets">
+      <button type="button" class="btn small" data-pin-preset="campus">Contoh Cluster (Bandung)</button>
+      <button type="button" class="btn small danger" data-pin-preset="clear">Hapus Semua Pin</button>
+    </div>
+    <div class="pin-form-grid">
+      ${devices.map(d => {
+        const cur = pins[d.key] || {};
+        return `<div class="pin-form-row ${focusKey === d.key ? 'is-focused' : ''}" data-pin-row="${esc(d.key)}">
+          <div class="pin-form-head">
+            ${deviceLogo(d.kind, d.id, {size: 30, compact: true, status: d.status})}
+            <div><strong>${esc(d.label)}</strong><span>${d.pos?.sourceKind === 'MEASURED' ? 'GPS aktif (override opsional)' : 'Belum ada fix GPS'}</span></div>
+          </div>
+          <div class="pin-form-inputs">
+            <label>Latitude<input type="number" step="0.000001" min="-90" max="90" data-pin-lat="${esc(d.key)}" placeholder="-6.914744" value="${cur.lat ?? ''}"></label>
+            <label>Longitude<input type="number" step="0.000001" min="-180" max="180" data-pin-lon="${esc(d.key)}" placeholder="107.609810" value="${cur.lon ?? ''}"></label>
+            <label>Catatan<input type="text" maxlength="120" data-pin-note="${esc(d.key)}" placeholder="Contoh: Pos dekat gerbang" value="${esc(cur.note || '')}"></label>
+          </div>
+        </div>`;
+      }).join('')}
+    </div>`;
+}
