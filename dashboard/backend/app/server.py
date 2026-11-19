@@ -175,13 +175,21 @@ def report_html(summary):
     sik_pdr = (sik_ov.get("pdr") or {}).get("value")
     sik_plr = (sik_ov.get("plr") or {}).get("value")
     sik_thr = (sik_ov.get("throughput") or {}).get("value")
+    sik_rssi = (sik.get("rssi") or {}).get("latest") or {}
+    sik_ugv_rssi = round(sik_rssi["ugv_rssi_dbm"], 1) if sik_rssi.get("ugv_rssi_dbm") is not None else None
+    sik_uav_rssi = round(sik_rssi["uav_rssi_dbm"], 1) if sik_rssi.get("uav_rssi_dbm") is not None else None
+    sik_noise = round(sik_rssi["noise_dbm"], 1) if sik_rssi.get("noise_dbm") is not None else None
+    sik_snr = round(sik_rssi["snr_db"], 1) if sik_rssi.get("snr_db") is not None else None
     sik_html = (
         f"<p>Status link: <strong>{escape(sik_link.get('state', 'NOT MEASURED'))}</strong> ({escape(sik_link.get('source', 'NONE'))}). "
         f"Unique/expected: {sik_ov.get('unique_rx', 0)}/{sik_ov.get('expected', 0)}, "
+        f"UGV TX frames: {sik_ov.get('ugv_tx_frames', 0)}, "
         f"PDR: {escape(round(sik_pdr, 2) if sik_pdr is not None else None)}%, "
         f"PLR: {escape(round(sik_plr, 2) if sik_plr is not None else None)}%, "
         f"Throughput: {escape(round(sik_thr, 1) if sik_thr is not None else None)} bit/s, "
         f"IAT mean: {escape(round(sik_ov['iat_mean_ms'], 1) if sik_ov.get('iat_mean_ms') is not None else None)} ms, "
+        f"SiK RSSI (UGV/UAV): {escape(sik_ugv_rssi)} / {escape(sik_uav_rssi)} dBm, "
+        f"Noise / SNR: {escape(sik_noise)} dBm / {escape(sik_snr)} dB, "
         f"CRC errors: {escape(sik_ov.get('crc_errors', 0))}, "
         f"Framing errors: {escape(sik_ov.get('framing_errors', 0))}.</p>"
     )

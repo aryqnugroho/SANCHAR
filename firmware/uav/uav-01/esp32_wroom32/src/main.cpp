@@ -27,11 +27,12 @@ namespace Config {
     constexpr int SIK_RX_PIN = 18;
     constexpr size_t SIK_RX_BUFFER_BYTES = 4096;
     constexpr size_t SIK_TX_BUFFER_BYTES = 512;
-    constexpr size_t SIK_MAX_FRAME_LEN = 768;
+    constexpr size_t SIK_MAX_FRAME_LEN = 832;
 
     constexpr uint32_t SEQUENCE_WINDOW = 32;
-    constexpr uint32_t LINK_DEGRADED_MS = 3000;
-    constexpr uint32_t LINK_LOST_MS = 6000;
+    // Allow brief ATI7 RF-RSSI poll pauses on UGV (~2.6 s) without false link loss.
+    constexpr uint32_t LINK_DEGRADED_MS = 4500;
+    constexpr uint32_t LINK_LOST_MS = 9000;
     constexpr uint32_t STATUS_INTERVAL_MS = 2000;
 
     constexpr size_t NODE_COUNT = 3;
@@ -262,6 +263,17 @@ int lastBufMask = -1;
 bool lastSdReadyValid = false;
 bool lastSdReady = false;
 
+bool lastSikRssiValid = false;
+bool lastSikUgvRssiValid = false;
+float lastSikUavRssiDbm = 0.0f;
+float lastSikUgvRssiDbm = 0.0f;
+bool lastSikUavNoiseValid = false;
+bool lastSikUgvNoiseValid = false;
+float lastSikUavNoiseDbm = 0.0f;
+float lastSikUgvNoiseDbm = 0.0f;
+bool lastSikSnrValid = false;
+float lastSikSnrDb = 0.0f;
+
 char rxLineBuffer[Config::SIK_MAX_FRAME_LEN + 1];
 size_t rxLineLen = 0;
 bool rxLineOverflowed = false;
@@ -438,6 +450,37 @@ QosSnapshot getCurrentSiKQos(uint32_t nowMs) {
 // 6. SERIAL JSON EMITTERS (USB UART 115200)
 // =====================================================
 
+// Attach cached SiK RF RSSI, noise, and SNR fields to a UAV JSON record.
+void appendSikRssiFields(JsonDocument& target) {
+    target["sik_rssi_valid"] = lastSikRssiValid || lastSikUgvRssiValid;
+    if (lastSikRssiValid) {
+        target["sik_rssi_dbm"] = roundf(lastSikUavRssiDbm * 10.0f) / 10.0f;
+    } else {
+        target["sik_rssi_dbm"] = nullptr;
+    }
+    if (lastSikUgvRssiValid) {
+        target["sik_ugv_rssi_dbm"] = roundf(lastSikUgvRssiDbm * 10.0f) / 10.0f;
+    } else {
+        target["sik_ugv_rssi_dbm"] = nullptr;
+    }
+    if (lastSikUavNoiseValid) {
+        target["sik_noise_dbm"] = roundf(lastSikUavNoiseDbm * 10.0f) / 10.0f;
+    } else {
+        target["sik_noise_dbm"] = nullptr;
+    }
+    if (lastSikUgvNoiseValid) {
+        target["sik_ugv_noise_dbm"] = roundf(lastSikUgvNoiseDbm * 10.0f) / 10.0f;
+    } else {
+        target["sik_ugv_noise_dbm"] = nullptr;
+    }
+    if (lastSikSnrValid) {
+        target["sik_snr_db"] = roundf(lastSikSnrDb * 10.0f) / 10.0f;
+    } else {
+        target["sik_snr_db"] = nullptr;
+    }
+}
+
+
 void emitUavRecord(JsonDocument& record) {
     String json;
     json.reserve(1024);
@@ -583,6 +626,7 @@ void emitUavStatus(uint32_t nowMs) {
     } else {
         record["sd_ready"] = nullptr;
     }
+    appendSikRssiFields(record);
     record["received_nodes_mask"] = getReceivedNodesMask();
 
     JsonArray nodes = record["nodes"].to<JsonArray>();
@@ -777,6 +821,29 @@ void processSiKLine(const char* rawLine, size_t lineLen) {
         lastSdReadyValid = true;
         lastSdReady = doc["sd_ready"].as<bool>();
     }
+    if (doc["sik_rem_rssi"].is<float>()) {
+        lastSikRssiValid = true;
+        lastSikUavRssiDbm = doc["sik_rem_rssi"].as<float>();
+    }
+    if (doc["sik_rssi"].is<float>()) {
+        lastSikUgvRssiValid = true;
+        lastSikUgvRssiDbm = doc["sik_rssi"].as<float>();
+    }
+    if (doc["sik_rem_noise"].is<float>()) {
+        lastSikUavNoiseValid = true;
+        lastSikUavNoiseDbm = doc["sik_rem_noise"].as<float>();
+    }
+    if (doc["sik_noise"].is<float>()) {
+        lastSikUgvNoiseValid = true;
+        lastSikUgvNoiseDbm = doc["sik_noise"].as<float>();
+    }
+    if (lastSikRssiValid && lastSikUavNoiseValid) {
+        lastSikSnrValid = true;
+        lastSikSnrDb = lastSikUavRssiDbm - lastSikUavNoiseDbm;
+    } else if (lastSikUgvRssiValid && lastSikUgvNoiseValid) {
+        lastSikSnrValid = true;
+        lastSikSnrDb = lastSikUgvRssiDbm - lastSikUgvNoiseDbm;
+    }
 
     JsonDocument out;
     out["record_type"] = "sik_rx";
@@ -835,6 +902,7 @@ void processSiKLine(const char* rawLine, size_t lineLen) {
     } else {
         out["sd_ready"] = nullptr;
     }
+    appendSikRssiFields(out);
 
     if (strcmp(frameType, "sik_node") == 0) {
         const int nodeId = doc["node_id"].is<int>() ? doc["node_id"].as<int>() : -1;
@@ -1084,6 +1152,120 @@ void runSiKDiagnosticProbe() {
 }
 
 
+// Passively sample safe GPIOs in INPUT mode to locate any active UART TX wire from SiK.
+void runSiKPinScan() {
+    Serial.println("[PINSCAN] BEGIN UAV (sampling safe GPIOs in INPUT mode for 1500 ms)");
+
+    // Release UART2 so GPIO17 is not driven during pin edge detection.
+    Serial2.end();
+
+    const int pins[] = {4, 5, 13, 14, 15, 16, 17, 18, 19, 21, 22, 23, 25, 26, 27, 32, 33, 34, 35};
+    constexpr size_t PIN_COUNT = sizeof(pins) / sizeof(pins[0]);
+    int lastState[PIN_COUNT];
+    uint32_t edges[PIN_COUNT];
+    uint32_t highCount[PIN_COUNT];
+
+    for (size_t i = 0; i < PIN_COUNT; i++) {
+        pinMode(pins[i], INPUT);
+        lastState[i] = digitalRead(pins[i]);
+        edges[i] = 0;
+        highCount[i] = 0;
+    }
+
+    uint32_t samples = 0;
+    const uint32_t startMs = millis();
+    while (static_cast<uint32_t>(millis() - startMs) < 1500UL) {
+        for (size_t i = 0; i < PIN_COUNT; i++) {
+            const int st = digitalRead(pins[i]);
+            if (st != lastState[i]) {
+                edges[i]++;
+                lastState[i] = st;
+            }
+            if (st != 0) {
+                highCount[i]++;
+            }
+        }
+        samples++;
+        delayMicroseconds(100);
+        if ((samples % 100U) == 0U) {
+            delay(1);
+        }
+    }
+
+    for (size_t i = 0; i < PIN_COUNT; i++) {
+        const int pin = pins[i];
+        const bool isTargetPin = (pin == 16 || pin == 17 || pin == 18);
+        if (edges[i] > 0 || isTargetPin) {
+            const unsigned int highPct = (samples > 0)
+                ? static_cast<unsigned int>((highCount[i] * 100UL) / samples)
+                : 0U;
+            Serial.printf("[PINSCAN] GPIO%d edges=%lu high_pct=%u%%\n",
+                pin,
+                static_cast<unsigned long>(edges[i]),
+                highPct);
+        }
+    }
+
+    // Test RX-only UART capture (txPin=-1) on up to top 3 pins with >=10 transitions.
+    bool tested[PIN_COUNT] = {false};
+    for (int rank = 0; rank < 3; rank++) {
+        int bestIdx = -1;
+        uint32_t bestEdges = 9;
+        for (size_t i = 0; i < PIN_COUNT; i++) {
+            if (!tested[i] && edges[i] > bestEdges) {
+                bestEdges = edges[i];
+                bestIdx = static_cast<int>(i);
+            }
+        }
+        if (bestIdx < 0) {
+            break;
+        }
+        tested[bestIdx] = true;
+        const int rxPin = pins[bestIdx];
+
+        Serial2.setRxBufferSize(Config::SIK_RX_BUFFER_BYTES);
+        Serial2.begin(Config::SIK_UART_BAUD, SERIAL_8N1, rxPin, -1);
+
+        uint32_t byteCount = 0;
+        char sampleBuf[141];
+        size_t sampleLen = 0;
+        const uint32_t sniffStart = millis();
+        while (static_cast<uint32_t>(millis() - sniffStart) < 2200UL) {
+            while (Serial2.available() > 0) {
+                const int b = Serial2.read();
+                if (b >= 0) {
+                    byteCount++;
+                    if (sampleLen < sizeof(sampleBuf) - 1) {
+                        sampleBuf[sampleLen++] = (b >= 32 && b <= 126) ? static_cast<char>(b) : '.';
+                    }
+                }
+            }
+            delay(2);
+        }
+        sampleBuf[sampleLen] = '\0';
+        Serial.printf("[PINSCAN][RX_SNIFF GPIO%d] bytes=%lu sample=%s\n",
+            rxPin,
+            static_cast<unsigned long>(byteCount),
+            sampleBuf);
+        Serial2.end();
+    }
+
+    // Restore normal RX=GPIO18 / TX=GPIO17 UART2 configuration.
+    Serial2.setRxBufferSize(Config::SIK_RX_BUFFER_BYTES);
+    Serial2.setTxBufferSize(Config::SIK_TX_BUFFER_BYTES);
+    Serial2.begin(
+        Config::SIK_UART_BAUD,
+        SERIAL_8N1,
+        Config::SIK_RX_PIN,
+        Config::SIK_TX_PIN
+    );
+    rxLineLen = 0;
+    rxLineOverflowed = false;
+
+    Serial.println("[PINSCAN] END UAV");
+}
+
+
 // Poll USB Serial for non-blocking manual diagnostic commands.
 void pollUsbDiagCommand() {
     static char cmdBuffer[48];
@@ -1102,6 +1284,8 @@ void pollUsbDiagCommand() {
             cmdBuffer[cmdLen] = '\0';
             if (strcmp(cmdBuffer, "SIK_DIAG") == 0) {
                 runSiKDiagnosticProbe();
+            } else if (strcmp(cmdBuffer, "SIK_PINSCAN") == 0) {
+                runSiKPinScan();
             }
             cmdLen = 0;
             continue;

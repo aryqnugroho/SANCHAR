@@ -453,13 +453,21 @@ namespace SiKConfig {
     constexpr size_t TX_BUFFER_BYTES = 2048;
     constexpr size_t RX_BUFFER_BYTES = 1024;
 
-    constexpr size_t MAX_JSON_PAYLOAD = 640;
-    constexpr size_t MAX_FRAME_BYTES = 704;
+    constexpr size_t MAX_JSON_PAYLOAD = 700;
+    constexpr size_t MAX_FRAME_BYTES = 768;
 
     // Pacing prevents overflowing SiK TX buffer under S5:ECC=1 and S14:RTSCTS=0.
     constexpr uint32_t MIN_TX_INTERVAL_MS = 400;
     constexpr uint32_t HEARTBEAT_INTERVAL_MS = 2000;
     constexpr uint32_t STATUS_EMIT_INTERVAL_MS = 5000;
+
+    // Non-blocking periodic ATI7 link/RSSI state-machine timing.
+    constexpr uint32_t LINK_POLL_FIRST_DELAY_MS = 4000;
+    constexpr uint32_t LINK_POLL_INTERVAL_MS = 15000;
+    constexpr uint32_t LINK_POLL_PRE_GUARD_MS = 1150;
+    constexpr uint32_t LINK_POLL_OK_TIMEOUT_MS = 1350;
+    constexpr uint32_t LINK_POLL_ATI7_TIMEOUT_MS = 450;
+    constexpr uint32_t LINK_POLL_ATO_SETTLE_MS = 120;
 
     constexpr uint8_t FORMAT_VER = 26;
     constexpr uint8_t SERIAL_SPEED_PARAM = 57;
@@ -480,6 +488,15 @@ namespace SiKConfig {
 }
 
 
+enum class SiKLinkPollPhase : uint8_t {
+    IDLE = 0,
+    WAIT_PRE_GUARD = 1,
+    WAIT_OK = 2,
+    WAIT_ATI7 = 3,
+    WAIT_ATO = 4
+};
+
+
 struct SiKForwarderState {
     bool ready = false;
     uint32_t seq = 0;
@@ -494,6 +511,33 @@ struct SiKForwarderState {
     uint32_t lastForwardedVersion[Config::NODE_COUNT] = {0, 0, 0};
     size_t roundRobinCursor = 0;
     uint32_t txPauseUntilMs = 0;
+
+    SiKLinkPollPhase pollPhase = SiKLinkPollPhase::IDLE;
+    uint32_t pollPhaseMs = 0;
+    uint32_t lastLinkPollMs = 0;
+    bool hasPolledLink = false;
+    char pollRxBuf[192] = {0};
+    size_t pollRxLen = 0;
+
+    bool rfPollValid = false;
+    bool rfConnected = false;
+    char rfLinkState[16] = "UNKNOWN";
+    int localRssiRaw = 0;
+    int remoteRssiRaw = 0;
+    int localNoiseRaw = 0;
+    int remoteNoiseRaw = 0;
+    float localRssiDbm = 0.0f;
+    float remoteRssiDbm = 0.0f;
+    float localNoiseDbm = 0.0f;
+    float remoteNoiseDbm = 0.0f;
+    float localSnrDb = 0.0f;
+    float remoteSnrDb = 0.0f;
+    bool localRssiValid = false;
+    bool remoteRssiValid = false;
+    uint32_t rfPkts = 0;
+    uint32_t rfTxe = 0;
+    uint32_t rfRxe = 0;
+    int rfTempC = 0;
 };
 
 SiKForwarderState sikState;
@@ -3613,8 +3657,118 @@ bool transmitSiKFrame(
     txRecord["sik_tx_deferred"] = sikState.txDeferredCount;
     txRecord["sik_tx_errors"] = sikState.txErrorCount;
     txRecord["throughput_bps"] = getSiKTxThroughputBps(nowMs);
+    txRecord["sik_rf_state"] = sikState.rfLinkState;
+    txRecord["sik_rssi_valid"] = sikState.localRssiValid || sikState.remoteRssiValid;
+    if (sikState.localRssiValid) {
+        txRecord["sik_rssi_dbm"] = roundf(sikState.localRssiDbm * 10.0f) / 10.0f;
+    } else {
+        txRecord["sik_rssi_dbm"] = nullptr;
+    }
+    if (sikState.remoteRssiValid) {
+        txRecord["sik_rem_rssi_dbm"] = roundf(sikState.remoteRssiDbm * 10.0f) / 10.0f;
+    } else {
+        txRecord["sik_rem_rssi_dbm"] = nullptr;
+    }
+    if (sikState.localNoiseRaw > 0) {
+        txRecord["sik_noise_dbm"] = roundf(sikState.localNoiseDbm * 10.0f) / 10.0f;
+    } else {
+        txRecord["sik_noise_dbm"] = nullptr;
+    }
+    if (sikState.localRssiValid && sikState.localNoiseRaw > 0) {
+        txRecord["sik_snr_db"] = roundf(sikState.localSnrDb * 10.0f) / 10.0f;
+    } else {
+        txRecord["sik_snr_db"] = nullptr;
+    }
+    if (nodeIndex >= 0 && nodeIndex < static_cast<int>(Config::NODE_COUNT)) {
+        txRecord["decision_class"] = latestNodeStates[nodeIndex].decisionLabel;
+    }
     emitSystemRecord(txRecord);
 
+    return true;
+}
+
+
+// Convert raw SiK RSSI/noise ADC value into approximate dBm.
+float sikRawToDbm(int raw) {
+    return (static_cast<float>(raw) / 1.9f) - 127.0f;
+}
+
+
+// Round float to 1 decimal place cleanly for compact JSON telemetry.
+float roundOneDecimal(float value) {
+    return roundf(value * 10.0f) / 10.0f;
+}
+
+
+// Parse `ATI7` output (`L/R RSSI: l/r  L/R noise: ln/rn pkts: p ...`) into sikState.
+bool parseSiKAti7Line(const char* text) {
+    if (text == nullptr) {
+        return false;
+    }
+    const char* rssiPtr = strstr(text, "L/R RSSI:");
+    if (rssiPtr == nullptr) {
+        return false;
+    }
+
+    int lRssi = 0;
+    int rRssi = 0;
+    if (sscanf(rssiPtr, "L/R RSSI: %d/%d", &lRssi, &rRssi) != 2) {
+        return false;
+    }
+
+    int lNoise = 0;
+    int rNoise = 0;
+    const char* noisePtr = strstr(rssiPtr, "L/R noise:");
+    if (noisePtr != nullptr) {
+        sscanf(noisePtr, "L/R noise: %d/%d", &lNoise, &rNoise);
+    }
+
+    unsigned long pkts = 0;
+    const char* pktsPtr = strstr(rssiPtr, "pkts:");
+    if (pktsPtr != nullptr) {
+        sscanf(pktsPtr, "pkts: %lu", &pkts);
+    }
+
+    unsigned long txe = 0;
+    const char* txePtr = strstr(rssiPtr, "txe=");
+    if (txePtr != nullptr) {
+        sscanf(txePtr, "txe=%lu", &txe);
+    }
+
+    unsigned long rxe = 0;
+    const char* rxePtr = strstr(rssiPtr, "rxe=");
+    if (rxePtr != nullptr) {
+        sscanf(rxePtr, "rxe=%lu", &rxe);
+    }
+
+    int tempC = 0;
+    const char* tempPtr = strstr(rssiPtr, "temp=");
+    if (tempPtr != nullptr) {
+        sscanf(tempPtr, "temp=%d", &tempC);
+    }
+
+    sikState.rfPollValid = true;
+    sikState.localRssiRaw = lRssi;
+    sikState.remoteRssiRaw = rRssi;
+    sikState.localNoiseRaw = lNoise;
+    sikState.remoteNoiseRaw = rNoise;
+    sikState.rfPkts = static_cast<uint32_t>(pkts);
+    sikState.rfTxe = static_cast<uint32_t>(txe);
+    sikState.rfRxe = static_cast<uint32_t>(rxe);
+    sikState.rfTempC = tempC;
+
+    sikState.localRssiValid = (lRssi > 0);
+    sikState.remoteRssiValid = (rRssi > 0);
+    sikState.localRssiDbm = sikState.localRssiValid ? sikRawToDbm(lRssi) : 0.0f;
+    sikState.remoteRssiDbm = sikState.remoteRssiValid ? sikRawToDbm(rRssi) : 0.0f;
+    sikState.localNoiseDbm = (lNoise > 0) ? sikRawToDbm(lNoise) : 0.0f;
+    sikState.remoteNoiseDbm = (rNoise > 0) ? sikRawToDbm(rNoise) : 0.0f;
+    sikState.localSnrDb = (sikState.localRssiValid && lNoise > 0) ? (sikState.localRssiDbm - sikState.localNoiseDbm) : 0.0f;
+    sikState.remoteSnrDb = (sikState.remoteRssiValid && rNoise > 0) ? (sikState.remoteRssiDbm - sikState.remoteNoiseDbm) : 0.0f;
+
+    sikState.rfConnected = (rRssi > 0) && (pkts > 0 || rRssi > rNoise);
+    strncpy(sikState.rfLinkState, sikState.rfConnected ? "CONNECTED" : "DISCONNECTED", sizeof(sikState.rfLinkState) - 1);
+    sikState.rfLinkState[sizeof(sikState.rfLinkState) - 1] = '\0';
     return true;
 }
 
@@ -3655,6 +3809,21 @@ bool forwardBufferedNodeToSiK(size_t nodeIndex, uint32_t nowMs) {
         outDoc["rssi_dbm"] = wifiState.rssiDbm;
     } else {
         outDoc["rssi_dbm"] = nullptr;
+    }
+
+    if (sikState.rfPollValid) {
+        if (sikState.localRssiValid) {
+            outDoc["sik_rssi"] = roundOneDecimal(sikState.localRssiDbm);
+        }
+        if (sikState.remoteRssiValid) {
+            outDoc["sik_rem_rssi"] = roundOneDecimal(sikState.remoteRssiDbm);
+        }
+        if (sikState.localNoiseRaw > 0) {
+            outDoc["sik_noise"] = roundOneDecimal(sikState.localNoiseDbm);
+        }
+        if (sikState.remoteNoiseRaw > 0) {
+            outDoc["sik_rem_noise"] = roundOneDecimal(sikState.remoteNoiseDbm);
+        }
     }
 
     outDoc["node_pdr_pct"] = roundf(nodeQos.pdrPct * 100.0f) / 100.0f;
@@ -3710,6 +3879,20 @@ bool sendSiKHeartbeat(uint32_t nowMs) {
     outDoc["sd_write_errors"] = getSDWriteErrors();
     outDoc["sik_tx_ok"] = sikState.txOkCount;
     outDoc["sik_tx_deferred"] = sikState.txDeferredCount;
+    if (sikState.rfPollValid) {
+        if (sikState.localRssiValid) {
+            outDoc["sik_rssi"] = roundOneDecimal(sikState.localRssiDbm);
+        }
+        if (sikState.remoteRssiValid) {
+            outDoc["sik_rem_rssi"] = roundOneDecimal(sikState.remoteRssiDbm);
+        }
+        if (sikState.localNoiseRaw > 0) {
+            outDoc["sik_noise"] = roundOneDecimal(sikState.localNoiseDbm);
+        }
+        if (sikState.remoteNoiseRaw > 0) {
+            outDoc["sik_rem_noise"] = roundOneDecimal(sikState.remoteNoiseDbm);
+        }
+    }
 
     String jsonPayload;
     jsonPayload.reserve(256);
@@ -3747,7 +3930,159 @@ void emitSiKStatus(uint32_t nowMs) {
     record["sik_tx_bytes"] = sikState.txBytesTotal;
     record["throughput_bps"] = getSiKTxThroughputBps(nowMs);
     record["buf_mask"] = getBufferedNodeMask();
+    record["sik_rf_state"] = sikState.rfLinkState;
+    record["sik_rf_connected"] = sikState.rfConnected;
+    record["sik_rssi_valid"] = sikState.localRssiValid || sikState.remoteRssiValid;
+    if (sikState.localRssiValid) {
+        record["sik_rssi_dbm"] = roundOneDecimal(sikState.localRssiDbm);
+    } else {
+        record["sik_rssi_dbm"] = nullptr;
+    }
+    if (sikState.remoteRssiValid) {
+        record["sik_rem_rssi_dbm"] = roundOneDecimal(sikState.remoteRssiDbm);
+    } else {
+        record["sik_rem_rssi_dbm"] = nullptr;
+    }
+    record["sik_rssi_raw"] = sikState.localRssiRaw;
+    record["sik_rem_rssi_raw"] = sikState.remoteRssiRaw;
+    if (sikState.localNoiseRaw > 0) {
+        record["sik_noise_dbm"] = roundOneDecimal(sikState.localNoiseDbm);
+    } else {
+        record["sik_noise_dbm"] = nullptr;
+    }
+    if (sikState.remoteNoiseRaw > 0) {
+        record["sik_rem_noise_dbm"] = roundOneDecimal(sikState.remoteNoiseDbm);
+    } else {
+        record["sik_rem_noise_dbm"] = nullptr;
+    }
+    if (sikState.localRssiValid && sikState.localNoiseRaw > 0) {
+        record["sik_snr_db"] = roundOneDecimal(sikState.localSnrDb);
+    } else {
+        record["sik_snr_db"] = nullptr;
+    }
+    if (sikState.remoteRssiValid && sikState.remoteNoiseRaw > 0) {
+        record["sik_rem_snr_db"] = roundOneDecimal(sikState.remoteSnrDb);
+    } else {
+        record["sik_rem_snr_db"] = nullptr;
+    }
+    record["sik_rf_pkts"] = sikState.rfPkts;
+    record["sik_rf_temp_c"] = sikState.rfTempC;
     emitSystemRecord(record);
+}
+
+
+// Non-blocking periodic ATI7 state machine to measure real RF link state and RSSI/SNR.
+bool stepSiKLinkPoll(uint32_t nowMs) {
+    auto appendSerial1ToPollBuf = []() {
+        while (Serial1.available() > 0) {
+            const int b = Serial1.read();
+            if (b >= 0 && sikState.pollRxLen < sizeof(sikState.pollRxBuf) - 1) {
+                sikState.pollRxBuf[sikState.pollRxLen++] = static_cast<char>(b);
+            }
+        }
+        sikState.pollRxBuf[sikState.pollRxLen] = '\0';
+    };
+
+    switch (sikState.pollPhase) {
+        case SiKLinkPollPhase::IDLE: {
+            if (sikState.txPauseUntilMs != 0) {
+                return false;
+            }
+            const bool dueFirst = !sikState.hasPolledLink && (nowMs >= SiKConfig::LINK_POLL_FIRST_DELAY_MS);
+            const bool dueRepeat = sikState.hasPolledLink &&
+                (static_cast<uint32_t>(nowMs - sikState.lastLinkPollMs) >= SiKConfig::LINK_POLL_INTERVAL_MS);
+            if (!dueFirst && !dueRepeat) {
+                return false;
+            }
+            sikState.pollPhase = SiKLinkPollPhase::WAIT_PRE_GUARD;
+            sikState.pollPhaseMs = nowMs;
+            sikState.pollRxLen = 0;
+            sikState.pollRxBuf[0] = '\0';
+            return true;
+        }
+
+        case SiKLinkPollPhase::WAIT_PRE_GUARD: {
+            const bool txQuiet = !sikState.hasFirstTx ||
+                (static_cast<uint32_t>(nowMs - sikState.lastTxMs) >= SiKConfig::LINK_POLL_PRE_GUARD_MS);
+            const bool guardElapsed =
+                static_cast<uint32_t>(nowMs - sikState.pollPhaseMs) >= SiKConfig::LINK_POLL_PRE_GUARD_MS;
+            if (!txQuiet || !guardElapsed) {
+                return true;
+            }
+            while (Serial1.available() > 0) {
+                Serial1.read();
+            }
+            sikState.pollRxLen = 0;
+            sikState.pollRxBuf[0] = '\0';
+            Serial1.print("+++");
+            sikState.pollPhase = SiKLinkPollPhase::WAIT_OK;
+            sikState.pollPhaseMs = nowMs;
+            return true;
+        }
+
+        case SiKLinkPollPhase::WAIT_OK: {
+            appendSerial1ToPollBuf();
+            if (strstr(sikState.pollRxBuf, "OK") != nullptr) {
+                sikState.pollRxLen = 0;
+                sikState.pollRxBuf[0] = '\0';
+                Serial1.print("ATI7\r\n");
+                sikState.pollPhase = SiKLinkPollPhase::WAIT_ATI7;
+                sikState.pollPhaseMs = nowMs;
+                return true;
+            }
+            if (static_cast<uint32_t>(nowMs - sikState.pollPhaseMs) >= SiKConfig::LINK_POLL_OK_TIMEOUT_MS) {
+                sikState.rfPollValid = false;
+                sikState.rfConnected = false;
+                sikState.localRssiValid = false;
+                sikState.remoteRssiValid = false;
+                strncpy(sikState.rfLinkState, "DISCONNECTED", sizeof(sikState.rfLinkState) - 1);
+                sikState.rfLinkState[sizeof(sikState.rfLinkState) - 1] = '\0';
+                Serial1.print("\r\nATO\r\n");
+                sikState.pollPhase = SiKLinkPollPhase::WAIT_ATO;
+                sikState.pollPhaseMs = nowMs;
+            }
+            return true;
+        }
+
+        case SiKLinkPollPhase::WAIT_ATI7: {
+            appendSerial1ToPollBuf();
+            const char* rssiPtr = strstr(sikState.pollRxBuf, "L/R RSSI:");
+            const bool hasCompleteLine = (rssiPtr != nullptr) && (strchr(rssiPtr, '\n') != nullptr);
+            const bool timedOut =
+                static_cast<uint32_t>(nowMs - sikState.pollPhaseMs) >= SiKConfig::LINK_POLL_ATI7_TIMEOUT_MS;
+            if (hasCompleteLine || timedOut) {
+                if (!parseSiKAti7Line(sikState.pollRxBuf)) {
+                    sikState.rfPollValid = false;
+                    sikState.rfConnected = false;
+                    sikState.localRssiValid = false;
+                    sikState.remoteRssiValid = false;
+                    strncpy(sikState.rfLinkState, "DISCONNECTED", sizeof(sikState.rfLinkState) - 1);
+                    sikState.rfLinkState[sizeof(sikState.rfLinkState) - 1] = '\0';
+                }
+                Serial1.print("ATO\r\n");
+                sikState.pollPhase = SiKLinkPollPhase::WAIT_ATO;
+                sikState.pollPhaseMs = nowMs;
+            }
+            return true;
+        }
+
+        case SiKLinkPollPhase::WAIT_ATO: {
+            while (Serial1.available() > 0) {
+                Serial1.read();
+            }
+            if (static_cast<uint32_t>(nowMs - sikState.pollPhaseMs) < SiKConfig::LINK_POLL_ATO_SETTLE_MS) {
+                return true;
+            }
+            sikState.hasPolledLink = true;
+            sikState.lastLinkPollMs = nowMs;
+            sikState.pollPhase = SiKLinkPollPhase::IDLE;
+            sikState.lastStatusEmitMs = nowMs;
+            emitSiKStatus(nowMs);
+            return false;
+        }
+    }
+
+    return false;
 }
 
 
@@ -3768,6 +4103,10 @@ void runSiKForwarder() {
             return;
         }
         sikState.txPauseUntilMs = 0;
+    }
+
+    if (stepSiKLinkPoll(nowMs)) {
+        return;
     }
 
     if (sikState.hasFirstTx &&
@@ -3932,6 +4271,8 @@ void runSiKDiagnosticProbe() {
     while (Serial1.available() > 0) {
         Serial1.read();
     }
+    sikState.pollPhase = SiKLinkPollPhase::IDLE;
+    sikState.lastLinkPollMs = millis();
 
     Serial.printf("[SIK_DIAG] END UGV found=%s\n", found ? "true" : "false");
 }
@@ -3997,6 +4338,8 @@ void applySiK433OptimizedConfig() {
     while (Serial1.available() > 0) {
         Serial1.read();
     }
+    sikState.pollPhase = SiKLinkPollPhase::IDLE;
+    sikState.lastLinkPollMs = millis();
 
     Serial.printf("[SIK_APPLY] END UGV ok=%s\n", verified ? "true" : "false");
 }

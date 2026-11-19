@@ -1,46 +1,121 @@
 # Repository Guidelines
 
+**SANCHAR** is a WSN → UGV → UAV disaster monitoring system with a local web dashboard. This document is the primary context reference for coding agents.
+
+- **Agent working language**: **English** (for fast reading, reasoning, and code navigation).
+- **User interaction language**: **Bahasa Indonesia** (all user-facing responses, explanations, and questions must be written in Bahasa Indonesia unless the user explicitly asks otherwise).
+
+## System Overview
+
+```text
+Node 1/2/3 (ESP32 WROOM32) --Wi-Fi UDP:5005--> UGV (ESP32-S3, SoftAP)
+   UGV: Latest-State RAM Buffer + MicroSD + Zone Monitor
+   UGV --SiK Radio 433 MHz (UART GPIO17 TX / GPIO18 RX)--> UAV-01 (ESP32 DevKit V1, RX-only, no Wi-Fi/BT)
+   USB UART (either UGV or UAV) --> SANCHAR Dashboard (laptop)
+```
+
+- **Hop 1**: WSN → UGV (Wi-Fi UDP). **Hop 2**: UGV → UAV (SiK Radio, frame `@SIK|<CRC32_8HEX>|<JSON>\n`).
+- Nodes: 1 `SHM`, 2 `STABILITY`, 3 `VICTIM` (IP `192.168.11.11/12/13`, UDP source ports `4210/4211/4212`). UGV SoftAP `192.168.11.1`, SSID `UGV_CLUSTER_01`, channel 6.
+- UAV is strictly RX-only. **Never enable Wi-Fi or Bluetooth on the UAV** unless the user explicitly changes requirements.
+- Only one USB UART is monitored at a time (UGV **or** UAV); the dashboard auto-detects the role from serial prefixes.
+
 ## Project Structure & Module Organization
 
-- `firmware/ugv/esp32s3_ugv/`: ESP32-S3 UGV receiver.
-- `firmware/nodes/node_{shm,stability,victim}/esp32_wroom32/`: three ESP32 sensor-node projects.
-- Each firmware project has `src/main.cpp`, `platformio.ini`, and `include/`, `lib/`, and `test/` directories.
-- `analysis/python_scripts/multi_node_telemetry_logger.py`: serial discovery, telemetry capture, and QoS cross-checks.
-- `docs/`: architecture, setup guides, and test reports. `dashboard/` currently contains requirements and implementation guidance, with no runnable application.
-- `results/`: captured CSV/JSONL sessions, archives, and analysis workbooks.
+- `firmware/ugv/esp32s3_ugv/`: UGV (SoftAP, UDP receiver, Zone Monitor, RAM buffer, MicroSD logger, SiK forwarder, periodic non-blocking `ATI7` polling).
+- `firmware/uav/uav-01/esp32_wroom32/`: UAV-01 SiK receiver (CRC-32 frame decoder, Hop 2 QoS tracker, `UAV_JSON:` emitter). PlatformIO env `uav01_esp32dev`, board `esp32dev`.
+- `firmware/nodes/node_{shm,stability,victim}/esp32_wroom32/`: three sensor node firmwares.
+- Each firmware project contains `src/main.cpp`, `platformio.ini`, `include/`, `lib/`, and `test/` (placeholder).
+- `analysis/python_scripts/multi_node_telemetry_logger.py`: original standalone logger (serial discovery, capture, QoS cross-check). **Do not modify** — the dashboard loads it directly and tests enforce byte-identity.
+- `dashboard/`: active local web application.
+  - `backend/app/`: `server.py` (HTTP server + REST API + printable HTML report), `capture.py` (UART → raw spool → CSV/SQLite, role `UGV`/`UAV`/`MIXED`, `sik_telemetry.csv`), `parsers.py` (`TELEMETRY_JSON:`, `SYSTEM_JSON:`, `UAV_JSON:` prefixes), `analysis.py` (`summarize`, `summarize_sik`, `summarize_spatial`, `SIK_RADIO_PROFILE`), `importers.py`, `store.py`, `qos.py`, `latest_state.py`, `config.py`.
+  - `backend/tests/`: Python unit tests.
+  - `frontend/`: vanilla ES modules (`app.js`, `map.js`, `charts.js`, `icons.js`, `ui.js`, `report.js`) + `styles.css`, `refinement.css`.
+  - `scripts/`: browser QA scripts (`sanchar_qa.mjs`, `browser_qa.mjs`, `runtime_regression_qa.mjs`) and launchers.
+  - `data/dashboard.sqlite3`: local runtime index (do not commit).
+- `docs/`: `Pedoman_Pengembangan_Sistem_WSN_UGV_UAV_Server_v1.2.md` (architecture & roadmap), `README_Update_Stage1.md` (metric semantics), `README_Update_Stage2_SiK_UAV.md` (SiK/UAV integration), `Laporan_Analisis_dan_Progress_SiK_UGV_UAV_Stage2.md` (Stage 2 diagnostics & hardware test results).
+- `results/`: captured CSV/JSONL sessions, archives, and analysis workbooks. `graphify-out/`: knowledge graph.
+
+## Using the Knowledge Graph (graphify)
+
+For codebase or architecture questions, query the knowledge graph before opening raw files:
+
+```powershell
+graphify query "<question>"
+graphify path "<A>" "<B>"
+graphify explain "<concept>"
+```
+
+Read `graphify-out/GRAPH_REPORT.md` only for broad architecture reviews. After modifying code files, run `graphify update .` (AST-only, zero API cost).
+
+## Token Optimization (`rtk`), Git, GitHub MCP & Multi-Agent Safety
+
+- **Always use `rtk` (`C:\Users\aryqn\.local\bin\rtk.exe`, v1.2.1)** to minimize LLM token consumption on CLI commands (`rtk git status`, `rtk git diff`, `rtk git log`, `rtk git push`, `rtk ls`, `rtk grep`, `rtk err`, `rtk test`, `rtk pytest`).
+  - `PreToolUse` hooks (`rtk hook antigravity` in `.agents/hooks.json` & `~/.gemini/config/plugins/rtk/hooks.json`, and `rtk hook codex` in `~/.codex/hooks.json`) automatically rewrite supported shell commands to `rtk`.
+  - Treat condensed `rtk` output as the authoritative result; only use `rtk bypass <cmd>` if raw, unfiltered output is strictly required.
+- **Git & GitHub MCP (`github-mcp-server`)**:
+  - Git (`C:\Program Files\Git\cmd\git.exe`, shim at `C:\Users\aryqn\.local\bin\git.cmd`) is installed and `D:\PA-WSN-UGV-UAV` tracks `origin` → `https://github.com/aryqnugroho/SANCHAR.git` (branch `main`).
+  - `github-mcp-server` (`v2.2.0`) is installed in `C:\Users\aryqn\.gemini\tools\github-mcp-server\2.2.0\` (`C:\Users\aryqn\.local\bin\github-mcp-server.exe`) and registered under `mcpServers.github` in both `~/.gemini/config/mcp_config.json` and `~/.codex/config.toml` (authenticated via Git Credential Manager through `start-with-git-credential.py`).
+- **Multi-Agent Concurrency Safety (Codex & Antigravity)**:
+  - Codex and Antigravity may execute tasks in `D:\PA-WSN-UGV-UAV` concurrently (e.g., Codex working on thesis documents in `docs/Buku-PA/`).
+  - Before modifying files or running Git commands, inspect `rtk git status` and active processes so you never collide with another agent's in-progress work.
+  - **Never** run destructive Git commands (`git reset --hard`, `git checkout -- .`, `git clean -fd`) or blind `git add -A` / `git add .`. Always stage only the exact files you modified (`git add <file1> <file2>`).
 
 ## Build, Test, and Development Commands
 
-Run from the repository root with PlatformIO CLI and Python installed:
+Run from the repository root (PlatformIO CLI + Python):
 
 ```powershell
 pio run -d firmware/ugv/esp32s3_ugv
-pio run -d firmware/nodes/node_shm/esp32_wroom32
+pio run -d firmware/uav/uav-01/esp32_wroom32
+pio run -d firmware/nodes/node_shm/esp32_wroom32      # or node_stability / node_victim
+pio run -d firmware/ugv/esp32s3_ugv -t upload --upload-port COM31
+pio run -d firmware/uav/uav-01/esp32_wroom32 -t upload --upload-port COM35
+python dashboard/run_dashboard.py                      # http://127.0.0.1:8765
+python -m unittest discover -s dashboard/backend/tests -v
+npm --prefix dashboard/frontend run check
+C:\Users\aryqn\.gemini\config\skills\impeccable\scripts\impeccable.cmd detect --json dashboard/frontend   # must return []
+python analysis/python_scripts/multi_node_telemetry_logger.py --port COM31 --duration 600
 ```
 
-These build the UGV and SHM firmware. Substitute `node_stability` or `node_victim` to build other nodes. PlatformIO resolves dependencies from each `platformio.ini`.
+Last used serial ports: UGV `COM31` (CH343), UAV ESP32 `COM35` (CH9102), UAV SiK direct USB `COM26` (FTDI). Adjust to the actual ports connected. Stop any active serial monitor or live dashboard capture before flashing or running the standalone logger (check `GET /api/live` → `active: false`). Restart `run_dashboard.py` after backend changes.
 
-```powershell
-pio run -d firmware/ugv/esp32s3_ugv -t upload --upload-port COM5
-pio device monitor -p COM5 -b 115200
-python -m pip install pyserial
-python analysis/python_scripts/multi_node_telemetry_logger.py --port COM5 --duration 600
-```
+## Serial Interfaces & Diagnostics
 
-These flash firmware, monitor serial output, install the logger dependency, and capture a ten-minute session. Replace `COM5` with the actual port. Close the serial monitor before starting the logger.
+- USB 115200 baud. UGV emits `TELEMETRY_JSON:` and `SYSTEM_JSON:` (`udp_rx`, `wifi_status`, `sd_status`, `sik_tx`, `sik_status`). UAV emits `UAV_JSON:` (`uav_ready`, `sik_rx`, `uav_status`).
+- USB commands (newline-terminated `\n`): `SIK_DIAG` (read-only AT probe: `ATI`, `ATI2`, `ATI5`, `ATI7`) on UGV and UAV; `SIK_PAUSE` (pauses UGV SiK TX for 10 s); `SIK_APPLY_433_OPT` (UGV; writes `S10=20`, `S15=131`); `SIK_PINSCAN` (UAV; scans GPIOs to locate the SiK TX wire).
+- **CH9102 (`COM35`) reset quirk**: after flashing, open the port with an RTS reset pulse (`dtr=False, rts=True` → wait 150 ms → `rts=False`), otherwise the ESP32 DevKit V1 may stay silent. CH343 (`COM31`) can be safely opened with `dtr=False, rts=False` without resetting the UGV.
+- UGV runs a periodic non-blocking `ATI7` state machine (`stepSiKLinkPoll`) to report `sik_rf_state` (`CONNECTED`/`DISCONNECTED`) and local/remote RSSI, Noise Floor, and SNR (`dBm = raw/1.9 - 127`), embedding them in `sik_status`, `sik_tx`, and over-the-air `@SIK` payloads. Never add blocking `delay()` inside `stepSiKLinkPoll` and always exit AT command mode via `ATO`.
+
+## SiK Radio Profile (Holybro 433 MHz, UGV & UAV must match)
+
+`S0=26, S1=57 (57600 baud), S2=64 kbps, S3 NETID=80, S4 TXPOWER=20, S5 ECC=1, S6 MAVLINK=0, S7 OPPRESEND=1, S8=433050, S9=434800, S10 NUM_CHANNELS=20, S11=100, S12=0, S13=0, S14 RTSCTS=0, S15 MAX_WINDOW=131`.
+
+- `S10=50` + `S15=33` breaks synchronization on `433.050–434.800 MHz` (channel spacing 33.65 kHz < 64 kbps GFSK bandwidth ~76.8 kHz); never revert to `50/33`. Channel spacing formula: `(MAX - MIN) / (NUM_CHANNELS + 2)`.
+- Wiring: ESP `GPIO17 (TX)` → TELEM pin 2 (radio RX); ESP `GPIO18 (RX)` ← TELEM pin 3 (radio TX); pin 6 GND; pin 1 to 5V (never 3V3); pins 4/5 (CTS/RTS) unconnected. Do not plug USB into a SiK module while its UART pins are driven by an ESP32.
+- Radio EEPROM parameters must only be modified through explicit commands and verified with `ATI5`; never mutate EEPROM during read-only probes.
+- Current hardware status: UGV↔UAV RF link is solid at 20 dBm (`CONNECTED`, green LED lock); UAV ESP32 (`COM35`) UART RX (`GPIO18`) is still floating — verify the physical wire from TELEM pin 3 (radio TX) to `D18`. See `docs/Laporan_Analisis_dan_Progress_SiK_UGV_UAV_Stage2.md`.
 
 ## Coding Style & Naming Conventions
 
-Match existing four-space indentation. Use C++ `camelCase` functions/variables, `PascalCase` types, and `UPPER_SNAKE_CASE` configuration constants within `Config`. Python uses `snake_case` functions/variables and uppercase constants. Preserve JSON field names and CSV schemas across firmware and logger changes. No formatter or linter configuration is supplied.
+Four-space indentation. C++: `camelCase` functions/variables, `PascalCase` types, `UPPER_SNAKE_CASE` constants inside `Config` / `SiKConfig` namespaces. Python: `snake_case`, uppercase constants. Frontend JS: vanilla ES modules, no frameworks. Preserve JSON field names and CSV schemas across firmware, logger, and dashboard; make schema changes additive only. Modify firmware incrementally — do not rewrite from scratch. No external formatter/linter is configured. Note that `dashboard/frontend/app.js` uses CRLF line endings; check line endings if `edit_file` target matching fails.
+
+## Metric & UI Rules
+
+- Use the term **Throughput** everywhere; **never use `Goodput`** (removed across firmware, backend, frontend, and documentation).
+- Metrics: PDR = unique_RX / (highest_seq − first_seq + 1) × 100; PLR = 100 − PDR; OWD = `NOT MEASURED` (clocks are not UTC-synchronized). Sequences are tracked per boot (`ugv_boot_id`, `uav_boot_id`, node `boot_id`). See `docs/README_Update_Stage1.md`.
+- Invalid or unmeasured values must render as `NOT MEASURED` or `N/A`, never `0`.
+- Dashboard UI: clean aesthetic, no emojis, no colored glows or `border-left` side-tabs; `impeccable detect` must return `[]`. QA invariants: Overview `<h1>` must be `'Ringkasan pengujian'`, first KPI must be `num(o.telemetry)`, `.network-node[data-node-detail]` buttons preserved, 11 `[data-view=...]` navigation buttons.
 
 ## Testing Guidelines
 
-The PlatformIO `test/` directories contain placeholders; no automated suite or coverage threshold is configured. Build every affected firmware project. For hardware validation, capture a fresh session and check node identity, sequence/boot transitions, malformed-packet handling, and firmware/logger QoS agreement. Record hardware, duration, commands, and observed results. Use `docs/README_Update_Stage1.md` for metric semantics.
+Build every affected firmware project. Run dashboard `unittest` (currently 35 tests), `npm run check`, and `impeccable detect`. For hardware validation: capture a fresh session and verify node identity, sequence/boot transitions, corrupted packet handling, firmware vs. logger QoS agreement, and for SiK links also check `crc_errors`, `framing_errors`, `link_state`, `raw_rx_bytes`, and RSSI/Noise/SNR fields. Record hardware used, duration, commands, and actual observed numbers. Report only measurements actually observed.
 
-## Commit & Pull Request Guidelines
+## Git Workflow & Automatic Repository Sync
 
-This checkout has no Git metadata, so historical conventions cannot be verified. Use concise imperative subjects, optionally prefixed by scope, such as `firmware: Fix sequence tracking`. Keep changes focused. PRs should explain behavior changes, reference relevant requirements/issues, and include build results and hardware evidence; attach screenshots for UI changes.
+- **Mandatory Automatic Push**: Whenever you complete a task that modifies firmware, dashboard code, scripts, or project documentation (and all relevant builds/tests pass), **automatically stage the modified files, commit, and push to `origin main` (`https://github.com/aryqnugroho/SANCHAR.git`) without waiting for the user to ask**.
+- Use concise imperative commit subjects with a scope prefix, e.g., `firmware: Add non-blocking SiK ATI7 RSSI polling` or `dashboard: Display Hop 2 SiK RSSI and frame stream`.
+- **Credential Hygiene**: Local Wi-Fi passwords (`WIFI_PASSWORD`, `AP_PASSWORD`) in `firmware/**/src/main.cpp` are automatically sanitized to `"change-me-local"` on `git add` / `git diff` by the local Git clean filter `wifi-redact` (`.git/hooks/redact_wifi.py` + `.git/info/attributes`), keeping real credentials on disk for hardware flashing while ensuring `"change-me-local"` is committed to GitHub. Verify with `rtk git diff --cached` before committing that no secrets or personal `.docx`/`Bab*_PA.pdf` files are staged.
 
 ## Data & Configuration
 
-Preserve original files under `results/`; write derived analyses separately. Coordinate Wi-Fi settings, node IDs, IP addresses, and UDP ports across nodes and UGV. Keep local credentials out of commits.
+Preserve original files in `results/`; write derived analysis outputs separately. Never modify `multi_node_telemetry_logger.py`. Coordinate Wi-Fi credentials, node IDs, static IPs, and UDP ports across sensor nodes and the UGV. Keep the SiK radio profile identical across UGV firmware, UAV firmware, `SIK_RADIO_PROFILE` (`analysis.py`), frontend UI (`app.js`), and documentation. Keep local credentials out of version control.

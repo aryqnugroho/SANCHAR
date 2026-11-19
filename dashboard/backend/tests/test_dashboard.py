@@ -350,6 +350,100 @@ class DashboardTest(unittest.TestCase):
         self.assertGreaterEqual(len((folder / "sik_telemetry.csv").read_text(encoding="utf-8").splitlines()), 3)
         self.assertEqual(logger.read_bytes(), target.read_bytes())
 
+    def test_sik_ugv_ati7_rf_state_rssi_and_stream_summary(self):
+        records = [
+            {
+                "record_type": "sik_status",
+                "ugv_id": "UGV-01",
+                "ugv_boot_id": "UGV_RF_1",
+                "rx_uptime_ms": 5000,
+                "sik_ready": True,
+                "sik_seq": 10,
+                "sik_tx_ok": 10,
+                "sik_tx_deferred": 0,
+                "sik_tx_errors": 0,
+                "throughput_bps": 4200.0,
+                "sik_rf_state": "CONNECTED",
+                "sik_rf_connected": True,
+                "sik_rssi_valid": True,
+                "sik_rssi_dbm": -11.2,
+                "sik_rem_rssi_dbm": -12.8,
+                "sik_noise_dbm": -93.8,
+                "sik_rem_noise_dbm": -97.5,
+                "sik_snr_db": 82.6,
+                "sik_rem_snr_db": 84.7,
+                "sik_rf_pkts": 2643,
+                "sik_rf_temp_c": 38,
+            },
+            {
+                "record_type": "sik_tx",
+                "ugv_id": "UGV-01",
+                "ugv_boot_id": "UGV_RF_1",
+                "rx_uptime_ms": 5500,
+                "sik_seq": 11,
+                "frame_type": "sik_node",
+                "node_id": 1,
+                "node_name": "SHM",
+                "node_seq": 22,
+                "state_version": 22,
+                "frame_bytes": 584,
+                "payload_bytes": 569,
+                "crc32_hex": "ABCD1234",
+                "sik_tx_ok": 11,
+                "sik_tx_deferred": 0,
+                "sik_tx_errors": 0,
+                "throughput_bps": 4400.0,
+                "sik_rf_state": "CONNECTED",
+                "sik_rssi_valid": True,
+                "sik_rssi_dbm": -11.2,
+                "sik_rem_rssi_dbm": -12.8,
+                "sik_noise_dbm": -93.8,
+                "sik_snr_db": 82.6,
+                "decision_class": "WASPADA",
+            },
+            {
+                "record_type": "sik_tx",
+                "ugv_id": "UGV-01",
+                "ugv_boot_id": "UGV_RF_1",
+                "rx_uptime_ms": 6000,
+                "sik_seq": 12,
+                "frame_type": "sik_node",
+                "node_id": 3,
+                "node_name": "VICTIM",
+                "node_seq": 19,
+                "state_version": 19,
+                "frame_bytes": 572,
+                "payload_bytes": 557,
+                "crc32_hex": "EF567890",
+                "sik_tx_ok": 12,
+                "sik_tx_deferred": 0,
+                "sik_tx_errors": 0,
+                "throughput_bps": 4500.0,
+                "sik_rf_state": "CONNECTED",
+                "sik_rssi_valid": True,
+                "sik_rssi_dbm": -11.2,
+                "sik_rem_rssi_dbm": -12.8,
+                "sik_noise_dbm": -93.8,
+                "sik_snr_db": 82.6,
+                "decision_class": "SCREAM",
+            },
+        ]
+        sid = self.imports.index_directory(self.fixture(records, "sik_ugv_ati7_session"))
+        summary = summarize(self.store, sid)
+
+        self.assertEqual(summary["sik"]["link"]["state"], "CONNECTED")
+        self.assertEqual(summary["sik"]["link"]["source"], "UGV_RF_ATI7")
+        self.assertTrue(summary["sik"]["rssi"]["latest"]["valid"])
+        self.assertAlmostEqual(summary["sik"]["rssi"]["latest"]["ugv_rssi_dbm"], -11.2, places=1)
+        self.assertAlmostEqual(summary["sik"]["rssi"]["latest"]["uav_rssi_dbm"], -12.8, places=1)
+        self.assertEqual(len(summary["sik"]["rssi"]["series"]["ugv_rssi"]), 1)
+        self.assertEqual(len(summary["sik"]["rssi"]["series"]["uav_rssi"]), 1)
+        self.assertEqual(len(summary["sik"]["recent_frames"]), 2)
+        self.assertEqual(summary["sik"]["recent_frames"][0]["direction"], "TX")
+        self.assertEqual(summary["sik"]["sent_nodes"], [1, 3])
+        self.assertEqual(summary["spatial"]["uavs"][0]["link_state"], "CONNECTED")
+        self.assertAlmostEqual(summary["spatial"]["uavs"][0]["sik_rssi_dbm"], -12.8, places=1)
+
 
 if __name__ == "__main__":
     unittest.main()

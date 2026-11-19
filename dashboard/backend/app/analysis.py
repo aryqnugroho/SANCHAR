@@ -188,6 +188,11 @@ def summarize_sik(records, time_of):
         key=lambda r: (time_of(r) is not None, time_of(r) or 0),
         default=None,
     )
+    latest_rf = max(
+        [r for r in (*sik_status, *sik_tx) if r.get("sik_rf_state") in {"CONNECTED", "DISCONNECTED"}],
+        key=lambda r: (time_of(r) is not None, time_of(r) or 0),
+        default=None,
+    )
 
     crc_err = error_counts["CRC_ERROR"]
     framing_err = error_counts["FRAMING_ERROR"] + error_counts["FRAME_OVERFLOW"]
@@ -202,6 +207,9 @@ def summarize_sik(records, time_of):
     if latest_uav:
         link_state = latest_uav.get("link_state") or ("CONNECTED" if latest_uav.get("crc_ok") is True else "WAITING")
         link_source = "BOTH" if latest_ugv_tx else "UAV_RX"
+    elif latest_rf:
+        link_state = latest_rf["sik_rf_state"]
+        link_source = "UGV_RF_ATI7"
     elif latest_ugv_tx:
         link_state = "TX_ONLY"
         link_source = "UGV_TX"
@@ -285,10 +293,113 @@ def summarize_sik(records, time_of):
     iat_series = thin(segment_series([[time_of(r), number(r.get("iat_ms")), r.get("uav_boot_id") or "U", r.get("ugv_boot_id") or "G"] for r in valid_rx]))
     pdr_series = thin(segment_series([[time_of(r), number(r.get("pdr_est_pct")), r.get("uav_boot_id") or "U", r.get("ugv_boot_id") or "G"] for r in valid_rx]))
 
+    # Extract SiK RF RSSI, noise, and SNR series from UAV relay or UGV ATI7 records.
+    ugv_rssi_pts, uav_rssi_pts, noise_pts = [], [], []
+    ugv_rssi_vals, uav_rssi_vals, snr_vals = [], [], []
+    latest_rssi_rec = None
+    if sik_rx or uav_status:
+        rssi_source = sorted(
+            [*sik_rx, *uav_status],
+            key=lambda r: (time_of(r) is None, time_of(r) or 0),
+        )
+        for r in rssi_source:
+            t = time_of(r)
+            uav_v = number(r.get("sik_rssi_dbm"))
+            ugv_v = number(r.get("sik_ugv_rssi_dbm"))
+            noise_v = number(r.get("sik_noise_dbm")) or number(r.get("sik_ugv_noise_dbm"))
+            snr_v = number(r.get("sik_snr_db"))
+            if uav_v is None and ugv_v is None and noise_v is None:
+                continue
+            latest_rssi_rec = r
+            ctx_a = r.get("uav_boot_id") or "UAV"
+            ctx_b = r.get("ugv_boot_id") or "UGV"
+            if t is not None:
+                if ugv_v is not None:
+                    ugv_rssi_pts.append([t, ugv_v, ctx_a, ctx_b])
+                if uav_v is not None:
+                    uav_rssi_pts.append([t, uav_v, ctx_a, ctx_b])
+                if noise_v is not None:
+                    noise_pts.append([t, noise_v, ctx_a, ctx_b])
+            if ugv_v is not None:
+                ugv_rssi_vals.append(ugv_v)
+            if uav_v is not None:
+                uav_rssi_vals.append(uav_v)
+            if snr_v is not None:
+                snr_vals.append(snr_v)
+    else:
+        status_rssi = [
+            r for r in sik_status
+            if r.get("sik_rssi_valid") is True
+            or number(r.get("sik_rssi_dbm")) is not None
+            or number(r.get("sik_rem_rssi_dbm")) is not None
+        ]
+        rssi_source = status_rssi or [
+            r for r in sik_tx
+            if r.get("sik_rssi_valid") is True
+            or number(r.get("sik_rssi_dbm")) is not None
+            or number(r.get("sik_rem_rssi_dbm")) is not None
+        ]
+        for r in sorted(rssi_source, key=lambda rec: (time_of(rec) is None, time_of(rec) or 0)):
+            t = time_of(r)
+            ugv_v = number(r.get("sik_rssi_dbm"))
+            uav_v = number(r.get("sik_rem_rssi_dbm"))
+            noise_v = number(r.get("sik_noise_dbm"))
+            snr_v = number(r.get("sik_snr_db"))
+            latest_rssi_rec = r
+            ctx_b = r.get("ugv_boot_id") or "UGV"
+            if t is not None:
+                if ugv_v is not None:
+                    ugv_rssi_pts.append([t, ugv_v, "UGV", ctx_b])
+                if uav_v is not None:
+                    uav_rssi_pts.append([t, uav_v, "UAV", ctx_b])
+                if noise_v is not None:
+                    noise_pts.append([t, noise_v, "NOISE", ctx_b])
+            if ugv_v is not None:
+                ugv_rssi_vals.append(ugv_v)
+            if uav_v is not None:
+                uav_rssi_vals.append(uav_v)
+            if snr_v is not None:
+                snr_vals.append(snr_v)
+
+    if latest_rssi_rec is not None:
+        latest_ugv_rssi = number(latest_rssi_rec.get("sik_ugv_rssi_dbm")) if (sik_rx or uav_status) else number(latest_rssi_rec.get("sik_rssi_dbm"))
+        latest_uav_rssi = number(latest_rssi_rec.get("sik_rssi_dbm")) if (sik_rx or uav_status) else number(latest_rssi_rec.get("sik_rem_rssi_dbm"))
+        latest_noise = number(latest_rssi_rec.get("sik_noise_dbm"))
+        latest_snr = number(latest_rssi_rec.get("sik_snr_db"))
+    else:
+        latest_ugv_rssi = latest_uav_rssi = latest_noise = latest_snr = None
+
+    frame_source = sik_rx if sik_rx else sik_tx
+    recent_frames = []
+    for r in reversed(frame_source[-25:]):
+        is_rx = r.get("record_type") == "sik_rx"
+        recent_frames.append({
+            "uptime_s": time_of(r),
+            "direction": "RX" if is_rx else "TX",
+            "sik_seq": r.get("sik_seq"),
+            "frame_type": r.get("frame_type"),
+            "node_id": r.get("node_id"),
+            "node_name": r.get("node_name"),
+            "node_seq": r.get("node_seq"),
+            "frame_bytes": r.get("frame_bytes"),
+            "crc32_hex": r.get("crc32_hex"),
+            "status": r.get("status") if is_rx else "TX_SENT",
+            "decision_class": r.get("decision_class"),
+            "rf_state": r.get("link_state") if is_rx else r.get("sik_rf_state"),
+            "sik_rssi_dbm": number(r.get("sik_ugv_rssi_dbm")) if is_rx else number(r.get("sik_rssi_dbm")),
+            "sik_rem_rssi_dbm": number(r.get("sik_rssi_dbm")) if is_rx else number(r.get("sik_rem_rssi_dbm")),
+        })
+
+    sent_nodes = sorted({
+        int(r["node_id"]) for r in sik_tx
+        if r.get("frame_type") == "sik_node" and r.get("node_id") in NODE_NAMES
+    })
+
     return {
         "link": {
             "state": link_state,
             "source": link_source,
+            "rf_state": (latest_rf or {}).get("sik_rf_state"),
             "last_rx_age_ms": number(latest_uav.get("last_rx_age_ms")) if latest_uav else None,
             "uav_id": (latest_uav or {}).get("uav_id") or "UAV-01",
             "uav_boot_id": (latest_uav or {}).get("uav_boot_id"),
@@ -327,6 +438,28 @@ def summarize_sik(records, time_of):
             "ugv_tx_throughput_bps": ugv_tx_thr,
             "owd": metric(None, "ms", "UTC UGV/UAV belum tervalidasi."),
         },
+        "rssi": {
+            "latest": {
+                "valid": bool(latest_ugv_rssi is not None or latest_uav_rssi is not None),
+                "ugv_rssi_dbm": latest_ugv_rssi,
+                "uav_rssi_dbm": latest_uav_rssi,
+                "noise_dbm": latest_noise,
+                "snr_db": latest_snr,
+                "rf_state": (latest_rf or {}).get("sik_rf_state") or link_state,
+                "rf_pkts": number((latest_rf or {}).get("sik_rf_pkts")),
+                "rf_temp_c": number((latest_rf or {}).get("sik_rf_temp_c")),
+            },
+            "ugv_stats": statistics(ugv_rssi_vals),
+            "uav_stats": statistics(uav_rssi_vals),
+            "snr_stats": statistics(snr_vals),
+            "series": {
+                "ugv_rssi": thin(segment_series(ugv_rssi_pts)),
+                "uav_rssi": thin(segment_series(uav_rssi_pts)),
+                "noise": thin(segment_series(noise_pts)),
+            },
+        },
+        "recent_frames": recent_frames,
+        "sent_nodes": sent_nodes,
         "sessions": sessions,
         "series": {"throughput": thr_series, "iat": iat_series, "pdr": pdr_series},
         "uav_nodes": list(uav_nodes.values()),
@@ -417,6 +550,7 @@ def summarize_spatial(records, telemetry, states, session, time_of, sik=None):
 
     sik_link = (sik or {}).get("link") or {}
     sik_ov = (sik or {}).get("overview") or {}
+    sik_rssi = ((sik or {}).get("rssi") or {}).get("latest") or {}
     sik_state = sik_link.get("state")
 
     uavs_out = []
@@ -431,6 +565,7 @@ def summarize_spatial(records, telemetry, states, session, time_of, sik=None):
             uav_link_state = "TX_ONLY"
         else:
             uav_link_state = "NOT MEASURED"
+        uav_primary_rssi = sik_rssi.get("uav_rssi_dbm") if sik_rssi.get("uav_rssi_dbm") is not None else sik_rssi.get("ugv_rssi_dbm")
         uavs_out.append({
             "id": u["id"],
             "label": u["label"],
@@ -446,6 +581,11 @@ def summarize_spatial(records, telemetry, states, session, time_of, sik=None):
             "throughput_bps": (sik_ov.get("throughput") or {}).get("value"),
             "crc_errors": sik_ov.get("crc_errors"),
             "last_rx_age_ms": sik_link.get("last_rx_age_ms"),
+            "sik_rssi_dbm": uav_primary_rssi,
+            "sik_ugv_rssi_dbm": sik_rssi.get("ugv_rssi_dbm"),
+            "sik_noise_dbm": sik_rssi.get("noise_dbm"),
+            "sik_snr_db": sik_rssi.get("snr_db"),
+            "ugv_tx_frames": sik_ov.get("ugv_tx_frames"),
             "status": "GNSS FIX" if upos else ("NO FIX" if u["seen_gnss"] else "NOT MEASURED"),
         })
 

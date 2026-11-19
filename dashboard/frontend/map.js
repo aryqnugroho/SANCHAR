@@ -314,11 +314,13 @@ function buildInspector(device, primaryUgv) {
     </div>
     <div class="map-inspector-badges">
       <span class="badge ${pos?.sourceKind === 'MEASURED' ? 'teal' : pos?.sourceKind === 'USER PROVIDED' ? 'amber' : 'gray'}">${esc(pos?.sourceLabel || 'NOT MEASURED')}</span>
-      ${device.linkState ? `<span class="badge ${device.linkState === 'CONNECTED' || device.linkState === 'AP HOST' ? 'teal' : 'gray'}">${esc(device.linkState)}</span>` : ''}
-      ${finite(device.rssiDbm) ? `<span class="badge blue">${fmt(device.rssiDbm, 0)} dBm</span>` : ''}
+      ${device.linkState ? `<span class="badge ${device.linkState === 'CONNECTED' || device.linkState === 'AP HOST' ? 'teal' : device.linkState === 'DISCONNECTED' ? 'red' : 'gray'}">${esc(device.linkState)}</span>` : ''}
+      ${finite(device.rssiDbm) ? `<span class="badge blue">${fmt(device.rssiDbm, 0)} dBm</span>` : (device.kind === 'uav' && finite(device.raw?.sik_rssi_dbm) ? `<span class="badge blue">${fmt(device.raw.sik_rssi_dbm, 0)} dBm</span>` : '')}
     </div>
     <div class="map-inspector-rows">
       <div><span>Koordinat</span><code class="mono">${pos ? `${Number(pos.lat).toFixed(6)}, ${Number(pos.lon).toFixed(6)}` : 'NOT MEASURED'}</code></div>
+      ${device.kind === 'uav' && (finite(device.raw?.sik_rssi_dbm) || finite(device.raw?.sik_ugv_rssi_dbm)) ? `<div><span>SiK RSSI (UAV / UGV)</span><span class="mono">${finite(device.raw.sik_rssi_dbm) ? fmt(device.raw.sik_rssi_dbm, 1) + ' dBm' : 'N/A'} / ${finite(device.raw.sik_ugv_rssi_dbm) ? fmt(device.raw.sik_ugv_rssi_dbm, 1) + ' dBm' : 'N/A'}</span></div>` : ''}
+      ${device.kind === 'uav' && (finite(device.raw?.sik_noise_dbm) || finite(device.raw?.sik_snr_db)) ? `<div><span>SiK Noise / SNR</span><span class="mono">${finite(device.raw.sik_noise_dbm) ? fmt(device.raw.sik_noise_dbm, 1) + ' dBm' : 'N/A'} / ${finite(device.raw.sik_snr_db) ? fmt(device.raw.sik_snr_db, 1) + ' dB' : 'N/A'}</span></div>` : ''}
       ${device.kind === 'uav' && finite(device.raw?.pdr_pct) ? `<div><span>SiK PDR / PLR</span><span class="mono">${fmt(device.raw.pdr_pct, 2)}% / ${fmt(device.raw.plr_pct, 2)}%</span></div>` : ''}
       ${device.kind === 'uav' && finite(device.raw?.throughput_bps) ? `<div><span>SiK Throughput</span><span class="mono">${fmt(device.raw.throughput_bps, 1)} bit/s</span></div>` : ''}
       ${device.kind === 'uav' && finite(device.raw?.crc_errors) ? `<div><span>CRC Errors</span><span class="mono">${fmt(device.raw.crc_errors, 0)}</span></div>` : ''}
@@ -589,8 +591,9 @@ export function mountMaps(summary, callbacks = {}) {
           const dist = haversineMeters(primaryUgv.pos.lat, primaryUgv.pos.lon, dev.pos.lat, dev.pos.lon);
           if (finite(dist)) {
             const mx = (up.x + dp.x) / 2, my = (up.y + dp.y) / 2;
+            const rssiBit = finite(dev.raw?.sik_rssi_dbm) ? ` · ${fmt(dev.raw.sik_rssi_dbm, 0)} dBm` : '';
             const sikLabel = dev.kind === 'uav'
-              ? ` · SiK ${dev.linkState}${finite(dev.raw?.pdr_pct) ? ` (${fmt(dev.raw.pdr_pct, 1)}%)` : ''}`
+              ? ` · SiK ${dev.linkState}${finite(dev.raw?.pdr_pct) ? ` (${fmt(dev.raw.pdr_pct, 1)}%)` : ''}${rssiBit}`
               : (finite(dev.rssiDbm) ? ` · ${fmt(dev.rssiDbm, 0)} dBm` : '');
             const txt = formatDistance(dist) + sikLabel;
             const pillW = Math.max(54, Math.round(txt.length * 6.2 + 16));

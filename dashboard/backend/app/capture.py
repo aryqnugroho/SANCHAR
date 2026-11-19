@@ -52,6 +52,17 @@ SIK_FIELDS = [
     "zone_id",
     "connected_mask",
     "usable_mask",
+    "sik_rf_state",
+    "sik_rssi_valid",
+    "sik_rssi_dbm",
+    "sik_rem_rssi_dbm",
+    "sik_ugv_rssi_dbm",
+    "sik_noise_dbm",
+    "sik_rem_noise_dbm",
+    "sik_snr_db",
+    "sik_rem_snr_db",
+    "sik_rf_pkts",
+    "sik_rf_temp_c",
     "raw_json",
 ]
 

@@ -159,7 +159,14 @@
   .hub-stats>div {display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:11px}
   .hub-stats>div>span {color:var(--muted)}
   .hub-stats>div>strong {font-weight:600;color:var(--ink);text-align:right}
+  .uav-card-badges {display:flex;flex-wrap:wrap;gap:5px}
   .uav-node-chips {font-family:var(--mono);font-size:10px;color:var(--teal)}
+
+  /* SiK RF signal summary strip */
+  .sik-rssi-strip {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-bottom:14px}
+  .sik-rssi-strip>div {border:1px solid var(--line);border-radius:10px;padding:10px 12px;background:#fbfcfd;min-width:0;display:flex;flex-direction:column;gap:4px}
+  .sik-rssi-strip>div>span {font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:.4px}
+  .sik-rssi-strip>div>strong {font-size:13px;font-weight:650;color:var(--ink)}
 
   /* Inline QoS highlights */
   .four-metrics-inline {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
@@ -552,6 +559,7 @@ body:has(.sidebar.open) {overflow:hidden}
     .map-header-actions {justify-content: flex-start;}
     .map-provider-select {max-width: 100%; width: 100%;}
     .pin-form-inputs {grid-template-columns: 1fr;}
+    .sik-rssi-strip {grid-template-columns: repeat(2, minmax(0, 1fr));}
     .docs-chapter {padding: 18px 16px;}
     .docs-toc-list {grid-template-columns: 1fr;}
     .docs-hero {padding: 16px;}
