@@ -4,11 +4,13 @@
 #include <ArduinoJson.h>
 #include <esp_system.h>
 #include <stdio.h>
+#include <string.h>
+#include "gnss_nmea.h"
 
 // =====================================================
 // NODE 1 - SHM
 // ESP32-WROOM-32
-// UDP TELEMETRY SENDER - NODE FIRMWARE UPDATE v0.2
+// UDP TELEMETRY SENDER - NODE FIRMWARE UPDATE v0.3 (GNSS)
 // =====================================================
 
 namespace Config {
@@ -30,11 +32,22 @@ namespace Config {
     constexpr uint32_t SEND_INTERVAL_MS = 1000;
     constexpr uint32_t WIFI_RECONNECT_INTERVAL_MS = 5000;
     constexpr uint32_t UDP_RETRY_INTERVAL_MS = 1000;
-    constexpr size_t MAX_UDP_PAYLOAD = 512;
+    constexpr size_t MAX_UDP_PAYLOAD = 1024;
 
     // UGV-to-node UTC synchronization is not implemented yet.
     // Keep this value at zero; do not substitute millis() as UTC.
     constexpr uint64_t TX_TIMESTAMP_UTC_MS = 0ULL;
+}
+
+namespace GpsConfig {
+
+    constexpr uint32_t UART_BAUD = 9600;
+    constexpr int RX_PIN = 16;   // ESP32 RX2 <- NEO-6M TX
+    constexpr int TX_PIN = 17;   // ESP32 TX2 -> NEO-6M RX
+    constexpr size_t RX_BUFFER_BYTES = 1024;
+    constexpr uint32_t FIX_TIMEOUT_MS = 5000;
+    constexpr size_t MAX_BYTES_PER_POLL = 128;
+    const char* POSITION_SOURCE = "NEO-6M";
 }
 
 
@@ -67,6 +80,8 @@ uint32_t lastUdpAttemptMs = 0;
 
 char bootId[17] = {0};
 char txBuffer[Config::MAX_UDP_PAYLOAD + 1];
+
+GnssNmeaParser gnssParser(GpsConfig::FIX_TIMEOUT_MS);
 
 
 // =====================================================
@@ -255,6 +270,123 @@ bool startUDP() {
 
 
 // =====================================================
+// 4B. GNSS INITIALIZATION, POLLING & DIAGNOSTICS
+// =====================================================
+
+void setupGnss() {
+
+    Serial2.setRxBufferSize(GpsConfig::RX_BUFFER_BYTES);
+    // ESP32 HardwareSerial::begin signature: (baud, config, rxPin, txPin)
+    Serial2.begin(
+        GpsConfig::UART_BAUD,
+        SERIAL_8N1,
+        GpsConfig::RX_PIN,
+        GpsConfig::TX_PIN
+    );
+
+    Serial.printf(
+        "[GPS] UART2 ready: source=%s baud=%lu RX=GPIO%d TX=GPIO%d\n",
+        GpsConfig::POSITION_SOURCE,
+        static_cast<unsigned long>(GpsConfig::UART_BAUD),
+        GpsConfig::RX_PIN,
+        GpsConfig::TX_PIN
+    );
+}
+
+
+void pollGnss() {
+
+    const uint32_t nowMs = millis();
+    size_t readCount = 0;
+
+    while (Serial2.available() > 0 && readCount < GpsConfig::MAX_BYTES_PER_POLL) {
+        const int byteRead = Serial2.read();
+        if (byteRead < 0) {
+            break;
+        }
+        gnssParser.feed(static_cast<char>(byteRead), nowMs);
+        readCount++;
+    }
+}
+
+
+void printGnssDiag() {
+
+    const uint32_t nowMs = millis();
+    const GnssSnapshot snap = gnssParser.snapshot(nowMs);
+
+    Serial.println("[GPS_DIAG] BEGIN NODE");
+    Serial.printf(
+        "[GPS_DIAG] source=%s uart2_baud=%lu rx_gpio=%d tx_gpio=%d\n",
+        GpsConfig::POSITION_SOURCE,
+        static_cast<unsigned long>(GpsConfig::UART_BAUD),
+        GpsConfig::RX_PIN,
+        GpsConfig::TX_PIN
+    );
+    Serial.printf(
+        "[GPS_DIAG] rx_bytes=%llu nmea_ok=%lu checksum_err=%lu last_sentence_age_ms=%lu\n",
+        static_cast<unsigned long long>(snap.rxBytes),
+        static_cast<unsigned long>(snap.sentencesOk),
+        static_cast<unsigned long>(snap.checksumErrors),
+        static_cast<unsigned long>(gnssParser.lastSentenceAgeMs(nowMs))
+    );
+    Serial.printf(
+        "[GPS_DIAG] fix_valid=%s fix_type=%s sats=%d\n",
+        snap.fixValid ? "true" : "false",
+        snap.fixType,
+        snap.satellitesUsed
+    );
+    if (snap.fixValid) {
+        Serial.printf(
+            "[GPS_DIAG] lat=%.6f lon=%.6f alt_m=%.1f hdop=%.2f speed_m_s=%.2f course_deg=%.1f utc=%s\n",
+            snap.latitudeDeg,
+            snap.longitudeDeg,
+            snap.altitudeValid ? snap.altitudeM : -1.0f,
+            snap.hdopValid ? snap.hdop : -1.0f,
+            snap.speedValid ? snap.speedMS : -1.0f,
+            snap.courseValid ? snap.courseDeg : -1.0f,
+            snap.timestampValid ? snap.positionTimestamp : "N/A"
+        );
+    }
+    if (gnssParser.hasSentence()) {
+        Serial.printf("[GPS_DIAG] last_nmea=%s\n", gnssParser.lastRawSentence());
+    } else {
+        Serial.println("[GPS_DIAG] last_nmea=NONE");
+    }
+    Serial.println("[GPS_DIAG] END NODE");
+}
+
+
+void pollUsbDiagCommand() {
+
+    static char cmdBuffer[32];
+    static size_t cmdLen = 0;
+
+    while (Serial.available() > 0) {
+        const int byteRead = Serial.read();
+        if (byteRead < 0) {
+            break;
+        }
+        const char ch = static_cast<char>(byteRead);
+        if (ch == '\r') {
+            continue;
+        }
+        if (ch == '\n') {
+            cmdBuffer[cmdLen] = '\0';
+            if (strcmp(cmdBuffer, "GPS_DIAG") == 0) {
+                printGnssDiag();
+            }
+            cmdLen = 0;
+            continue;
+        }
+        if (cmdLen < sizeof(cmdBuffer) - 1) {
+            cmdBuffer[cmdLen++] = ch;
+        }
+    }
+}
+
+
+// =====================================================
 // 5. BUILD NODE PAYLOAD
 // =====================================================
 
@@ -262,7 +394,8 @@ void buildPayload(
     JsonDocument &doc,
     uint32_t seq,
     uint32_t attemptCount,
-    uint32_t failCount
+    uint32_t failCount,
+    const GnssSnapshot &gnssSnap
 ) {
 
     doc["v"] = 1;
@@ -302,6 +435,13 @@ void buildPayload(
 
     decision["class"] = "WASPADA";
     decision["score"] = randomFloat(0.70f, 0.95f);
+
+    JsonObject gnss = data["gnss"].to<JsonObject>();
+    GnssNmeaParser::writeJsonFields(
+        gnss,
+        gnssSnap,
+        GpsConfig::POSITION_SOURCE
+    );
 }
 
 
@@ -318,6 +458,7 @@ void sendTelemetry() {
     txAttemptCount++;
 
     const uint32_t nextSequence = sequence + 1;
+    const GnssSnapshot gnssSnap = gnssParser.snapshot(millis());
 
     JsonDocument doc;
 
@@ -325,7 +466,8 @@ void sendTelemetry() {
         doc,
         nextSequence,
         txAttemptCount,
-        txFailureCount
+        txFailureCount,
+        gnssSnap
     );
 
     // Enforce the same maximum UDP payload size as the UGV receiver.
@@ -400,16 +542,35 @@ void sendTelemetry() {
     // This is not an application-level ACK from the UGV.
     sequence = nextSequence;
 
-    Serial.printf(
-        "[UDP TX] Node=%u | Seq=%lu | Attempt=%lu | Bytes=%u | TX_OK=%lu | TX_FAIL=%lu | RSSI=%d dBm\n",
-        Config::NODE_ID,
-        static_cast<unsigned long>(sequence),
-        static_cast<unsigned long>(txAttemptCount),
-        static_cast<unsigned>(serializedBytes),
-        static_cast<unsigned long>(sequence),
-        static_cast<unsigned long>(txFailureCount),
-        WiFi.RSSI()
-    );
+    if (gnssSnap.fixValid) {
+        Serial.printf(
+            "[UDP TX] Node=%u | Seq=%lu | Attempt=%lu | Bytes=%u | TX_OK=%lu | TX_FAIL=%lu | RSSI=%d dBm | GPS=%s(%dsat,%.6f,%.6f)\n",
+            Config::NODE_ID,
+            static_cast<unsigned long>(sequence),
+            static_cast<unsigned long>(txAttemptCount),
+            static_cast<unsigned>(serializedBytes),
+            static_cast<unsigned long>(sequence),
+            static_cast<unsigned long>(txFailureCount),
+            WiFi.RSSI(),
+            gnssSnap.fixType,
+            gnssSnap.satellitesUsed,
+            gnssSnap.latitudeDeg,
+            gnssSnap.longitudeDeg
+        );
+    } else {
+        Serial.printf(
+            "[UDP TX] Node=%u | Seq=%lu | Attempt=%lu | Bytes=%u | TX_OK=%lu | TX_FAIL=%lu | RSSI=%d dBm | GPS=NO_FIX(sat=%d,rx=%lluB)\n",
+            Config::NODE_ID,
+            static_cast<unsigned long>(sequence),
+            static_cast<unsigned long>(txAttemptCount),
+            static_cast<unsigned>(serializedBytes),
+            static_cast<unsigned long>(sequence),
+            static_cast<unsigned long>(txFailureCount),
+            WiFi.RSSI(),
+            gnssSnap.satellitesUsed,
+            static_cast<unsigned long long>(gnssSnap.rxBytes)
+        );
+    }
 }
 
 
@@ -425,7 +586,7 @@ void setup() {
     Serial.println();
     Serial.println("========================================");
     Serial.println("NODE 1 - SHM UDP TELEMETRY SENDER");
-    Serial.println("Firmware version: NODE-FW-0.2");
+    Serial.println("Firmware version: NODE-FW-0.3-GNSS");
     Serial.println("========================================");
 
     generateBootId();
@@ -433,6 +594,7 @@ void setup() {
     Serial.printf("[BOOT] Boot ID: %s\n", bootId);
     Serial.printf("[BOOT] Node ID: %u\n", Config::NODE_ID);
 
+    setupGnss();
     beginWiFi();
 }
 
@@ -443,6 +605,8 @@ void setup() {
 
 void loop() {
 
+    pollGnss();
+    pollUsbDiagCommand();
     handleWiFiState();
 
     const uint32_t nowMs = millis();

@@ -1,0 +1,660 @@
+#ifndef SANCHAR_GNSS_NMEA_H
+#define SANCHAR_GNSS_NMEA_H
+
+#include <Arduino.h>
+#include <ArduinoJson.h>
+#include <ctype.h>
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/**
+ * Snapshot of parsed GNSS fix state, metadata, and UART parser diagnostics.
+ */
+struct GnssSnapshot {
+    bool fixValid = false;
+    const char* fixType = "NO_FIX";
+    double latitudeDeg = 0.0;
+    double longitudeDeg = 0.0;
+    bool altitudeValid = false;
+    float altitudeM = 0.0f;
+    int satellitesUsed = 0;
+    bool hdopValid = false;
+    float hdop = 0.0f;
+    bool speedValid = false;
+    float speedMS = 0.0f;
+    bool courseValid = false;
+    float courseDeg = 0.0f;
+    bool timestampValid = false;
+    char positionTimestamp[24] = {0};
+    bool hasFixAge = false;
+    uint32_t fixAgeMs = 0;
+    uint64_t rxBytes = 0;
+    uint32_t sentencesOk = 0;
+    uint32_t checksumErrors = 0;
+};
+
+/**
+ * Incremental, talker-agnostic NMEA-0183 parser for u-blox NEO-6M ($GP) and
+ * NEO-M8N ($GN, $GP, $GL, $GA, $GB) receivers with zero heap allocations.
+ */
+class GnssNmeaParser {
+
+public:
+    explicit GnssNmeaParser(uint32_t fixTimeoutMs = 5000UL)
+        : fixTimeoutMs_(fixTimeoutMs) {}
+
+    /**
+     * Feed a single byte from the GNSS UART stream at monotonic timestamp `nowMs`.
+     */
+    void feed(char ch, uint32_t nowMs) {
+        rxBytes_++;
+
+        if (ch == '\r') {
+            return;
+        }
+
+        // Resynchronize immediately on '$' in case a previous line lacked '\n'.
+        if (ch == '$') {
+            collecting_ = true;
+            lineOverflowed_ = false;
+            lineLen_ = 0;
+            lineBuf_[lineLen_++] = '$';
+            return;
+        }
+
+        if (!collecting_) {
+            return;
+        }
+
+        if (ch == '\n') {
+            collecting_ = false;
+            if (!lineOverflowed_ && lineLen_ > 6U) {
+                lineBuf_[lineLen_] = '\0';
+                processSentence(lineBuf_, lineLen_, nowMs);
+            }
+            lineLen_ = 0;
+            lineOverflowed_ = false;
+            return;
+        }
+
+        if (lineOverflowed_) {
+            return;
+        }
+
+        if (lineLen_ < sizeof(lineBuf_) - 1U) {
+            lineBuf_[lineLen_++] = ch;
+        } else {
+            lineOverflowed_ = true;
+        }
+    }
+
+    /**
+     * Build a fresh snapshot at `nowMs`, enforcing fix timeout so stale or
+     * unverified coordinates are never reported as valid.
+     */
+    GnssSnapshot snapshot(uint32_t nowMs) const {
+        GnssSnapshot out;
+        out.rxBytes = rxBytes_;
+        out.sentencesOk = sentencesOk_;
+        out.checksumErrors = checksumErrors_;
+
+        const bool streamFresh =
+            hasSentence_ &&
+            (static_cast<uint32_t>(nowMs - lastSentenceMs_) <= fixTimeoutMs_);
+
+        out.satellitesUsed = streamFresh ? satellitesUsed_ : 0;
+
+        if (hasValidFixEver_) {
+            out.hasFixAge = true;
+            out.fixAgeMs = static_cast<uint32_t>(nowMs - lastValidFixMs_);
+        }
+
+        const bool activeFix =
+            hasFix_ &&
+            hasValidFixEver_ &&
+            (static_cast<uint32_t>(nowMs - lastValidFixMs_) <= fixTimeoutMs_);
+
+        if (!activeFix) {
+            out.fixValid = false;
+            out.fixType = "NO_FIX";
+            return out;
+        }
+
+        out.fixValid = true;
+        const bool gsaFresh =
+            hasGsaSample_ &&
+            (static_cast<uint32_t>(nowMs - lastGsaMs_) <= fixTimeoutMs_);
+
+        if (ggaQuality_ == 2) {
+            out.fixType = "DGPS";
+        } else if (gsaFresh && gsaFixMode_ == 3) {
+            out.fixType = "3D";
+        } else if (gsaFresh && gsaFixMode_ == 2) {
+            out.fixType = "2D";
+        } else {
+            out.fixType = "GPS_FIX";
+        }
+
+        out.latitudeDeg = round(latitudeDeg_ * 1000000.0) / 1000000.0;
+        out.longitudeDeg = round(longitudeDeg_ * 1000000.0) / 1000000.0;
+
+        if (altitudeValid_) {
+            out.altitudeValid = true;
+            out.altitudeM = roundf(altitudeM_ * 10.0f) / 10.0f;
+        }
+        if (hdopValid_) {
+            out.hdopValid = true;
+            out.hdop = roundf(hdop_ * 100.0f) / 100.0f;
+        }
+        if (speedValid_) {
+            out.speedValid = true;
+            out.speedMS = roundf(speedMS_ * 100.0f) / 100.0f;
+        }
+        if (courseValid_) {
+            out.courseValid = true;
+            out.courseDeg = roundf(courseDeg_ * 10.0f) / 10.0f;
+        }
+        if (timestampValid_) {
+            out.timestampValid = true;
+            strncpy(out.positionTimestamp, positionTimestamp_, sizeof(out.positionTimestamp) - 1U);
+            out.positionTimestamp[sizeof(out.positionTimestamp) - 1U] = '\0';
+        }
+
+        return out;
+    }
+
+    /**
+     * Populate normalized GNSS fields in `target` matching SANCHAR parsers.py.
+     * Unmeasured or invalid fields are written as JSON null, never fabricated.
+     */
+    static void writeJsonFields(
+        JsonObject target,
+        const GnssSnapshot& s,
+        const char* positionSource
+    ) {
+        target["fix_valid"] = s.fixValid;
+        target["fix_type"] = s.fixType;
+
+        if (s.fixValid) {
+            target["latitude_deg"] = s.latitudeDeg;
+            target["longitude_deg"] = s.longitudeDeg;
+        } else {
+            target["latitude_deg"] = nullptr;
+            target["longitude_deg"] = nullptr;
+        }
+
+        if (s.fixValid && s.altitudeValid) {
+            target["altitude_m"] = s.altitudeM;
+        } else {
+            target["altitude_m"] = nullptr;
+        }
+
+        target["satellites_used"] = s.satellitesUsed;
+
+        if (s.fixValid && s.hdopValid) {
+            target["hdop"] = s.hdop;
+        } else {
+            target["hdop"] = nullptr;
+        }
+
+        if (s.fixValid && s.speedValid) {
+            target["speed_m_s"] = s.speedMS;
+        } else {
+            target["speed_m_s"] = nullptr;
+        }
+
+        if (s.fixValid && s.courseValid) {
+            target["course_deg"] = s.courseDeg;
+        } else {
+            target["course_deg"] = nullptr;
+        }
+
+        if (s.fixValid && s.timestampValid) {
+            target["position_timestamp"] = s.positionTimestamp;
+        } else {
+            target["position_timestamp"] = nullptr;
+        }
+
+        target["position_source"] = (positionSource != nullptr) ? positionSource : "";
+    }
+
+    const char* lastRawSentence() const {
+        return lastRawSentence_;
+    }
+
+    bool hasSentence() const {
+        return hasSentence_;
+    }
+
+    uint32_t lastSentenceAgeMs(uint32_t nowMs) const {
+        return hasSentence_ ? static_cast<uint32_t>(nowMs - lastSentenceMs_) : 0UL;
+    }
+
+private:
+    static constexpr size_t MAX_LINE_BYTES = 120U;
+    static constexpr size_t MAX_FIELDS = 24U;
+    static constexpr float KNOTS_TO_M_S = 0.514444f;
+
+    uint32_t fixTimeoutMs_ = 5000UL;
+
+    char lineBuf_[MAX_LINE_BYTES + 1U] = {0};
+    size_t lineLen_ = 0;
+    bool collecting_ = false;
+    bool lineOverflowed_ = false;
+
+    uint64_t rxBytes_ = 0;
+    uint32_t sentencesOk_ = 0;
+    uint32_t checksumErrors_ = 0;
+    bool hasSentence_ = false;
+    uint32_t lastSentenceMs_ = 0;
+    char lastRawSentence_[96] = {0};
+
+    bool hasFix_ = false;
+    bool hasValidFixEver_ = false;
+    uint32_t lastValidFixMs_ = 0;
+    int ggaQuality_ = 0;
+
+    bool hasGsaSample_ = false;
+    uint32_t lastGsaMs_ = 0;
+    int gsaFixMode_ = 1;
+
+    double latitudeDeg_ = 0.0;
+    double longitudeDeg_ = 0.0;
+    bool altitudeValid_ = false;
+    float altitudeM_ = 0.0f;
+    int satellitesUsed_ = 0;
+    bool hdopValid_ = false;
+    float hdop_ = 0.0f;
+    bool speedValid_ = false;
+    float speedMS_ = 0.0f;
+    bool courseValid_ = false;
+    float courseDeg_ = 0.0f;
+    bool timestampValid_ = false;
+    char positionTimestamp_[24] = {0};
+
+    static int hexDigit(char c) {
+        if (c >= '0' && c <= '9') {
+            return c - '0';
+        }
+        if (c >= 'A' && c <= 'F') {
+            return 10 + (c - 'A');
+        }
+        if (c >= 'a' && c <= 'f') {
+            return 10 + (c - 'a');
+        }
+        return -1;
+    }
+
+    static bool verifyChecksum(const char* sentence, size_t len, size_t& outStarIndex) {
+        if (sentence == nullptr || len < 4U || sentence[0] != '$') {
+            return false;
+        }
+        const char* star = strchr(sentence, '*');
+        if (star == nullptr) {
+            return false;
+        }
+        const size_t starIdx = static_cast<size_t>(star - sentence);
+        if (starIdx + 3U != len) {
+            return false;
+        }
+        const int hi = hexDigit(star[1]);
+        const int lo = hexDigit(star[2]);
+        if (hi < 0 || lo < 0) {
+            return false;
+        }
+        uint8_t xorSum = 0;
+        for (size_t i = 1U; i < starIdx; i++) {
+            xorSum ^= static_cast<uint8_t>(sentence[i]);
+        }
+        const uint8_t expected = static_cast<uint8_t>((hi << 4) | lo);
+        if (xorSum != expected) {
+            return false;
+        }
+        outStarIndex = starIdx;
+        return true;
+    }
+
+    static bool isSupportedTalker(const char* id) {
+        if (id == nullptr || strlen(id) != 5U) {
+            return false;
+        }
+        const char a = id[0];
+        const char b = id[1];
+        return (a == 'G') && (b == 'P' || b == 'N' || b == 'L' || b == 'A' || b == 'B');
+    }
+
+    // Split comma-separated fields in-place while preserving empty slots (",,") .
+    static size_t splitFields(char* body, char* fields[], size_t maxFields) {
+        if (body == nullptr || maxFields == 0U) {
+            return 0U;
+        }
+        size_t count = 0U;
+        char* ptr = body;
+        fields[count++] = ptr;
+        while (*ptr != '\0') {
+            if (*ptr == ',') {
+                *ptr = '\0';
+                if (count >= maxFields) {
+                    break;
+                }
+                fields[count++] = ptr + 1;
+            }
+            ptr++;
+        }
+        return count;
+    }
+
+    static bool parseIntField(const char* str, int& outVal) {
+        if (str == nullptr || str[0] == '\0') {
+            return false;
+        }
+        char* endPtr = nullptr;
+        const long val = strtol(str, &endPtr, 10);
+        if (endPtr == str || *endPtr != '\0') {
+            return false;
+        }
+        outVal = static_cast<int>(val);
+        return true;
+    }
+
+    static bool parseFloatField(const char* str, float& outVal) {
+        if (str == nullptr || str[0] == '\0') {
+            return false;
+        }
+        char* endPtr = nullptr;
+        const float val = strtof(str, &endPtr);
+        if (endPtr == str || *endPtr != '\0' || !isfinite(val)) {
+            return false;
+        }
+        outVal = val;
+        return true;
+    }
+
+    static bool parseNmeaCoord(
+        const char* degMinStr,
+        const char* hemiStr,
+        bool isLon,
+        double& outDeg
+    ) {
+        if (degMinStr == nullptr || degMinStr[0] == '\0' ||
+            hemiStr == nullptr || hemiStr[0] == '\0' || hemiStr[1] != '\0') {
+            return false;
+        }
+        char* endPtr = nullptr;
+        const double raw = strtod(degMinStr, &endPtr);
+        if (endPtr == degMinStr || *endPtr != '\0' || !isfinite(raw) || raw < 0.0) {
+            return false;
+        }
+
+        const double degPart = floor(raw / 100.0);
+        const double minPart = raw - (degPart * 100.0);
+        if (minPart < 0.0 || minPart >= 60.0) {
+            return false;
+        }
+
+        double val = degPart + (minPart / 60.0);
+        const char hemi = hemiStr[0];
+        if (!isLon) {
+            if (hemi == 'S') {
+                val = -val;
+            } else if (hemi != 'N') {
+                return false;
+            }
+            if (val < -90.0 || val > 90.0) {
+                return false;
+            }
+        } else {
+            if (hemi == 'W') {
+                val = -val;
+            } else if (hemi != 'E') {
+                return false;
+            }
+            if (val < -180.0 || val > 180.0) {
+                return false;
+            }
+        }
+
+        outDeg = val;
+        return true;
+    }
+
+    static int daysInMonth(int year, int month) {
+        static const int kDays[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+        if (month < 1 || month > 12) {
+            return 0;
+        }
+        int days = kDays[month - 1];
+        if (month == 2 && ((year % 4 == 0 && year % 100 != 0) || (year % 400 == 0))) {
+            days = 29;
+        }
+        return days;
+    }
+
+    static int parseTwoDigits(const char* p) {
+        if (!isdigit(static_cast<unsigned char>(p[0])) ||
+            !isdigit(static_cast<unsigned char>(p[1]))) {
+            return -1;
+        }
+        return (p[0] - '0') * 10 + (p[1] - '0');
+    }
+
+    static bool formatUtcTimestamp(
+        const char* utcTime,
+        const char* utcDate,
+        char* outIso,
+        size_t outSize
+    ) {
+        if (utcTime == nullptr || utcDate == nullptr ||
+            strlen(utcTime) < 6U || strlen(utcDate) != 6U) {
+            return false;
+        }
+        const int hh = parseTwoDigits(utcTime);
+        const int mm = parseTwoDigits(utcTime + 2);
+        const int ss = parseTwoDigits(utcTime + 4);
+        const int dd = parseTwoDigits(utcDate);
+        const int mo = parseTwoDigits(utcDate + 2);
+        const int yy = parseTwoDigits(utcDate + 4);
+
+        if (hh < 0 || mm < 0 || ss < 0 || dd < 0 || mo < 0 || yy < 0) {
+            return false;
+        }
+        const int year = 2000 + yy;
+        if (year < 2020 || year > 2099 || mo < 1 || mo > 12) {
+            return false;
+        }
+        const int maxDay = daysInMonth(year, mo);
+        if (dd < 1 || dd > maxDay || hh > 23 || mm > 59 || ss > 59) {
+            return false;
+        }
+        snprintf(
+            outIso,
+            outSize,
+            "%04d-%02d-%02dT%02d:%02d:%02dZ",
+            year,
+            mo,
+            dd,
+            hh,
+            mm,
+            ss
+        );
+        return true;
+    }
+
+    void processSentence(const char* sentence, size_t len, uint32_t nowMs) {
+        size_t starIdx = 0U;
+        if (!verifyChecksum(sentence, len, starIdx)) {
+            checksumErrors_++;
+            return;
+        }
+
+        sentencesOk_++;
+        hasSentence_ = true;
+        lastSentenceMs_ = nowMs;
+
+        const size_t copyLen =
+            (len < sizeof(lastRawSentence_) - 1U) ? len : (sizeof(lastRawSentence_) - 1U);
+        memcpy(lastRawSentence_, sentence, copyLen);
+        lastRawSentence_[copyLen] = '\0';
+
+        // Copy body between '$' and '*' for non-destructive comma splitting.
+        if (starIdx <= 1U || starIdx > MAX_LINE_BYTES) {
+            return;
+        }
+        char body[MAX_LINE_BYTES + 1U];
+        const size_t bodyLen = starIdx - 1U;
+        memcpy(body, sentence + 1U, bodyLen);
+        body[bodyLen] = '\0';
+
+        char* fields[MAX_FIELDS];
+        const size_t fieldCount = splitFields(body, fields, MAX_FIELDS);
+        if (fieldCount == 0U || !isSupportedTalker(fields[0])) {
+            return;
+        }
+
+        const char* type = fields[0] + 2;
+        if (strcmp(type, "GGA") == 0) {
+            parseGga(fields, fieldCount, nowMs);
+        } else if (strcmp(type, "RMC") == 0) {
+            parseRmc(fields, fieldCount, nowMs);
+        } else if (strcmp(type, "GSA") == 0) {
+            parseGsa(fields, fieldCount, nowMs);
+        }
+    }
+
+    void parseGga(char* fields[], size_t count, uint32_t nowMs) {
+        if (count < 10U) {
+            return;
+        }
+
+        int sats = 0;
+        if (parseIntField(fields[7], sats) && sats >= 0) {
+            satellitesUsed_ = sats;
+        }
+
+        int quality = 0;
+        if (!parseIntField(fields[6], quality) || quality <= 0) {
+            hasFix_ = false;
+            ggaQuality_ = 0;
+            altitudeValid_ = false;
+            hdopValid_ = false;
+            return;
+        }
+
+        double lat = 0.0;
+        double lon = 0.0;
+        if (!parseNmeaCoord(fields[2], fields[3], false, lat) ||
+            !parseNmeaCoord(fields[4], fields[5], true, lon)) {
+            hasFix_ = false;
+            ggaQuality_ = 0;
+            altitudeValid_ = false;
+            hdopValid_ = false;
+            return;
+        }
+
+        ggaQuality_ = quality;
+        latitudeDeg_ = lat;
+        longitudeDeg_ = lon;
+        hasFix_ = true;
+        hasValidFixEver_ = true;
+        lastValidFixMs_ = nowMs;
+
+        float hdopVal = 0.0f;
+        if (parseFloatField(fields[8], hdopVal) && hdopVal > 0.0f && hdopVal < 99.0f) {
+            hdop_ = hdopVal;
+            hdopValid_ = true;
+        } else {
+            hdopValid_ = false;
+        }
+
+        float altVal = 0.0f;
+        if (parseFloatField(fields[9], altVal)) {
+            altitudeM_ = altVal;
+            altitudeValid_ = true;
+        } else {
+            altitudeValid_ = false;
+        }
+    }
+
+    void parseRmc(char* fields[], size_t count, uint32_t nowMs) {
+        if (count < 10U) {
+            return;
+        }
+
+        if (fields[2][0] != 'A') {
+            hasFix_ = false;
+            speedValid_ = false;
+            courseValid_ = false;
+            timestampValid_ = false;
+            positionTimestamp_[0] = '\0';
+            return;
+        }
+
+        double lat = 0.0;
+        double lon = 0.0;
+        if (!parseNmeaCoord(fields[3], fields[4], false, lat) ||
+            !parseNmeaCoord(fields[5], fields[6], true, lon)) {
+            hasFix_ = false;
+            speedValid_ = false;
+            courseValid_ = false;
+            timestampValid_ = false;
+            positionTimestamp_[0] = '\0';
+            return;
+        }
+
+        latitudeDeg_ = lat;
+        longitudeDeg_ = lon;
+        hasFix_ = true;
+        hasValidFixEver_ = true;
+        lastValidFixMs_ = nowMs;
+
+        float speedKnots = 0.0f;
+        if (parseFloatField(fields[7], speedKnots) && speedKnots >= 0.0f) {
+            speedMS_ = speedKnots * KNOTS_TO_M_S;
+            speedValid_ = true;
+        } else {
+            speedValid_ = false;
+        }
+
+        float courseVal = 0.0f;
+        if (parseFloatField(fields[8], courseVal) && courseVal >= 0.0f && courseVal <= 360.0f) {
+            courseDeg_ = courseVal;
+            courseValid_ = true;
+        } else {
+            courseValid_ = false;
+        }
+
+        char isoBuf[24] = {0};
+        if (formatUtcTimestamp(fields[1], fields[9], isoBuf, sizeof(isoBuf))) {
+            strncpy(positionTimestamp_, isoBuf, sizeof(positionTimestamp_) - 1U);
+            positionTimestamp_[sizeof(positionTimestamp_) - 1U] = '\0';
+            timestampValid_ = true;
+        } else {
+            timestampValid_ = false;
+            positionTimestamp_[0] = '\0';
+        }
+    }
+
+    void parseGsa(char* fields[], size_t count, uint32_t nowMs) {
+        if (count < 3U) {
+            return;
+        }
+        int navMode = 0;
+        if (!parseIntField(fields[2], navMode) || navMode < 1 || navMode > 3) {
+            return;
+        }
+
+        // NEO-M8N emits multiple *GSA sentences per epoch; retain the best mode within 400 ms.
+        if (!hasGsaSample_ || static_cast<uint32_t>(nowMs - lastGsaMs_) > 400UL) {
+            gsaFixMode_ = navMode;
+        } else if (navMode > gsaFixMode_) {
+            gsaFixMode_ = navMode;
+        }
+        hasGsaSample_ = true;
+        lastGsaMs_ = nowMs;
+    }
+};
+
+#endif // SANCHAR_GNSS_NMEA_H

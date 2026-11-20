@@ -21,6 +21,7 @@
 #endif
 
 #include <lwip/ip4_addr.h>
+#include "gnss_nmea.h"
 
 
 // =====================================================
@@ -41,7 +42,7 @@ namespace Config {
 
     constexpr uint16_t UDP_PORT = 5005;
 
-    constexpr size_t MAX_UDP_PAYLOAD = 512;
+    constexpr size_t MAX_UDP_PAYLOAD = 1024;
 
     constexpr uint32_t SEQUENCE_WINDOW = 32;
 
@@ -548,6 +549,28 @@ struct SiKForwarderState {
 };
 
 SiKForwarderState sikState;
+
+
+// =====================================================
+// 5C. UGV GNSS MODULE CONFIGURATION (UART2 - NEO-M8N)
+// =====================================================
+
+namespace GpsConfig {
+
+    constexpr uint32_t UART_BAUD = 9600;
+    constexpr int RX_PIN = 16;   // ESP32-S3 GPIO16 <- NEO-M8N TX
+    constexpr int TX_PIN = 15;   // ESP32-S3 GPIO15 -> NEO-M8N RX
+    constexpr size_t RX_BUFFER_BYTES = 1024;
+    constexpr uint32_t FIX_TIMEOUT_MS = 5000;
+    constexpr size_t MAX_BYTES_PER_POLL = 128;
+    constexpr uint32_t EMIT_INTERVAL_FIX_MS = 1000;
+    constexpr uint32_t EMIT_INTERVAL_NOFIX_MS = 2000;
+    const char* POSITION_SOURCE = "NEO-M8N";
+}
+
+GnssNmeaParser ugvGnssParser(GpsConfig::FIX_TIMEOUT_MS);
+bool ugvGpsReady = false;
+uint32_t lastUgvGpsEmitMs = 0;
 
 
 enum class SDRecordType : uint8_t {
@@ -1247,6 +1270,10 @@ void setupSDStorage() {
 
 void emitSystemRecord(JsonDocument &record) {
 
+    if (!record["ugv_id"].is<const char*>()) {
+        record["ugv_id"] = SiKConfig::UGV_ID;
+    }
+
     record["ugv_boot_id"] = ugvBootId;
 
     record["rx_uptime_ms"] = millis();
@@ -1818,6 +1845,12 @@ const char* validatePacket(
     if (!isJsonNumber(decision["score"])) {
 
         return "INVALID_DECISION_SCORE";
+    }
+
+
+    if (!data["gnss"].isNull() && !data["gnss"].is<JsonObject>()) {
+
+        return "INVALID_GNSS_OBJECT";
     }
 
 
@@ -2862,6 +2895,27 @@ void printAcceptedPacket(
     );
 
     Serial.println();
+
+    if (doc["data"]["gnss"].is<JsonObject>()) {
+        JsonObject gnss = doc["data"]["gnss"].as<JsonObject>();
+        const bool fixValid = gnss["fix_valid"].as<bool>();
+        const char* fixType = gnss["fix_type"].is<const char*>() ? gnss["fix_type"].as<const char*>() : "NO_FIX";
+        const int sats = gnss["satellites_used"].is<int>() ? gnss["satellites_used"].as<int>() : 0;
+        if (fixValid && isJsonNumber(gnss["latitude_deg"]) && isJsonNumber(gnss["longitude_deg"])) {
+            Serial.printf(
+                "GNSS          : FIX %s (%.6f, %.6f) | sat=%d\n",
+                fixType,
+                gnss["latitude_deg"].as<double>(),
+                gnss["longitude_deg"].as<double>(),
+                sats
+            );
+        } else {
+            Serial.printf(
+                "GNSS          : NO_FIX (sat=%d)\n",
+                sats
+            );
+        }
+    }
 
 
     if (rssiValid) {
@@ -4390,6 +4444,150 @@ void applySiK433OptimizedConfig() {
 }
 
 
+// =====================================================
+// 36D. UGV GNSS RECEIVER & TELEMETRY (UART2 - NEO-M8N)
+// =====================================================
+
+void setupUgvGnss() {
+    Serial2.setRxBufferSize(GpsConfig::RX_BUFFER_BYTES);
+    // ESP32 HardwareSerial::begin signature: (baud, config, rxPin, txPin)
+    Serial2.begin(
+        GpsConfig::UART_BAUD,
+        SERIAL_8N1,
+        GpsConfig::RX_PIN,
+        GpsConfig::TX_PIN
+    );
+
+    ugvGpsReady = true;
+    lastUgvGpsEmitMs = millis();
+
+    Serial.println();
+    Serial.println("===== UGV GNSS RECEIVER (UART2) =====");
+    Serial.printf("Module / Src  : %s\n", GpsConfig::POSITION_SOURCE);
+    Serial.printf("Baud / Pins   : %lu baud | RX=GPIO%d | TX=GPIO%d\n",
+        static_cast<unsigned long>(GpsConfig::UART_BAUD),
+        GpsConfig::RX_PIN,
+        GpsConfig::TX_PIN);
+    Serial.println("=====================================");
+}
+
+
+void pollUgvGnss() {
+    if (!ugvGpsReady) {
+        return;
+    }
+
+    const uint32_t nowMs = millis();
+    size_t readCount = 0;
+
+    while (Serial2.available() > 0 && readCount < GpsConfig::MAX_BYTES_PER_POLL) {
+        const int byteRead = Serial2.read();
+        if (byteRead < 0) {
+            break;
+        }
+        ugvGnssParser.feed(static_cast<char>(byteRead), nowMs);
+        readCount++;
+    }
+}
+
+
+void emitUgvGnssRecord(uint32_t nowMs) {
+    const GnssSnapshot snap = ugvGnssParser.snapshot(nowMs);
+
+    JsonDocument record;
+    record["record_type"] = "ugv_gps";
+    record["ugv_id"] = SiKConfig::UGV_ID;
+    record["gps_ready"] = ugvGpsReady;
+    record["gps_baud"] = GpsConfig::UART_BAUD;
+    record["gps_rx_gpio"] = GpsConfig::RX_PIN;
+    record["gps_tx_gpio"] = GpsConfig::TX_PIN;
+
+    GnssNmeaParser::writeJsonFields(
+        record.as<JsonObject>(),
+        snap,
+        GpsConfig::POSITION_SOURCE
+    );
+
+    record["gps_rx_bytes"] = snap.rxBytes;
+    record["gps_nmea_ok"] = snap.sentencesOk;
+    record["gps_checksum_err"] = snap.checksumErrors;
+    if (snap.hasFixAge) {
+        record["gps_fix_age_ms"] = snap.fixAgeMs;
+    } else {
+        record["gps_fix_age_ms"] = nullptr;
+    }
+
+    emitSystemRecord(record);
+}
+
+
+void runUgvGnss() {
+    if (!ugvGpsReady) {
+        return;
+    }
+
+    pollUgvGnss();
+
+    const uint32_t nowMs = millis();
+    const GnssSnapshot snap = ugvGnssParser.snapshot(nowMs);
+    const uint32_t intervalMs = snap.fixValid
+        ? GpsConfig::EMIT_INTERVAL_FIX_MS
+        : GpsConfig::EMIT_INTERVAL_NOFIX_MS;
+
+    if (static_cast<uint32_t>(nowMs - lastUgvGpsEmitMs) >= intervalMs) {
+        lastUgvGpsEmitMs = nowMs;
+        emitUgvGnssRecord(nowMs);
+    }
+}
+
+
+void printUgvGnssDiag() {
+    const uint32_t nowMs = millis();
+    const GnssSnapshot snap = ugvGnssParser.snapshot(nowMs);
+
+    Serial.println("[GPS_DIAG] BEGIN UGV");
+    Serial.printf(
+        "[GPS_DIAG] source=%s uart2_baud=%lu rx_gpio=%d tx_gpio=%d ready=%s\n",
+        GpsConfig::POSITION_SOURCE,
+        static_cast<unsigned long>(GpsConfig::UART_BAUD),
+        GpsConfig::RX_PIN,
+        GpsConfig::TX_PIN,
+        ugvGpsReady ? "true" : "false"
+    );
+    Serial.printf(
+        "[GPS_DIAG] rx_bytes=%llu nmea_ok=%lu checksum_err=%lu last_sentence_age_ms=%lu\n",
+        static_cast<unsigned long long>(snap.rxBytes),
+        static_cast<unsigned long>(snap.sentencesOk),
+        static_cast<unsigned long>(snap.checksumErrors),
+        static_cast<unsigned long>(ugvGnssParser.lastSentenceAgeMs(nowMs))
+    );
+    Serial.printf(
+        "[GPS_DIAG] fix_valid=%s fix_type=%s sats=%d\n",
+        snap.fixValid ? "true" : "false",
+        snap.fixType,
+        snap.satellitesUsed
+    );
+    if (snap.fixValid) {
+        Serial.printf(
+            "[GPS_DIAG] lat=%.6f lon=%.6f alt_m=%.1f hdop=%.2f speed_m_s=%.2f course_deg=%.1f utc=%s\n",
+            snap.latitudeDeg,
+            snap.longitudeDeg,
+            snap.altitudeValid ? snap.altitudeM : -1.0f,
+            snap.hdopValid ? snap.hdop : -1.0f,
+            snap.speedValid ? snap.speedMS : -1.0f,
+            snap.courseValid ? snap.courseDeg : -1.0f,
+            snap.timestampValid ? snap.positionTimestamp : "N/A"
+        );
+    }
+    if (ugvGnssParser.hasSentence()) {
+        Serial.printf("[GPS_DIAG] last_nmea=%s\n", ugvGnssParser.lastRawSentence());
+    } else {
+        Serial.println("[GPS_DIAG] last_nmea=NONE");
+    }
+    Serial.println("[GPS_DIAG] END UGV");
+}
+
+
 // Poll USB Serial for non-blocking manual diagnostic commands.
 void pollUsbDiagCommand() {
     static char cmdBuffer[48];
@@ -4413,6 +4611,8 @@ void pollUsbDiagCommand() {
                 Serial.println("[SIK_DIAG] UGV TX paused for 10000 ms");
             } else if (strcmp(cmdBuffer, "SIK_APPLY_433_OPT") == 0) {
                 applySiK433OptimizedConfig();
+            } else if (strcmp(cmdBuffer, "GPS_DIAG") == 0) {
+                printUgvGnssDiag();
             }
             cmdLen = 0;
             continue;
@@ -4465,6 +4665,8 @@ void setup() {
 
     setupSiKRadio();
 
+    setupUgvGnss();
+
 
     JsonDocument startupRecord;
 
@@ -4493,6 +4695,12 @@ void setup() {
     startupRecord["sik_oppresend"] = SiKConfig::OPPRESEND_ENABLED;
     startupRecord["sik_rtscts"] = SiKConfig::RTSCTS_ENABLED;
 
+    startupRecord["gps_ready"] = ugvGpsReady;
+    startupRecord["gps_baud"] = GpsConfig::UART_BAUD;
+    startupRecord["gps_rx_gpio"] = GpsConfig::RX_PIN;
+    startupRecord["gps_tx_gpio"] = GpsConfig::TX_PIN;
+    startupRecord["gps_source"] = GpsConfig::POSITION_SOURCE;
+
     emitSystemRecord(startupRecord);
 
 
@@ -4501,7 +4709,7 @@ void setup() {
     Serial.println("========================================");
 
     Serial.println(
-        "UGV READY: SOFTAP + UDP + MICROSD + SIK"
+        "UGV READY: SOFTAP + UDP + MICROSD + SIK + GNSS"
     );
 
     Serial.println(
@@ -4520,6 +4728,10 @@ void setup() {
         "SiK Radio UART1: 57600 baud (TX=GPIO17, RX=GPIO18)"
     );
 
+    Serial.println(
+        "GPS NEO-M8N UART2: 9600 baud (RX=GPIO16, TX=GPIO15)"
+    );
+
     Serial.println("========================================");
 }
 
@@ -4529,6 +4741,8 @@ void setup() {
 // =====================================================
 
 void loop() {
+
+    runUgvGnss();
 
     if (softAPReady && udpReady) {
 
