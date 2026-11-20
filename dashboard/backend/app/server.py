@@ -22,9 +22,7 @@ from .importers import ImportService
 from .store import Store
 
 MAP_TILE_PROVIDERS = {
-    "carto_light": "https://a.basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png",
     "osm": "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
-    "opentopomap": "https://a.tile.opentopomap.org/{z}/{x}/{y}.png",
     "esri_sat": "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
 }
 TILE_CACHE_LOCK = threading.Lock()

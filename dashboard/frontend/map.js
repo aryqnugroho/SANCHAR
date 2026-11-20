@@ -6,14 +6,14 @@ const finite = v => v !== null && v !== undefined && v !== '' && Number.isFinite
 const fmt = (v, digits = 2) => finite(v) ? new Intl.NumberFormat('id-ID', {maximumFractionDigits: digits}).format(Number(v)) : 'N/A';
 
 export const MAP_PROVIDERS = [
-  {id: 'carto_light', label: 'CARTO Positron (Terang)', attr: '© OpenStreetMap contributors · Basemap © CARTO'},
-  {id: 'osm', label: 'OpenStreetMap Standard', attr: '© OpenStreetMap contributors (ODbL)'},
-  {id: 'opentopomap', label: 'OpenTopoMap (Kontur)', attr: '© OpenStreetMap, SRTM | © OpenTopoMap (CC-BY-SA)'},
-  {id: 'esri_sat', label: 'Esri Satelit Imagery', attr: 'Tiles © Esri, Maxar, Earthstar Geographics'},
-  {id: 'offline_grid', label: 'Offline Grid Lokal', attr: 'Mode Offline · Grid Referensi Lokal SANCHAR'},
+  {id: 'osm', label: 'OpenStreetMap Standard', attr: '© OpenStreetMap contributors (ODbL)', maxNativeZoom: 19},
+  {id: 'esri_sat', label: 'Esri Satelit Imagery', attr: 'Tiles © Esri, Maxar, Earthstar Geographics', maxNativeZoom: 19},
+  {id: 'offline_grid', label: 'Offline Grid Lokal', attr: 'Mode Offline · Grid Referensi Lokal SANCHAR', maxNativeZoom: 22},
 ];
 
 const TILE_SIZE = 256;
+const MIN_ZOOM = 3;
+const MAX_ZOOM = 22;
 const MAX_LAT = 85.05112878;
 const DEFAULT_CENTER = {lat: -6.914744, lon: 107.60981, zoom: 13};
 const TILE_CACHE = new Map();
@@ -58,7 +58,7 @@ function formatMetricSummary(nodeState) {
 
 const M = {
   sessionId: null,
-  provider: 'carto_light',
+  provider: 'osm',
   lat: DEFAULT_CENTER.lat,
   lon: DEFAULT_CENTER.lon,
   zoom: DEFAULT_CENTER.zoom,
@@ -134,7 +134,7 @@ function fitToDevices(devices, width = 800, height = 400) {
   if (placed.length === 1) {
     M.lat = placed[0].pos.lat;
     M.lon = placed[0].pos.lon;
-    M.zoom = 16;
+    M.zoom = 19;
     return;
   }
   const lats = placed.map(d => Number(d.pos.lat));
@@ -143,7 +143,7 @@ function fitToDevices(devices, width = 800, height = 400) {
   const minLon = Math.min(...lons), maxLon = Math.max(...lons);
   M.lat = (minLat + maxLat) / 2;
   M.lon = (minLon + maxLon) / 2;
-  for (let z = 18; z >= 4; z--) {
+  for (let z = 21; z >= 4; z--) {
     const dx = Math.abs(lonToWorldX(maxLon, z) - lonToWorldX(minLon, z));
     const dy = Math.abs(latToWorldY(minLat, z) - latToWorldY(maxLat, z));
     if (dx <= Math.max(180, width - 130) && dy <= Math.max(120, height - 110)) {
@@ -156,7 +156,7 @@ function fitToDevices(devices, width = 800, height = 400) {
 
 function scaleInfo(lat, z) {
   const mpp = 156543.03392 * Math.cos(lat * Math.PI / 180) / Math.pow(2, z);
-  const steps = [5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 25000, 50000, 100000];
+  const steps = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 25000, 50000, 100000];
   let best = steps[0];
   for (const m of steps) {
     if (m / mpp <= 115) best = m;
@@ -461,7 +461,7 @@ function initStage(stage) {
     }
     const zBtn = e.target.closest('[data-map-zoom]');
     if (zBtn) {
-      M.zoom = zBtn.dataset.mapZoom === 'in' ? Math.min(19, M.zoom + 1) : Math.max(3, M.zoom - 1);
+      M.zoom = zBtn.dataset.mapZoom === 'in' ? Math.min(MAX_ZOOM, M.zoom + 1) : Math.max(MIN_ZOOM, M.zoom - 1);
       M.userMoved = true;
       M.redraw?.();
       return;
@@ -478,7 +478,7 @@ function initStage(stage) {
     if (e.target.closest('.map-inspector')) return;
     e.preventDefault();
     const delta = e.deltaY < 0 ? 1 : -1;
-    const nextZoom = Math.max(3, Math.min(19, M.zoom + delta));
+    const nextZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, M.zoom + delta));
     if (nextZoom === M.zoom) return;
     M.zoom = nextZoom;
     M.userMoved = true;
@@ -542,6 +542,10 @@ export function mountMaps(summary, callbacks = {}) {
       const startTy = Math.floor(topLeftY / TILE_SIZE);
       const endTy = Math.floor((topLeftY + height) / TILE_SIZE);
 
+      const provMeta = MAP_PROVIDERS.find(p => p.id === M.provider) || MAP_PROVIDERS[0];
+      const fetchZ = Math.min(M.zoom, provMeta.maxNativeZoom || 19);
+      const overScale = Math.pow(2, M.zoom - fetchZ);
+
       for (let ty = startTy; ty <= endTy; ty++) {
         for (let tx = startTx; tx <= endTx; tx++) {
           const px = Math.floor(tx * TILE_SIZE - topLeftX);
@@ -550,11 +554,27 @@ export function mountMaps(summary, callbacks = {}) {
             drawGridTile(ctx, px, py, TILE_SIZE, M.provider);
             continue;
           }
-          const tile = fetchTile(M.provider, M.zoom, tx, ty, () => M.redraw?.());
-          if (tile.state === 'ready' && tile.img) {
-            ctx.drawImage(tile.img, px, py, TILE_SIZE, TILE_SIZE);
+          if (overScale === 1) {
+            const tile = fetchTile(M.provider, M.zoom, tx, ty, () => M.redraw?.());
+            if (tile.state === 'ready' && tile.img) {
+              ctx.drawImage(tile.img, px, py, TILE_SIZE, TILE_SIZE);
+            } else {
+              drawGridTile(ctx, px, py, TILE_SIZE, M.provider);
+            }
           } else {
-            drawGridTile(ctx, px, py, TILE_SIZE, M.provider);
+            const ntx = Math.floor(tx / overScale);
+            const nty = Math.floor(ty / overScale);
+            const tile = fetchTile(M.provider, fetchZ, ntx, nty, () => M.redraw?.());
+            if (tile.state === 'ready' && tile.img) {
+              const subTx = tx - ntx * overScale;
+              const subTy = ty - nty * overScale;
+              const srcW = tile.img.width / overScale;
+              const srcH = tile.img.height / overScale;
+              ctx.imageSmoothingEnabled = true;
+              ctx.drawImage(tile.img, subTx * srcW, subTy * srcH, srcW, srcH, px, py, TILE_SIZE, TILE_SIZE);
+            } else {
+              drawGridTile(ctx, px, py, TILE_SIZE, M.provider);
+            }
           }
         }
       }
@@ -675,7 +695,7 @@ export function focusMapDevice(key) {
   if (dev.pos) {
     M.lat = Number(dev.pos.lat);
     M.lon = Number(dev.pos.lon);
-    M.zoom = Math.max(M.zoom, 16);
+    M.zoom = Math.max(M.zoom, 19);
     M.userMoved = true;
   }
   M.redraw?.();

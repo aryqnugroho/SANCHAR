@@ -121,22 +121,24 @@ class SpatialAndMapTest(unittest.TestCase):
                 analysis = json.loads(resp.read().decode())
                 self.assertIn("node_1", analysis["spatial"]["manual_pins"])
 
-            # Invalid tile coordinates or provider -> 400
-            with self.assertRaises(urllib.error.HTTPError) as ctx:
-                urllib.request.urlopen(f"{base}/api/map/tile/bad_provider/1/0/0.png")
-            self.assertEqual(ctx.exception.code, 400)
-            ctx.exception.close()
-            with self.assertRaises(urllib.error.HTTPError) as ctx2:
-                urllib.request.urlopen(f"{base}/api/map/tile/osm/2/9/0.png")
-            self.assertEqual(ctx2.exception.code, 400)
-            ctx2.exception.close()
+            # Invalid tile coordinates or provider (including removed carto_light/opentopomap) -> 400
+            for bad_path in (
+                "/api/map/tile/bad_provider/1/0/0.png",
+                "/api/map/tile/carto_light/10/818/531.png",
+                "/api/map/tile/opentopomap/10/818/531.png",
+                "/api/map/tile/osm/2/9/0.png",
+            ):
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(f"{base}{bad_path}")
+                self.assertEqual(ctx.exception.code, 400)
+                ctx.exception.close()
 
             # Cached PNG tile -> served locally with HIT header
-            tile_file = self.settings.data / "tile_cache" / "carto_light" / "10" / "818" / "531.tile"
+            tile_file = self.settings.data / "tile_cache" / "osm" / "10" / "818" / "531.tile"
             tile_file.parent.mkdir(parents=True, exist_ok=True)
             fake_png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
             tile_file.write_bytes(fake_png)
-            with urllib.request.urlopen(f"{base}/api/map/tile/carto_light/10/818/531.png") as resp:
+            with urllib.request.urlopen(f"{base}/api/map/tile/osm/10/818/531.png") as resp:
                 self.assertEqual(resp.status, 200)
                 self.assertEqual(resp.headers.get("X-Tile-Cache"), "HIT")
                 self.assertEqual(resp.read(), fake_png)

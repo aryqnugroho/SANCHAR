@@ -447,7 +447,7 @@ function methodologyView() {
     {
       id:'doc-gps', tag:'Spasial & Peta',
       title:'Peta Lokasi, Kesiapan GNSS/GPS & Tile Open-Access',
-      keywords:'peta map gps gnss latitude_deg longitude_deg haversine osm carto opentopomap esri offline grid user provided',
+      keywords:'peta map gps gnss latitude_deg longitude_deg haversine osm esri offline grid user provided',
       body:`<p>SANCHAR memisahkan <code>zone_id</code> konektivitas radio dari koordinat geografis WGS84. Status GNSS tetap <code>NOT MEASURED</code> selama modul GPS fisik belum terpasang; titik referensi manual ditandai eksplisit <code>USER PROVIDED</code>.</p>
       <code class="formula">d = 2R · arcsin(√(sin²(Δφ/2) + cos(φ₁)·cos(φ₂)·sin²(Δλ/2)))   [R = 6.371.000 m · Haversine]</code>`
     },
