@@ -3401,6 +3401,65 @@ void handleUDP() {
 // 34. WIFI STATION EVENTS
 // =====================================================
 
+struct WifiEventLogItem {
+    bool connected = false;
+    uint8_t mac[6] = {0};
+    uint8_t aid = 0;
+};
+
+constexpr size_t WIFI_EVENT_LOG_CAPACITY = 8;
+WifiEventLogItem wifiEventLogQueue[WIFI_EVENT_LOG_CAPACITY];
+size_t wifiEventLogHead = 0;
+size_t wifiEventLogTail = 0;
+size_t wifiEventLogCount = 0;
+portMUX_TYPE wifiEventLogMux = portMUX_INITIALIZER_UNLOCKED;
+
+void enqueueWifiEventLog(bool connected, const uint8_t mac[6], uint8_t aid) {
+    portENTER_CRITICAL(&wifiEventLogMux);
+    if (wifiEventLogCount < WIFI_EVENT_LOG_CAPACITY) {
+        WifiEventLogItem &slot = wifiEventLogQueue[wifiEventLogTail];
+        slot.connected = connected;
+        memcpy(slot.mac, mac, sizeof(slot.mac));
+        slot.aid = aid;
+        wifiEventLogTail = (wifiEventLogTail + 1U) % WIFI_EVENT_LOG_CAPACITY;
+        wifiEventLogCount++;
+    }
+    portEXIT_CRITICAL(&wifiEventLogMux);
+}
+
+void flushWifiEventLogs() {
+    for (;;) {
+        WifiEventLogItem item{};
+        bool hasItem = false;
+
+        portENTER_CRITICAL(&wifiEventLogMux);
+        if (wifiEventLogCount > 0U) {
+            item = wifiEventLogQueue[wifiEventLogHead];
+            wifiEventLogHead = (wifiEventLogHead + 1U) % WIFI_EVENT_LOG_CAPACITY;
+            wifiEventLogCount--;
+            hasItem = true;
+        }
+        portEXIT_CRITICAL(&wifiEventLogMux);
+
+        if (!hasItem) {
+            break;
+        }
+
+        Serial.printf(
+            "%s MAC: %02X:%02X:%02X:%02X:%02X:%02X | AID: %u\n",
+            item.connected ? "[STA CONNECTED]" : "[STA DISCONNECTED]",
+            item.mac[0],
+            item.mac[1],
+            item.mac[2],
+            item.mac[3],
+            item.mac[4],
+            item.mac[5],
+            static_cast<unsigned>(item.aid)
+        );
+    }
+}
+
+
 void onWiFiEvent(
     WiFiEvent_t event,
     WiFiEventInfo_t info
@@ -3410,19 +3469,10 @@ void onWiFiEvent(
 
         case ARDUINO_EVENT_WIFI_AP_STACONNECTED:
 
-            Serial.printf(
-                "[STA CONNECTED] MAC: %02X:%02X:%02X:%02X:%02X:%02X | AID: %u\n",
-
-                info.wifi_ap_staconnected.mac[0],
-                info.wifi_ap_staconnected.mac[1],
-                info.wifi_ap_staconnected.mac[2],
-                info.wifi_ap_staconnected.mac[3],
-                info.wifi_ap_staconnected.mac[4],
-                info.wifi_ap_staconnected.mac[5],
-
-                static_cast<unsigned>(
-                    info.wifi_ap_staconnected.aid
-                )
+            enqueueWifiEventLog(
+                true,
+                info.wifi_ap_staconnected.mac,
+                info.wifi_ap_staconnected.aid
             );
 
             break;
@@ -3430,19 +3480,10 @@ void onWiFiEvent(
 
         case ARDUINO_EVENT_WIFI_AP_STADISCONNECTED:
 
-            Serial.printf(
-                "[STA DISCONNECTED] MAC: %02X:%02X:%02X:%02X:%02X:%02X | AID: %u\n",
-
-                info.wifi_ap_stadisconnected.mac[0],
-                info.wifi_ap_stadisconnected.mac[1],
-                info.wifi_ap_stadisconnected.mac[2],
-                info.wifi_ap_stadisconnected.mac[3],
-                info.wifi_ap_stadisconnected.mac[4],
-                info.wifi_ap_stadisconnected.mac[5],
-
-                static_cast<unsigned>(
-                    info.wifi_ap_stadisconnected.aid
-                )
+            enqueueWifiEventLog(
+                false,
+                info.wifi_ap_stadisconnected.mac,
+                info.wifi_ap_stadisconnected.aid
             );
 
             break;
@@ -4743,6 +4784,8 @@ void setup() {
 void loop() {
 
     runUgvGnss();
+
+    flushWifiEventLogs();
 
     if (softAPReady && udpReady) {
 

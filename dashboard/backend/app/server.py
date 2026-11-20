@@ -79,7 +79,7 @@ def _sanitize_map_pins(raw):
         raise ValueError("Jumlah pin manual melebihi batas (32).")
     cleaned = {}
     for key, item in raw.items():
-        if not re.fullmatch(r"(node|ugv|uav)_[1-9]\d*", str(key)):
+        if not re.fullmatch(r"(node_[1-9]\d*|(ugv|uav)_[A-Za-z0-9][A-Za-z0-9_-]{0,31})", str(key)):
             raise ValueError(f"Kunci perangkat pin tidak valid: {key}")
         if item is None:
             continue

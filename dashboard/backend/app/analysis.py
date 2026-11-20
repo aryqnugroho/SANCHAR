@@ -5,7 +5,7 @@ from collections import Counter, defaultdict
 from statistics import mean, median, pstdev
 
 from .parsers import FEATURES, NODE_NAMES, number
-from .latest_state import reconstruct_latest
+from .latest_state import reconstruct_latest, wall_time
 from .qos import compare_window
 
 VALID = {"ACCEPTED", "OUT_OF_ORDER", "DUPLICATE", "OUTSIDE_WINDOW"}
@@ -97,11 +97,45 @@ def _group_unique_duration_bytes(group, time_of, seq_key="seq", byte_keys=("pack
 
 
 def summarize_sik(records, time_of):
-    sik_tx = [r for r in records if r.get("record_type") == "sik_tx"]
-    sik_status = [r for r in records if r.get("record_type") == "sik_status"]
-    sik_rx = [r for r in records if r.get("record_type") == "sik_rx"]
-    uav_status = [r for r in records if r.get("record_type") == "uav_status"]
-    uav_ready = [r for r in records if r.get("record_type") == "uav_ready"]
+    indexed = list(enumerate(records))
+    sik_tx_i = [(i, r) for i, r in indexed if r.get("record_type") == "sik_tx"]
+    sik_status_i = [(i, r) for i, r in indexed if r.get("record_type") == "sik_status"]
+    sik_rx_i = [(i, r) for i, r in indexed if r.get("record_type") == "sik_rx"]
+    uav_status_i = [(i, r) for i, r in indexed if r.get("record_type") == "uav_status"]
+    uav_ready_i = [(i, r) for i, r in indexed if r.get("record_type") == "uav_ready"]
+
+    sik_tx = [r for _, r in sik_tx_i]
+    sik_status = [r for _, r in sik_status_i]
+    sik_rx = [r for _, r in sik_rx_i]
+    uav_status = [r for _, r in uav_status_i]
+    uav_ready = [r for _, r in uav_ready_i]
+
+    def _latest_record(pairs):
+        if not pairs:
+            return None
+        if any(wall_time(r) is not None for _, r in pairs):
+            return max(pairs, key=lambda p: (wall_time(p[1]) is not None, wall_time(p[1]) or 0, p[0]))[1]
+        if any(number(r.get("logger_elapsed_s")) is not None for _, r in pairs):
+            return max(pairs, key=lambda p: (number(p[1].get("logger_elapsed_s")) is not None, number(p[1].get("logger_elapsed_s")) or 0, p[0]))[1]
+        boots = {(r.get("ugv_boot_id"), r.get("uav_boot_id")) for _, r in pairs}
+        if len(boots) <= 1:
+            return max(pairs, key=lambda p: (time_of(p[1]) is not None, time_of(p[1]) or 0, p[0]))[1]
+        last_boot = max(pairs, key=lambda p: p[0])[1]
+        last_boot_key = (last_boot.get("ugv_boot_id"), last_boot.get("uav_boot_id"))
+        filtered = [p for p in pairs if (p[1].get("ugv_boot_id"), p[1].get("uav_boot_id")) == last_boot_key]
+        return max(filtered, key=lambda p: (time_of(p[1]) is not None, time_of(p[1]) or 0, p[0]))[1]
+
+    def _chronological_pairs(pairs):
+        if not pairs:
+            return []
+        if all(wall_time(r) is not None for _, r in pairs):
+            return sorted(pairs, key=lambda p: (wall_time(p[1]), p[0]))
+        if all(number(r.get("logger_elapsed_s")) is not None for _, r in pairs):
+            return sorted(pairs, key=lambda p: (number(p[1].get("logger_elapsed_s")), p[0]))
+        boots = {(r.get("ugv_boot_id"), r.get("uav_boot_id")) for _, r in pairs}
+        if len(boots) <= 1:
+            return sorted(pairs, key=lambda p: (time_of(p[1]) is None, time_of(p[1]) or 0, p[0]))
+        return sorted(pairs, key=lambda p: p[0])
 
     groups = defaultdict(list)
     previous = {}
@@ -178,21 +212,12 @@ def summarize_sik(records, time_of):
         })
 
     error_counts = Counter(r.get("status") for r in sik_rx if r.get("status") in {"CRC_ERROR", "FRAMING_ERROR", "FRAME_OVERFLOW", "INVALID_JSON", "INVALID_SCHEMA"})
-    latest_uav = max(
-        [*sik_rx, *uav_status, *uav_ready],
-        key=lambda r: (time_of(r) is not None, time_of(r) or 0),
-        default=None,
-    )
-    latest_ugv_tx = max(
-        [*sik_tx, *sik_status],
-        key=lambda r: (time_of(r) is not None, time_of(r) or 0),
-        default=None,
-    )
-    latest_rf = max(
-        [r for r in (*sik_status, *sik_tx) if r.get("sik_rf_state") in {"CONNECTED", "DISCONNECTED"}],
-        key=lambda r: (time_of(r) is not None, time_of(r) or 0),
-        default=None,
-    )
+    latest_uav = _latest_record([*sik_rx_i, *uav_status_i, *uav_ready_i])
+    latest_ugv_tx = _latest_record([*sik_tx_i, *sik_status_i])
+    latest_rf = _latest_record([
+        (i, r) for i, r in (*sik_status_i, *sik_tx_i)
+        if r.get("sik_rf_state") in {"CONNECTED", "DISCONNECTED"}
+    ])
 
     crc_err = error_counts["CRC_ERROR"]
     framing_err = error_counts["FRAMING_ERROR"] + error_counts["FRAME_OVERFLOW"]
@@ -306,19 +331,19 @@ def summarize_sik(records, time_of):
     ugv_rssi_vals, uav_rssi_vals, snr_vals = [], [], []
     latest_rssi_rec = None
     if sik_rx or uav_status:
-        rssi_source = sorted(
-            [*sik_rx, *uav_status],
-            key=lambda r: (time_of(r) is None, time_of(r) or 0),
-        )
-        for r in rssi_source:
+        rssi_source_pairs = [
+            (i, r) for i, r in (*sik_rx_i, *uav_status_i)
+            if number(r.get("sik_rssi_dbm")) is not None
+            or number(r.get("sik_ugv_rssi_dbm")) is not None
+            or number(r.get("sik_noise_dbm")) is not None
+            or number(r.get("sik_ugv_noise_dbm")) is not None
+        ]
+        for _, r in _chronological_pairs(rssi_source_pairs):
             t = time_of(r)
             uav_v = number(r.get("sik_rssi_dbm"))
             ugv_v = number(r.get("sik_ugv_rssi_dbm"))
             noise_v = number(r.get("sik_noise_dbm")) or number(r.get("sik_ugv_noise_dbm"))
             snr_v = number(r.get("sik_snr_db"))
-            if uav_v is None and ugv_v is None and noise_v is None:
-                continue
-            latest_rssi_rec = r
             ctx_a = r.get("uav_boot_id") or "UAV"
             ctx_b = r.get("ugv_boot_id") or "UGV"
             if t is not None:
@@ -334,26 +359,26 @@ def summarize_sik(records, time_of):
                 uav_rssi_vals.append(uav_v)
             if snr_v is not None:
                 snr_vals.append(snr_v)
+        latest_rssi_rec = _latest_record(rssi_source_pairs)
     else:
-        status_rssi = [
-            r for r in sik_status
+        status_rssi_pairs = [
+            (i, r) for i, r in sik_status_i
             if r.get("sik_rssi_valid") is True
             or number(r.get("sik_rssi_dbm")) is not None
             or number(r.get("sik_rem_rssi_dbm")) is not None
         ]
-        rssi_source = status_rssi or [
-            r for r in sik_tx
+        rssi_source_pairs = status_rssi_pairs or [
+            (i, r) for i, r in sik_tx_i
             if r.get("sik_rssi_valid") is True
             or number(r.get("sik_rssi_dbm")) is not None
             or number(r.get("sik_rem_rssi_dbm")) is not None
         ]
-        for r in sorted(rssi_source, key=lambda rec: (time_of(rec) is None, time_of(rec) or 0)):
+        for _, r in _chronological_pairs(rssi_source_pairs):
             t = time_of(r)
             ugv_v = number(r.get("sik_rssi_dbm"))
             uav_v = number(r.get("sik_rem_rssi_dbm"))
             noise_v = number(r.get("sik_noise_dbm"))
             snr_v = number(r.get("sik_snr_db"))
-            latest_rssi_rec = r
             ctx_b = r.get("ugv_boot_id") or "UGV"
             if t is not None:
                 if ugv_v is not None:
@@ -368,6 +393,7 @@ def summarize_sik(records, time_of):
                 uav_rssi_vals.append(uav_v)
             if snr_v is not None:
                 snr_vals.append(snr_v)
+        latest_rssi_rec = _latest_record(rssi_source_pairs)
 
     if latest_rssi_rec is not None:
         latest_ugv_rssi = number(latest_rssi_rec.get("sik_ugv_rssi_dbm")) if (sik_rx or uav_status) else number(latest_rssi_rec.get("sik_rssi_dbm"))
@@ -496,7 +522,11 @@ def summarize_spatial(records, telemetry, states, session, time_of, sik=None):
         rtype = r.get("record_type")
         ugv_key = str(r.get("ugv_id") or r.get("cluster_id") or "1").strip() or "1"
         if r.get("ugv_id") or r.get("cluster_id") or rtype in {"ugv_status", "ugv_telemetry", "ugv_gps", "wifi_status", "system_status", "sd_status"}:
-            ugv_map.setdefault(ugv_key, {"id": ugv_key, "label": _vehicle_label("UGV", ugv_key), "ugv_boot_id": r.get("ugv_boot_id"), "cluster_id": r.get("cluster_id"), "gnss": None, "trajectory": [], "seen_gnss": False})
+            entry = ugv_map.setdefault(ugv_key, {"id": ugv_key, "label": _vehicle_label("UGV", ugv_key), "ugv_boot_id": r.get("ugv_boot_id"), "cluster_id": r.get("cluster_id"), "gnss": None, "trajectory": [], "seen_gnss": False})
+            if r.get("ugv_boot_id"):
+                entry["ugv_boot_id"] = r.get("ugv_boot_id")
+            if r.get("cluster_id"):
+                entry["cluster_id"] = r.get("cluster_id")
         ugv_gnss = r.get("ugv_gnss") if isinstance(r.get("ugv_gnss"), dict) else (
             r.get("gnss") if (rtype in {"ugv_status", "ugv_telemetry", "ugv_gps", "wifi_status", "system_status", "sd_status"} or (r.get("node_id") is None and r.get("uav_id") is None and rtype != "udp_rx")) else None
         )

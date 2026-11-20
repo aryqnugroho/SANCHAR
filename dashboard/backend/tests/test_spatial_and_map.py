@@ -171,3 +171,63 @@ class SpatialAndMapTest(unittest.TestCase):
         self.assertEqual(uav["pdr_pct"], 100.0)
         self.assertEqual(uav["crc_errors"], 1)
         self.assertGreater(uav["throughput_bps"], 0)
+
+    def test_sik_multi_boot_uses_latest_run_not_higher_stale_uptime(self):
+        sid = self._import_jsonl([
+            {"record_type": "sik_status", "ugv_id": "UGV-01", "ugv_boot_id": "RUN1", "rx_uptime_ms": 900000,
+             "logger_timestamp_local": "2026-11-20T16:15:00+07:00", "sik_rf_state": "CONNECTED",
+             "sik_rssi_valid": True, "sik_rssi_dbm": -65.0, "sik_rem_rssi_dbm": -68.0, "sik_noise_dbm": -100.0, "sik_snr_db": 35.0},
+            {"record_type": "sik_status", "ugv_id": "UGV-01", "ugv_boot_id": "RUN2", "rx_uptime_ms": 150000,
+             "logger_timestamp_local": "2026-11-20T16:20:00+07:00", "sik_rf_state": "DISCONNECTED",
+             "sik_rssi_valid": True, "sik_rssi_dbm": -115.0, "sik_rem_rssi_dbm": None, "sik_noise_dbm": -116.0, "sik_snr_db": 1.0},
+        ], "sik_multiboot")
+        summary = summarize(self.store, sid)
+        self.assertEqual(summary["sik"]["link"]["state"], "DISCONNECTED")
+        self.assertEqual(summary["sik"]["link"]["ugv_boot_id"], "RUN2")
+        self.assertEqual(summary["sik"]["rssi"]["latest"]["rf_state"], "DISCONNECTED")
+        self.assertEqual(summary["sik"]["rssi"]["latest"]["ugv_rssi_dbm"], -115.0)
+        self.assertIsNone(summary["sik"]["rssi"]["latest"]["uav_rssi_dbm"])
+        self.assertEqual(summary["spatial"]["uavs"][0]["link_state"], "DISCONNECTED")
+
+    def test_http_map_pins_accepts_ugv_and_uav_string_ids(self):
+        sid = self._import_jsonl([
+            {"record_type": "ugv_gps", "ugv_id": "UGV-01", "ugv_boot_id": "U2", "rx_uptime_ms": 1000, "fix_valid": False},
+        ], "http_map_str_ids")
+        app = Application(self.settings)
+        server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app))
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            base = f"http://127.0.0.1:{server.server_port}"
+            pins_payload = {
+                "map_pins": {
+                    "ugv_UGV-01": {"lat": -7.276700, "lon": 112.794800, "note": "Pos UGV"},
+                    "uav_UAV-01": {"lat": -7.276500, "lon": 112.794700, "note": "Pos UAV"},
+                }
+            }
+            req = urllib.request.Request(
+                f"{base}/api/sessions/{sid}",
+                data=json.dumps(pins_payload).encode(),
+                method="PATCH",
+                headers={"Content-Type": "application/json"},
+            )
+            with urllib.request.urlopen(req) as resp:
+                self.assertEqual(resp.status, 200)
+                updated = json.loads(resp.read().decode())
+                self.assertIn("ugv_UGV-01", updated["metadata"]["map_pins"])
+                self.assertIn("uav_UAV-01", updated["metadata"]["map_pins"])
+
+            bad_req = urllib.request.Request(
+                f"{base}/api/sessions/{sid}",
+                data=json.dumps({"map_pins": {"ugv_../bad": {"lat": -7.2, "lon": 112.7}}}).encode(),
+                method="PATCH",
+                headers={"Content-Type": "application/json"},
+            )
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(bad_req)
+            self.assertEqual(ctx.exception.code, 400)
+            ctx.exception.close()
+        finally:
+            app.close()
+            server.shutdown()
+            server.server_close()
