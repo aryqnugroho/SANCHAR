@@ -12,10 +12,12 @@ const date = value => value && !Number.isNaN(new Date(value).getTime()) ? new In
 const shortTime = seconds => finite(seconds) ? `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2,'0')}` : '—';
 const duration = seconds => finite(seconds) ? (seconds >= 60 ? `${Math.floor(seconds / 60)} mnt ${Math.round(seconds % 60)} dtk` : `${num(seconds,1)} dtk`) : 'N/A';
 const THEME_KEY = 'sanchar-theme';
+const prefersReducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+const scrollBehavior = () => prefersReducedMotion() ? 'auto' : 'smooth';
 function applyTheme(theme) {
-  const next = theme === 'dark' ? 'dark' : 'light';
+  const next = theme === 'light' ? 'light' : 'dark';
   document.documentElement.dataset.theme = next;
-  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', next === 'dark' ? '#0f0f0e' : '#faf9f6');
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', next === 'dark' ? '#0d0e0d' : '#f6f5f0');
   return next;
 }
 const NODE = {1:{name:'SHM',color:'#186346',darkColor:'#8fd1a9',bg:'#eef6f2'},2:{name:'STABILITY',color:'#295880',darkColor:'#9bb8e8',bg:'#eff4fa'},3:{name:'VICTIM',color:'#8c5610',darkColor:'#e2c98f',bg:'#f9f5eb'}};
@@ -57,6 +59,13 @@ function badge(label, color='gray', dot=false) { return `<span class="badge ${co
 function sessionLabel(session) {
   return [session.name, date(session.captured_at || session.created_at), session.metadata?.device_role || 'UART N/A'].map(esc).join(' · ');
 }
+function compactSessionLabel(session) {
+  const cleanName = String(session.name || 'Pengujian').replace(/^Pengujian\s+UGV\/UAV\s*[·\-:]\s*/i, '');
+  const role = session.metadata?.device_role;
+  const prefix = role && !cleanName.toUpperCase().startsWith(role.toUpperCase()) ? `${role} · ` : '';
+  const recs = finite(session.record_count) ? ` (${num(session.record_count)} rec)` : '';
+  return esc(`${prefix}${cleanName}${recs}`);
+}
 function sessionBadge(session) { return badge(stateLabels[session.status] || session.status, session.status==='recording'?'teal':(['failed','interrupted','reconnecting'].includes(session.status)?'amber':'gray'), session.status==='recording'); }
 const views = [
   ['Pantau',[['overview','Ringkasan'],['connectivity','Konektivitas & Zona'],['qos','Kualitas Jaringan'],['telemetry','Telemetry Node'],['latest','Latest-State Buffer']]],
@@ -85,7 +94,7 @@ const S = {
   id:initial.get('session'),filters:Object.fromEntries([...initial].filter(([k])=>k!=='session')),
   sessions:[],summary:null,live:{active:false},ports:[],loading:true,error:null,offset:0,records:[],total:0,
   recordType:'',search:'',docSearch:'',nodeTab:1,compareIds:[],comparisons:[],comparisonError:'',form:{port:'',name:'',duration:''},job:null,
-  theme:applyTheme(localStorage.getItem(THEME_KEY)),mpOptionsOpen:false,
+  theme:applyTheme(localStorage.getItem(THEME_KEY)),mpOptionsOpen:false,disconnectArmed:false,portsRefreshing:false,
 };
 S.filterDraft={from:S.filters.from||'',to:S.filters.to||''};
 const seriesStroke = (nodeId) => S.theme==='dark' ? (NODE[nodeId]?.darkColor || '#8fd1a9') : (NODE[nodeId]?.color || '#186346');
@@ -93,7 +102,7 @@ const sikStroke = (role) => {
   if (S.theme==='dark') return ({ugv:'#c4f542',uav:'#9bb8e8',noise:'#e2c98f',iat:'#9bb8e8'})[role] || '#8fd1a9';
   return ({ugv:'#186346',uav:'#295880',noise:'#8c5610',iat:'#295880'})[role] || '#186346';
 };
-let refreshTimer, toastTimer, jobTimer, chartDrag=null, refreshPromise=null, refreshPending=false, sessionsPending=false;
+let refreshTimer, toastTimer, jobTimer, disconnectArmTimer, chartDrag=null, refreshPromise=null, refreshPending=false, sessionsPending=false;
 const selectionKey=()=>JSON.stringify([S.id,S.filters]);
 const recordsKey=()=>JSON.stringify([selectionKey(),S.view,S.offset,S.recordType,S.search]);
 function resetFilters() {S.filters={};S.filterDraft={from:'',to:''};}
@@ -158,6 +167,19 @@ function renderMpPopover() {
     }
   }
 }
+function syncNavIndicator() {
+  const bar = $('.topnav-bar');
+  const indicator = bar?.querySelector('.topnav-indicator');
+  const activeItem = bar?.querySelector('.topnav-item.active');
+  if (!bar || !indicator || !activeItem) return;
+  const barRect = bar.getBoundingClientRect();
+  const itemRect = activeItem.getBoundingClientRect();
+  const left = itemRect.left - barRect.left + bar.scrollLeft;
+  indicator.style.transform = `translate3d(${left.toFixed(1)}px, 0, 0) scaleX(${Math.max(1, itemRect.width).toFixed(1)})`;
+  indicator.classList.add('is-ready');
+  bar.classList.add('has-indicator');
+}
+window.addEventListener('resize', () => requestAnimationFrame(syncNavIndicator));
 function renderHeader() {
   const active = Boolean(S.live.active);
   const mobile = isMobileNav();
@@ -166,9 +188,13 @@ function renderHeader() {
     ? `<span class="mp-status is-live" title="${esc(S.live.message || 'Tersambung')}"><span class="dot live-pulse"></span><span>${esc(S.live.device_role || 'LIVE')}</span><span class="mp-count numeric">${num(S.live.records)}</span></span>`
     : `<span class="mp-status" title="UART offline — arsip pengujian tetap dapat ditinjau"><span class="dot"></span><span>Offline</span></span>`;
   const portOptions = `<option value="">${S.ports.length ? 'Auto COM' : 'Deteksi COM'}</option>${S.ports.map(p=>`<option value="${esc(p.device)}" ${S.form.port===p.device?'selected':''}>${esc(p.device)}${p.description?' · '+esc(p.description):''}</option>`).join('')}`;
-  const topnavHtml = mobile ? '' : `<div class="topnav-wrap"><nav class="topnav-bar" aria-label="Navigasi utama"><div class="topnav-group topnav-primary">${PRIMARY_NAV.map(([id,label])=>`<button type="button" class="topnav-item ${S.view===id?'active':''}" data-view="${id}" ${S.view===id?'aria-current="page"':''}><span>${label}</span>${id==='overview'&&active?'<span class="dot nav-dot live-pulse"></span>':''}</button>`).join('')}</div><div class="topnav-group topnav-secondary" aria-label="Sesi, inspeksi, dan referensi">${SECONDARY_NAV.map(([id,label])=>`<button type="button" class="topnav-item ${S.view===id?'active':''}" data-view="${id}" title="${esc(titles[id])}" ${S.view===id?'aria-current="page"':''}><span>${label}</span></button>`).join('')}</div></nav></div>`;
-  patchHTML($('#header'),`<div class="topbar-main"><div class="topbar-left"><button class="icon-button hide-desktop" data-action="menu" aria-label="Buka navigasi" aria-controls="sidebar" aria-expanded="${$('#sidebar').classList.contains('open')}">${icon('menu')}</button><button type="button" class="topbar-brand-btn" data-action="go-home" title="SANCHAR · Ringkasan pengujian">${sancharLogoSvg('topbar-svg')}<span class="topbar-brand-word">SANCHAR</span></button><span class="mp-sep" aria-hidden="true"></span><form id="capture-form" class="mp-serial-bar" role="group" aria-label="Kontrol koneksi serial UART">${statusEl}<span class="mp-sep" aria-hidden="true"></span><select id="capture-port" class="mp-port-select" aria-label="Pilih port COM serial" ${active?'disabled':''}>${portOptions}</select><button type="button" class="icon-button mp-btn-icon" data-action="ports-refresh" aria-label="Muat ulang daftar port COM" title="Refresh port COM" ${active?'disabled':''}>${icon('refresh')}</button><span class="mp-sep mp-baud-sep" aria-hidden="true"></span><span class="mp-baud mono" title="Kecepatan serial tetap 115200 baud">115200</span><button type="button" class="icon-button mp-btn-icon ${S.mpOptionsOpen?'is-active':''} ${hasDraft?'has-draft':''}" data-action="mp-options" aria-label="Opsi cepat nama dan durasi sesi" aria-expanded="${S.mpOptionsOpen}" title="Opsi nama &amp; durasi sesi" ${active?'disabled':''}>${icon('sliders')}</button>${active?`<button type="button" class="btn small danger mp-connect-btn" data-action="stop-capture">${icon('stop')}<span>Disconnect</span></button>`:`<button type="submit" class="btn small primary mp-connect-btn">${icon('play')}<span>Connect</span></button>`}</form></div><div class="topbar-right"><select id="session-select" aria-label="Sesi pengujian aktif"><option value="">${S.sessions.length?'Pilih pengujian tersimpan':'Belum ada pengujian'}</option>${S.sessions.map(s=>`<option value="${s.id}" ${s.id===S.id?'selected':''}>${sessionLabel(s)}</option>`).join('')}</select>${button('Impor data','import','plus','small')}<button type="button" class="icon-button theme-toggle" data-action="toggle-theme" aria-label="${S.theme==='dark'?'Ganti ke tampilan terang':'Ganti ke tampilan carbon'}" title="${S.theme==='dark'?'Tampilan Terang':'Tampilan Carbon'}">${icon(S.theme==='dark'?'sun':'moon')}</button></div></div>${topnavHtml}`);
+  const topnavHtml = mobile ? '' : `<div class="topnav-wrap"><nav class="topnav-bar" aria-label="Navigasi utama"><div class="topnav-group topnav-primary">${PRIMARY_NAV.map(([id,label])=>`<button type="button" class="topnav-item ${S.view===id?'active':''}" data-view="${id}" ${S.view===id?'aria-current="page"':''}><span>${label}</span>${id==='overview'&&active?'<span class="dot nav-dot live-pulse"></span>':''}</button>`).join('')}</div><div class="topnav-group topnav-secondary" aria-label="Sesi, inspeksi, dan referensi">${SECONDARY_NAV.map(([id,label])=>`<button type="button" class="topnav-item ${S.view===id?'active':''}" data-view="${id}" title="${esc(titles[id])}" ${S.view===id?'aria-current="page"':''}><span>${label}</span></button>`).join('')}</div><span class="topnav-indicator" aria-hidden="true"></span></nav></div>`;
+  const disconnectBtn = `<button type="button" class="btn small danger mp-connect-btn ${S.disconnectArmed?'is-armed':''}" data-action="stop-capture" aria-label="${S.disconnectArmed?'Konfirmasi hentikan perekaman serial UART':'Putuskan serial UART'}">${icon('stop')}<span>${S.disconnectArmed?'Konfirmasi putus?':'Disconnect'}</span></button>`;
+  const connectBtn = `<button type="submit" class="btn small primary mp-connect-btn" aria-label="Hubungkan serial UART">${icon('play')}<span>Connect</span></button>`;
+  patchHTML($('#header'),`<div class="topbar-main"><div class="topbar-left"><button class="icon-button hide-desktop" data-action="menu" aria-label="Buka navigasi" aria-controls="sidebar" aria-expanded="${$('#sidebar').classList.contains('open')}">${icon('menu')}</button><button type="button" class="topbar-brand-btn" data-action="go-home" title="SANCHAR · Ringkasan pengujian">${sancharLogoSvg('topbar-svg')}<span class="topbar-brand-word">SANCHAR</span></button><span class="mp-sep" aria-hidden="true"></span><form id="capture-form" class="mp-serial-bar" role="group" aria-label="Kontrol koneksi serial UART">${statusEl}<span class="mp-sep" aria-hidden="true"></span><select id="capture-port" class="mp-port-select" aria-label="Pilih port COM serial" ${active?'disabled':''}>${portOptions}</select><button type="button" class="icon-button mp-btn-icon ${S.portsRefreshing?'is-spinning':''}" data-action="ports-refresh" aria-label="Muat ulang daftar port COM" title="Refresh port COM (R)" ${active?'disabled':''}>${icon('refresh')}</button><span class="mp-sep mp-baud-sep" aria-hidden="true"></span><span class="mp-baud mono" title="Kecepatan serial tetap 115200 baud">115200</span><button type="button" class="icon-button mp-btn-icon ${S.mpOptionsOpen?'is-active':''} ${hasDraft?'has-draft':''}" data-action="mp-options" aria-label="Opsi cepat nama dan durasi sesi" aria-expanded="${S.mpOptionsOpen}" title="Opsi nama &amp; durasi sesi" ${active?'disabled':''}>${icon('sliders')}</button>${active?disconnectBtn:connectBtn}</form></div><div class="topbar-right"><select id="session-select" aria-label="Sesi pengujian aktif"><option value="">${S.sessions.length?'Pilih pengujian tersimpan':'Belum ada pengujian'}</option>${S.sessions.map(s=>`<option value="${s.id}" ${s.id===S.id?'selected':''}>${compactSessionLabel(s)}</option>`).join('')}</select><button type="button" class="btn small" data-action="import" aria-label="Impor data pengujian">${icon('plus')}<span>Impor data</span></button><button type="button" class="icon-button theme-toggle" data-action="toggle-theme" aria-label="${S.theme==='dark'?'Ganti ke tampilan terang':'Ganti ke tampilan carbon'}" title="${S.theme==='dark'?'Tampilan Terang (T)':'Tampilan Carbon (T)'}">${icon(S.theme==='dark'?'sun':'moon')}</button></div></div>${topnavHtml}`);
+  if (!mobile) requestAnimationFrame(syncNavIndicator);
   const banner=$('#live-banner');
+  banner.classList.remove('is-error');
   banner.hidden=!S.live.active || S.live.session_id===S.id;
   if (!banner.hidden) banner.innerHTML=`<span class="dot live-pulse"></span><span class="connection-banner-text"><strong>${esc(stateLabels[S.live.status] || 'Live')}</strong>${S.live.device_role?' · '+esc(S.live.device_role):''} · ${num(S.live.records)} record tersimpan · Anda sedang melihat sesi arsip lain.</span>${button('Buka sesi live','open-live-session','arrow','small subtle')}`;
 }
@@ -181,9 +207,10 @@ function heading(title, subtitle, actions='') {
 function empty(title, description, ico='signal', action='') { return `<div class="empty"><div class="empty-icon">${icon(ico)}</div><h3>${title}</h3><p>${description}</p>${action}</div>`; }
 function card(title, subtitle, content, action='', foot='') { return `<section class="card"><div class="card-header"><div><h2>${title}</h2>${subtitle?`<p>${subtitle}</p>`:''}</div>${action}</div>${content}${foot?`<div class="card-foot">${foot}</div>`:''}</section>`; }
 function notice(text, kind='info') { return `<div class="notice ${kind==='warning'?'amber':kind==='error'?'error':''}">${icon(kind==='warning'?'warning':'info')}<div>${text}</div></div>`; }
-function kpi(label, value, unit, note) {
+function kpi(label, value, unit, note, statusTone='') {
   const unmeasured = value === 'N/A' || value === 'NOT MEASURED';
-  return `<section class="card kpi ${unmeasured?'is-unmeasured':''}"><div class="kpi-top"><span>${label}</span></div><div class="kpi-value">${value}<span class="unit">${unit||''}</span></div><div class="kpi-note"><span>${note}</span></div></section>`;
+  const statusDot = statusTone ? `<span class="kpi-status-dot ${statusTone}" aria-hidden="true"></span>` : '';
+  return `<section class="card kpi ${unmeasured?'is-unmeasured':''}"><div class="kpi-top"><span>${label}</span>${statusDot}</div><div class="kpi-value">${value}<span class="unit">${unit||''}</span></div><div class="kpi-note"><span>${note}</span></div></section>`;
 }
 function details(rows) { return `<div class="detail-list">${rows.map(([key,value])=>`<div class="detail-row"><span class="label">${key}</span><span class="value">${value??'N/A'}</span></div>`).join('')}</div>`; }
 function exportActions() { return button('Ekspor laporan','export','download'); }
@@ -201,10 +228,12 @@ function lineChart(series,{unit='dBm',min=null,max=null,step=false,height=240}={
   const all=series.flatMap(s=>s.points.filter(p=>finite(p[0])));
   let xmin=Math.min(...all.map(p=>p[0])),xmax=Math.max(...all.map(p=>p[0])); if(xmin===xmax)xmax=xmin+1;
   let ymin=min??Math.min(...valid.map(p=>p[1])),ymax=max??Math.max(...valid.map(p=>p[1]));
-  if(ymin===ymax){ymin-=1;ymax+=1;} else if(min===null&&max===null){const pad=(ymax-ymin)*.12;ymin-=pad;ymax+=pad;}
+  if(ymin===ymax){ymin=min!==null?min:ymin-1;ymax+=1;}
+  else if(min===null&&max===null){const pad=(ymax-ymin)*.12;ymin-=pad;ymax+=pad;}
+  else if(min!==null&&max===null){ymax+=(ymax-ymin)*.12;}
   const width=800,left=50,right=20,top=16,bottom=34,ph=height-top-bottom,pw=width-left-right;
   const x=t=>left+(t-xmin)/(xmax-xmin)*pw,y=v=>top+(ymax-v)/(ymax-ymin)*ph;
-  let svg=`<svg class="chart" tabindex="0" data-chart-id="${chartId}" role="img" aria-label="Grafik ${esc(series.map(s=>s.name).join(', '))} dalam ${unit}, uptime UGV ${num(xmin,1)} sampai ${num(xmax,1)} detik" viewBox="0 0 ${width} ${height}" data-xmin="${xmin}" data-xmax="${xmax}" xmlns="http://www.w3.org/2000/svg"><title>${esc(series.map(s=>s.name).join(', '))} (${esc(unit)})</title>`;
+  let svg=`<svg class="chart" tabindex="0" data-chart-id="${chartId}" role="img" aria-label="Grafik ${esc(series.map(s=>s.name).join(', '))} dalam ${unit}, uptime UGV ${num(xmin,1)} sampai ${num(xmax,1)} detik" viewBox="0 0 ${width} ${height}" data-xmin="${xmin}" data-xmax="${xmax}" data-ymin="${ymin}" data-ymax="${ymax}" data-top="${top}" data-ph="${ph}" xmlns="http://www.w3.org/2000/svg"><title>${esc(series.map(s=>s.name).join(', '))} (${esc(unit)})</title>`;
   for(let i=0;i<5;i++){let value=ymin+(ymax-ymin)*i/4,yy=y(value);svg+=`<line class="chart-grid" stroke="var(--chart-grid)" stroke-dasharray="3 4" x1="${left}" y1="${yy}" x2="${width-right}" y2="${yy}"/><text text-anchor="end" x="${left-12}" y="${yy+4}" fill="var(--chart-label)">${num(value,unit==='dBm'?0:1)}</text>`;}
   for(let i=0;i<5;i++){const value=xmin+(xmax-xmin)*i/4;svg+=`<text text-anchor="middle" x="${x(value)}" y="${height-9}" fill="var(--chart-label)">${shortTime(value)}</text>`;}
   svg+=`<text class="chart-unit-label" text-anchor="end" x="${width-right}" y="10" fill="var(--chart-label)">${esc(unit)}</text>`;
@@ -254,8 +283,22 @@ function qualityCard() {
   if(!a.capabilities.sik)rows.push(['Link SiK UGV–UAV belum terekam','Sambungkan USB UART ke UGV atau UAV (SiK RX) untuk mencatat hop radio 433 MHz.']);
   if(!a.capabilities.gnss)rows.push(['GNSS/GPS belum terukur','Koordinat perangkat NOT MEASURED; pin manual diberi label USER PROVIDED.']);
   rows.push(['UTC belum tervalidasi','OWD tidak dihitung.']);
-  a.issues.slice(0,3).forEach(i=>rows.push([i.severity,i.message]));
-  return card('Kualitas & cakupan data','Batas interpretasi pengujian',`<div class="card-inner">${rows.map(([title,description])=>`<div class="quality-item"><div><strong>${esc(title)}</strong><span>${esc(description)}</span></div></div>`).join('')}</div>`,badge(a.issues.some(i=>i.severity==='ERROR')?'Perlu ditinjau':(a.capabilities.telemetry||a.capabilities.sik)?'Tersedia':'Data parsial',a.issues.length?'amber':'gray'));
+  const jsonIssues = (a.issues||[]).filter(i => /jsonl|json|expecting value|unterminated/i.test(String(i.message||'')));
+  const otherIssues = (a.issues||[]).filter(i => !jsonIssues.includes(i));
+  if (jsonIssues.length) {
+    const rawDetail = `<details class="quality-details"><summary>Lihat rincian parser (${num(jsonIssues.length)})</summary><code>${esc(jsonIssues.map(i=>i.message).slice(0,3).join(' | '))}</code></details>`;
+    rows.push(['Baris serial terpotong dilewati', `${num(jsonIssues.length)} baris serial tidak utuh dilewati saat indeks; seluruh record valid tetap terjaga.`, rawDetail]);
+  }
+  otherIssues.slice(0,3).forEach(i=>rows.push([i.severity,i.message,'']));
+  return card('Kualitas & cakupan data','Batas interpretasi pengujian',`<div class="card-inner">${rows.map(([title,description,extra=''])=>`<div class="quality-item"><div><strong>${esc(title)}</strong><span>${esc(description)}</span>${extra}</div></div>`).join('')}</div>`,badge(a.issues.some(i=>i.severity==='ERROR')?'Perlu ditinjau':(a.capabilities.telemetry||a.capabilities.sik)?'Tersedia':'Data parsial',a.issues.length?'amber':'gray'));
+}
+function bridgeSvg(state, tone) {
+  const broken = state === 'DISCONNECTED';
+  const active = ['CONNECTED', 'PARSIAL', 'DEGRADED', 'RELAY VIA SIK'].includes(state);
+  if (broken) {
+    return `<div class="link-bridge-visual" aria-hidden="true"><svg class="link-bridge-svg" viewBox="0 0 120 14" preserveAspectRatio="none"><line class="bridge-track is-broken" x1="2" y1="7" x2="52" y2="7"/><line class="bridge-track is-broken" x1="68" y1="7" x2="112" y2="7"/><line class="bridge-break" x1="56" y1="3" x2="64" y2="11"/><line class="bridge-break" x1="64" y1="3" x2="56" y2="11"/></svg></div>`;
+  }
+  return `<div class="link-bridge-visual" aria-hidden="true"><svg class="link-bridge-svg" viewBox="0 0 120 14" preserveAspectRatio="none"><line class="bridge-track" x1="2" y1="7" x2="114" y2="7"/>${active ? '<line class="bridge-flow" x1="2" y1="7" x2="112" y2="7"/>' : ''}<polyline class="bridge-arrow" points="108,3.5 114,7 108,10.5"/></svg></div>`;
 }
 function latestNodeQosMap() {
   const map={};
@@ -276,6 +319,7 @@ function realLinkSchematic() {
   const hop2Tone=linkTone(hop2State);
   const uavNodes=sik.uav_nodes||[];
   const sdOk=a.storage?.latest?.sd_ready;
+  const isLiveSession = a.session.mode === 'live' && S.live.active && S.live.session_id === a.session.id;
   return `<div class="network-topology">
     <div class="link-stage-grid">
       <div class="link-col-nodes">
@@ -287,14 +331,14 @@ function realLinkSchematic() {
           const pdrVal=nodeQ?.pdr?.value ?? n.node_pdr_pct;
           const nodeStateText=linked?(n.data_state==='STALE'?'STALE':'CONNECTED'):(n.link_state||'UNKNOWN');
           return `<button class="network-node ${status} ${n.data_state==='STALE'?'is-stale':''}" data-node-detail="${index}" aria-label="Detail Node ${n.node_id} ${config.name}: ${esc(n.link_state)}, ${esc(n.data_state)}">
-            <div class="network-node-head">${deviceLogo('node', n.node_id, {size: 20, compact: true, showBadge: false, status: linked?(n.data_state==='STALE'?'stale':'available'):(n.link_state==='DISCONNECTED'?'disconnected':'neutral')})}<span class="network-node-name"><span class="node-code">N${n.node_id}</span><span>${config.name}</span></span>${badge(nodeStateText,tone,nodeStateText!=='UNKNOWN')}</div>
+            <div class="network-node-head">${deviceLogo('node', n.node_id, {size: 20, compact: true, showBadge: false, status: linked?(n.data_state==='STALE'?'stale':'available'):(n.link_state==='DISCONNECTED'?'disconnected':'neutral')})}<span class="network-node-name"><span class="node-swatch n${n.node_id}" aria-hidden="true"></span><span class="node-code">N${n.node_id}</span><span>${config.name}</span></span>${badge(nodeStateText,tone,nodeStateText!=='UNKNOWN')}</div>
             <div class="network-node-metrics numeric"><span>${(n.rssi_valid||finite(n.rssi_dbm))&&finite(n.rssi_dbm)?num(n.rssi_dbm)+' dBm':'RSSI N/A'}</span><span>${finite(pdrVal)?'PDR '+fmtPct(pdrVal,1):'PDR N/A'}</span></div>
           </button>`;
         }).join('')}</div>
       </div>
 
-      <div class="link-bridge">
-        <div class="link-bridge-line"></div>
+      <div class="link-bridge tone-${hop1Tone} ${isLiveSession?'is-live':''}">
+        ${bridgeSvg(hop1State, hop1Tone)}
         <div class="link-bridge-meta">
           <span class="link-bridge-title">Wi-Fi SoftAP · UDP:5005</span>
           ${badge(hop1State,hop1Tone,hop1State!=='NOT MEASURED')}
@@ -313,8 +357,8 @@ function realLinkSchematic() {
         </div>
       </div>
 
-      <div class="link-bridge is-sik">
-        <div class="link-bridge-line"></div>
+      <div class="link-bridge is-sik tone-${hop2Tone} ${isLiveSession?'is-live':''}">
+        ${bridgeSvg(hop2State, hop2Tone)}
         <div class="link-bridge-meta">
           <span class="link-bridge-title">SiK Radio 433 MHz · NetID 80</span>
           ${badge(hop2State,hop2Tone,hop2State!=='NOT MEASURED')}
@@ -345,11 +389,12 @@ function realLinkPanel(kpiBandHtml = '') {
   const isLive = a.session.mode === 'live' && S.live.active && S.live.session_id === a.session.id;
   const liveTag = isLive ?badge('LIVE · '+(S.live.device_role||'UART'),'teal',true):badge('Sesi tersimpan','gray');
   const rssiFoot=sikRssi.valid?`SiK RSSI: UGV ${finite(sikRssi.ugv_rssi_dbm)?num(sikRssi.ugv_rssi_dbm,1)+' dBm':'N/A'} · UAV ${finite(sikRssi.uav_rssi_dbm)?num(sikRssi.uav_rssi_dbm,1)+' dBm':'N/A'}${finite(sikRssi.snr_db)?' · SNR '+num(sikRssi.snr_db,1)+' dB':''}`:'';
-  return `<section class="card ${kpiBandHtml ? 'hero-overview-frame' : 'page-section'}"><div class="card-header"><div><h2>${isLive ? 'Kondisi link saat perekaman' : 'Kondisi link saat pengujian'}</h2><p>Alur data WSN (Wi-Fi UDP) → UGV RAM Buffer → SiK Radio 433 MHz → UAV (RX-Only)</p></div>${liveTag}</div>${kpiBandHtml}<div class="card-inner">${realLinkSchematic()}</div><div class="card-foot"><span>Pin SiK UART: GPIO17 (TX) / GPIO18 (RX) · 57600 baud · Air 64 kbps (ECC ON, RTSCTS=0)</span><span>${finite(sikLink.last_rx_age_ms)?`Usia RX SiK pada sampel terakhir: ${num(sikLink.last_rx_age_ms)} ms`:rssiFoot}</span></div></section>`;
+  return `<section class="card ${kpiBandHtml ? 'hero-overview-frame' : 'page-section'}"><div class="card-header"><div><h2>${isLive ? 'Kondisi link saat perekaman' : 'Kondisi link saat pengujian'}</h2><p>Alur data WSN (Wi-Fi UDP) → UGV RAM Buffer → SiK Radio 433 MHz → UAV (RX-Only)</p></div>${liveTag}</div><div class="card-inner">${realLinkSchematic()}</div>${kpiBandHtml}<div class="card-foot"><span>Pin SiK UART: GPIO17 (TX) / GPIO18 (RX) · 57600 baud · Air 64 kbps (ECC ON, RTSCTS=0)</span><span>${finite(sikLink.last_rx_age_ms)?`Usia RX SiK pada sampel terakhir: ${num(sikLink.last_rx_age_ms)} ms`:rssiFoot}</span></div></section>`;
 }
 function qosDualPanel() {
   const rows=S.summary.qos,sik=S.summary.sik||{},sikOv=sik.overview||{},sikLink=sik.link||{},sikRssi=sik.rssi?.latest||{};
-  const wsnCard=card('QoS Hop 1 · WSN → UGV','Metrik per node pada observation window aktif',rows.length?`<div class="table-wrap" tabindex="0" role="region" aria-label="Tabel QoS WSN ke UGV"><table class="data-table"><thead><tr><th>Node</th><th class="right">Unique / Exp</th><th class="right">PDR</th><th class="right">PLR</th><th class="right">Throughput</th><th class="right">IAT</th></tr></thead><tbody>${rows.map(q=>`<tr><td class="strong">${q.node_name}</td><td class="right numeric">${num(q.unique)} / ${num(q.expected)}</td><td class="right numeric">${fmtPct(q.pdr.value,2)}</td><td class="right numeric">${fmtPct(q.plr.value,2)}</td><td class="right numeric">${fmtBitrateText(q.throughput?.value)}</td><td class="right numeric">${fmtUnit(q.iat?.mean,1,'ms')}</td></tr>`).join('')}</tbody></table></div>`:empty('QoS WSN belum tersedia','Belum ada record udp_rx langsung dari UGV pada sesi ini.','qos'),`<button class="btn small subtle" data-view="qos">Analisis QoS ${icon('arrow')}</button>`);
+  const nodeCounts = rows.reduce((acc, q) => { acc[q.node_id] = (acc[q.node_id] || 0) + 1; return acc; }, {});
+  const wsnCard=card('QoS Hop 1 · WSN → UGV','Metrik per node pada observation window aktif',rows.length?`<div class="table-wrap" tabindex="0" role="region" aria-label="Tabel QoS WSN ke UGV"><table class="data-table"><thead><tr><th>Node</th><th class="right">Unique / Exp</th><th class="right">PDR</th><th class="right">PLR</th><th class="right">Throughput</th><th class="right">IAT</th></tr></thead><tbody>${rows.map(q=>`<tr><td class="strong"><span class="node-swatch n${q.node_id}" aria-hidden="true"></span> ${esc(q.node_name)}${nodeCounts[q.node_id]>1?`<span class="boot-sub">${esc(String(q.boot_id||'UNKNOWN').slice(0,10))}</span>`:''}</td><td class="right numeric">${num(q.unique)} / ${num(q.expected)}</td><td class="right numeric">${fmtPct(q.pdr.value,2)}</td><td class="right numeric">${fmtPct(q.plr.value,2)}</td><td class="right numeric">${fmtBitrateText(q.throughput?.value)}</td><td class="right numeric">${fmtUnit(q.iat?.mean,1,'ms')}</td></tr>`).join('')}</tbody></table></div>`:empty('QoS WSN belum tersedia','Belum ada record udp_rx langsung dari UGV pada sesi ini.','qos'),`<button class="btn small subtle" data-view="qos">Analisis QoS ${icon('arrow')}</button>`);
   const sikRows=[
     ['Status link SiK',badge(sikLink.state||'NOT MEASURED',linkTone(sikLink.state),sikLink.state==='CONNECTED')],
     ['Frame unik / expected',sikOv.expected?`${num(sikOv.unique_rx)} / ${num(sikOv.expected)} (${num(sikOv.node_frames)} node · ${num(sikOv.hb_frames)} hb)`:'N/A'],
@@ -366,7 +411,8 @@ function qosDualPanel() {
 }
 function recordingSummarySection() {
   const l=S.live,active=Boolean(l.active);
-  const openAction=l.session_id&&l.session_id!==S.id?button('Buka data pengujian ini','open-live-session','arrow','small'):'';
+  const differentSession = Boolean(l.session_id && l.session_id !== S.id);
+  const openAction=differentSession?button('Buka data pengujian ini','open-live-session','arrow','small'):'';
   if(!l.session_id){
     return `<section id="recording-brief" class="card page-section"><div class="card-header"><div><h2>Rekaman terakhir</h2><p>Status akuisisi serial UART terakhir dari port UGV atau UAV-01</p></div>${badge('Standby','gray')}</div><div class="card-inner"><p class="small">Belum ada rekaman UART pada sesi runtime ini. Pilih port COM di kiri atas header lalu tekan <strong>Connect</strong> untuk mulai merekam.</p></div></section>`;
   }
@@ -374,7 +420,8 @@ function recordingSummarySection() {
   const rowsLeft=[['Peran terdeteksi',esc(l.device_role||'Menunggu stream')],['Port',`<span class="mono">${esc(l.port||'Menunggu perangkat')} · 115200 baud</span>`],['Data pertama',date(l.first_record_at)],['Data terakhir',date(l.last_record_at)]];
   const rowsRight=[['Status perekaman',esc(stateLabels[l.status] || l.status || 'N/A')],['Waktu selesai',l.ended_at?date(l.ended_at):(active?'Masih berlangsung':'N/A')],['Antrean serial',finite(l.serial_pending_bytes)?num(l.serial_pending_bytes)+' byte':'N/A'],['Antrean indeks',num(l.index_pending_records)],['Selisih relatif clock',finite(l.relative_clock_divergence_s)?num(l.relative_clock_divergence_s,3)+' s (bukan OWD)':'N/A']];
   const pathNote=l.folder?`<div class="recording-path"><strong>Folder data mentah</strong><code>${esc(l.folder)}</code></div>`:'';
-  return `<section id="recording-brief" class="card page-section"><div class="card-header"><div><h2>${active?'Perekaman berlangsung':'Rekaman terakhir'} · ${esc(l.name||'Pengujian UGV/UAV')}</h2><p>${esc(l.message||'Arsip serial tersimpan secara lokal (browser dapat ditutup tanpa menghentikan perekaman backend)')}</p></div><div class="recording-head-actions">${badge(active?'LIVE':'Arsip',active?'teal':'gray',active)}${openAction}</div></div><div class="card-inner">${metrics}<div class="recording-meta-grid">${details(rowsLeft)}${details(rowsRight)}</div>${pathNote}</div></section>`;
+  const scopeBadge=differentSession?badge('Sesi berbeda dari tampilan aktif','amber'):'';
+  return `<section id="recording-brief" class="card page-section"><div class="card-header"><div><h2>${active?'Perekaman berlangsung':'Rekaman terakhir'} · ${esc(l.name||'Pengujian UGV/UAV')}</h2><p>${esc(l.message||'Arsip serial tersimpan secara lokal (browser dapat ditutup tanpa menghentikan perekaman backend)')}</p></div><div class="recording-head-actions">${scopeBadge}${badge(active?'LIVE':'Arsip',active?'teal':'gray',active)}${openAction}</div></div><div class="card-inner">${metrics}<div class="recording-meta-grid">${details(rowsLeft)}${details(rowsRight)}</div>${pathNote}</div></section>`;
 }
 function overview() {
   const a=S.summary,o=a.overview,sik=a.sik||{},sikOv=sik.overview||{},sikLink=sik.link||{},sikRssi=sik.rssi?.latest||{};
@@ -387,7 +434,11 @@ function overview() {
   const sikKpiNote=finite(sikPdr)
     ? [frameMix, esc(sikLink.state), 'PLR '+fmtPct(sikOv.plr?.value,2)].filter(Boolean).join(' · ')
     : `${esc(sikLink.state||'NOT MEASURED')}${sikOv.ugv_tx_frames?` · TX ${num(sikOv.ugv_tx_frames)} frm`:''}${sikRssi.valid&&finite(sikRssi.ugv_rssi_dbm)?` · RSSI ${num(sikRssi.ugv_rssi_dbm,1)} dBm`:''}`;
-  const kpiBand=`<div class="grid kpi-grid">${kpi('Paket teramati',num(o.telemetry),'paket',`${o.source_role==='UAV'?'SiK RX di UAV':'UDP di UGV'} · ${num(o.observed_nodes)}/3 node teramati`)}${kpi('WSN → UGV PDR',num(o.pdr.value,2),finite(o.pdr.value)?'%':'',finite(o.pdr.value)?`PLR ${fmtPct(100-o.pdr.value,2)} · ${num(o.unique)}/${num(o.expected)}`:'NOT MEASURED · belum ada udp_rx')}${kpi('Throughput',thrFmt.val,thrFmt.unit,finite(o.throughput?.value)?'Agregat payload unik WSN → UGV':(finite(activeThr)?(sikLink.source==='UGV_RF_ATI7'||sikLink.source==='UGV_TX'?'Laju kirim frame SiK UGV → UAV (TX)':'Frame unik SiK UGV → UAV (RX)'):'NOT MEASURED'))}${kpi('SiK UGV → UAV PDR',num(sikPdr,2),finite(sikPdr)?'%':'',sikKpiNote)}</div>`;
+  const pdrTone = finite(o.pdr.value) ? (o.pdr.value >= 95 ? 'teal' : o.pdr.value >= 80 ? 'amber' : 'red') : 'gray';
+  const sikTone = finite(sikPdr) ? (sikPdr >= 95 ? 'teal' : sikPdr >= 80 ? 'amber' : 'red') : linkTone(sikLink.state);
+  const thrTone = finite(activeThr) ? 'teal' : 'gray';
+  const pktTone = o.telemetry > 0 ? 'teal' : 'gray';
+  const kpiBand=`<div class="grid kpi-grid">${kpi('Paket teramati',num(o.telemetry),'paket',`${o.source_role==='UAV'?'SiK RX di UAV':'UDP di UGV'} · ${num(o.observed_nodes)}/3 node teramati`,pktTone)}${kpi('WSN → UGV PDR',num(o.pdr.value,2),finite(o.pdr.value)?'%':'',finite(o.pdr.value)?`PLR ${fmtPct(100-o.pdr.value,2)} · ${num(o.unique)}/${num(o.expected)}`:'NOT MEASURED · belum ada udp_rx',pdrTone)}${kpi('Throughput',thrFmt.val,thrFmt.unit,finite(o.throughput?.value)?'Agregat payload unik WSN → UGV':(finite(activeThr)?(sikLink.source==='UGV_RF_ATI7'||sikLink.source==='UGV_TX'?'Laju kirim frame SiK UGV → UAV (TX)':'Frame unik SiK UGV → UAV (RX)'):'NOT MEASURED'),thrTone)}${kpi('SiK UGV → UAV PDR',num(sikPdr,2),finite(sikPdr)?'%':'',sikKpiNote,sikTone)}</div>`;
   return heading('Ringkasan pengujian',sourceCaption(),exportActions())
     +mobileMonitorTabs()
     +filters()
@@ -403,13 +454,13 @@ function overview() {
 function activeThroughputValue(o,sikOv) {
   return finite(o?.throughput?.value) ? o.throughput.value : (finite(sikOv?.throughput?.value) ? sikOv.throughput.value : sikOv?.ugv_tx_throughput_bps);
 }
-function zoneBrief() {
+function zoneBrief(showDetail=true) {
   const c=S.summary.connectivity,last=c.latest;
-  return card('Konektivitas & zona Wi-Fi','Asosiasi Wi-Fi SoftAP (Zone ID 0–7)',last?`<div class="card-inner"><div class="connectivity-stat"><div class="zone-number">${last.wifi_monitor_ok&&last.zone_id>=0?num(last.zone_id):'—'}</div><div><h3>${esc(last.zone_label||'UNKNOWN')}</h3><p>${num(last.station_count)} station · connected mask ${esc(last.connected_mask)} · usable mask ${esc(last.usable_mask)}${last.relayed_via_sik?' · via SiK':''}</p></div></div></div>`:empty('Tidak ada sampel zona','Sesi ini belum memiliki record Wi-Fi Zone Monitor.','connectivity'),`<button class="btn small subtle" data-view="connectivity">Detail ${icon('arrow')}</button>`);
+  return card('Konektivitas & zona Wi-Fi','Asosiasi Wi-Fi SoftAP (Zone ID 0–7)',last?`<div class="card-inner"><div class="connectivity-stat"><div class="zone-number">${last.wifi_monitor_ok&&last.zone_id>=0?num(last.zone_id):'—'}</div><div><h3>${esc(last.zone_label||'UNKNOWN')}</h3><p>${num(last.station_count)} station · connected mask ${esc(last.connected_mask)} · usable mask ${esc(last.usable_mask)}${last.relayed_via_sik?' · via SiK':''}</p></div></div></div>`:empty('Tidak ada sampel zona','Sesi ini belum memiliki record Wi-Fi Zone Monitor.','connectivity'),showDetail?`<button class="btn small subtle" data-view="connectivity">Detail ${icon('arrow')}</button>`:'');
 }
-function qosBrief() {
+function qosBrief(showDetail=true) {
   const rows=S.summary.qos;
-  return card('QoS WSN → UGV per node','Window observasi dibandingkan dengan ringkasan firmware',rows.length?`<div class="table-wrap" tabindex="0" role="region" aria-label="Tabel QoS node"><table class="data-table"><thead><tr><th>Node</th><th class="right">Unique / expected</th><th class="right">PDR</th><th class="right">PLR</th><th class="right">Throughput</th><th class="right">Firmware PDR</th></tr></thead><tbody>${rows.map(q=>`<tr><td class="strong">${q.node_name}</td><td class="right numeric">${num(q.unique)} / ${num(q.expected)}</td><td class="right numeric">${fmtPct(q.pdr.value,2)}</td><td class="right numeric">${fmtPct(q.plr.value,2)}</td><td class="right numeric">${fmtBitrateText(q.throughput?.value)}</td><td class="right numeric">${fmtPct(q.firmware_pdr,2)}</td></tr>`).join('')}</tbody></table></div>`:empty('QoS WSN belum dapat diukur','Tidak ada telemetry udp_rx valid pada sesi/filter ini.','qos'),`<button class="btn small subtle" data-view="qos">Detail ${icon('arrow')}</button>`, '<span>Perbedaan window impor dan kumulatif firmware dapat menghasilkan PDR berbeda</span>');
+  return card('QoS WSN → UGV per node','Window observasi dibandingkan dengan ringkasan firmware',rows.length?`<div class="table-wrap" tabindex="0" role="region" aria-label="Tabel QoS node"><table class="data-table"><thead><tr><th>Node</th><th class="right">Unique / expected</th><th class="right">PDR</th><th class="right">PLR</th><th class="right">Throughput</th><th class="right">Firmware PDR</th></tr></thead><tbody>${rows.map(q=>`<tr><td class="strong">${q.node_name}</td><td class="right numeric">${num(q.unique)} / ${num(q.expected)}</td><td class="right numeric">${fmtPct(q.pdr.value,2)}</td><td class="right numeric">${fmtPct(q.plr.value,2)}</td><td class="right numeric">${fmtBitrateText(q.throughput?.value)}</td><td class="right numeric">${fmtPct(q.firmware_pdr,2)}</td></tr>`).join('')}</tbody></table></div>`:empty('QoS WSN belum dapat diukur','Tidak ada telemetry udp_rx valid pada sesi/filter ini.','qos'),showDetail?`<button class="btn small subtle" data-view="qos">Detail ${icon('arrow')}</button>`:'', '<span>Perbedaan window impor dan kumulatif firmware dapat menghasilkan PDR berbeda</span>');
 }
 function sessionsView() {
   return heading('Riwayat pengujian','Setiap sesi menyimpan waktu pengambilan, status rekaman, dan sumber data.',button('Pindai folder results','scan','refresh')+button('Koneksi serial','go-live','play','primary'))+`<div class="session-grid">${S.sessions.map(s=>`<section class="card session-card ${S.id===s.id?'selected':''}"><div class="session-card-top">${badge(s.mode==='live'?'UART CAPTURE':'FILE IMPORT',s.mode==='live'?'teal':'gray')}${sessionBadge(s)}</div><h3>${esc(s.name)}</h3><p class="session-time">${date(s.captured_at)}</p><p class="session-time">Data terakhir: ${s.last_data_at?date(s.last_data_at):'Belum ada record'}</p><div class="session-card-bottom"><span>${num(s.record_count)} record logis</span><button class="btn small" data-session="${s.id}">Buka sesi ${icon('arrow')}</button></div></section>`).join('')||`<section class="card">${empty('Belum ada sesi tersimpan','Sambungkan port COM di kiri atas header atau impor hasil pengujian.','sessions',button('Mulai monitoring','go-live','play','primary'))}</section>`}</div>`;
@@ -418,12 +469,12 @@ function connectivityView() {
   const c=S.summary.connectivity;
   const chart=chartCard('Timeline zona','Zone ID terkonfirmasi · gap saat observasi tidak valid',[{name:'Zone ID',color:seriesStroke(1),points:c.series.map(p=>[p[0],p[1],p[2]])}],{unit:'zone',min:0,max:7,step:true});
   const total=Object.values(c.occupancy_seconds).reduce((a,b)=>a+b,0);
-  return heading('Konektivitas & zona',sourceCaption(),exportActions())+mobileMonitorTabs()+filters()+realLinkPanel()+`<div class="grid two-columns">${zoneBrief()}${card('Durasi zona teramati','Interval valid antar-sampel; tanpa ekstrapolasi akhir',`<div class="card-inner">${Object.entries(c.occupancy_seconds).map(([zone,seconds])=>`<div class="occupancy-bar"><span class="occupancy-label">${ZONES[zone]}</span><div class="occupancy-track"><div class="occupancy-fill" style="width:${total?seconds/total*100:0}%"></div></div><span class="occupancy-value">${num(seconds,1)} s · ${num(total?seconds/total*100:0,1)}%</span></div>`).join('')||'<p class="small">NOT MEASURED · belum ada interval zona yang valid.</p>'}</div>`,'',`<span>Coverage unknown: ${duration(c.unknown_seconds)} · batas gap analisis 3 detik</span>`)}</div><div class="stack">${chart}${rssiCard()}${chartCard('Connected dan usable mask','Bit 1 / 2 / 4 untuk node 1 / 2 / 3',[{name:'Connected',color:seriesStroke(1),points:c.series.map(p=>[p[0],p[3]>=0?p[3]:null,p[2]])},{name:'Usable',color:seriesStroke(2),points:c.series.map(p=>[p[0],p[4]>=0?p[4]:null,p[2]])}],{unit:'mask',min:0,max:7,step:true})}${card('Transisi zona','Diturunkan dari perubahan sampel valid yang berurutan',c.transitions.length?`<div class="table-wrap" tabindex="0" role="region" aria-label="Tabel transisi zona"><table class="data-table"><thead><tr><th>Uptime UGV</th><th>Dari</th><th>Ke</th><th>Basis</th></tr></thead><tbody>${c.transitions.map(t=>`<tr><td>${shortTime(t.time)}</td><td>${ZONES[t.old]}</td><td>${ZONES[t.new]}</td><td>${badge('DERIVED','gray')}</td></tr>`).join('')}</tbody></table></div>`:empty('Tidak ada transisi teramati','Data tetap atau belum cukup untuk menunjukkan perubahan zona.','connectivity'))}</div>`;
+  return heading('Konektivitas & zona',sourceCaption(),exportActions())+mobileMonitorTabs()+filters()+realLinkPanel()+`<div class="grid two-columns">${zoneBrief(false)}${card('Durasi zona teramati','Interval valid antar-sampel; tanpa ekstrapolasi akhir',`<div class="card-inner">${Object.entries(c.occupancy_seconds).map(([zone,seconds])=>`<div class="occupancy-bar"><span class="occupancy-label">${ZONES[zone]}</span><div class="occupancy-track"><div class="occupancy-fill" style="width:${total?seconds/total*100:0}%"></div></div><span class="occupancy-value">${num(seconds,1)} s · ${num(total?seconds/total*100:0,1)}%</span></div>`).join('')||'<p class="small">NOT MEASURED · belum ada interval zona yang valid.</p>'}</div>`,'',`<span>Coverage unknown: ${duration(c.unknown_seconds)} · batas gap analisis 3 detik</span>`)}</div><div class="stack">${chart}${rssiCard()}${chartCard('Connected dan usable mask','Bit 1 / 2 / 4 untuk node 1 / 2 / 3',[{name:'Connected',color:seriesStroke(1),points:c.series.map(p=>[p[0],p[3]>=0?p[3]:null,p[2]])},{name:'Usable',color:seriesStroke(2),points:c.series.map(p=>[p[0],p[4]>=0?p[4]:null,p[2]])}],{unit:'mask',min:0,max:7,step:true})}${card('Transisi zona','Diturunkan dari perubahan sampel valid yang berurutan',c.transitions.length?`<div class="table-wrap" tabindex="0" role="region" aria-label="Tabel transisi zona"><table class="data-table"><thead><tr><th>Uptime UGV</th><th>Dari</th><th>Ke</th><th>Basis</th></tr></thead><tbody>${c.transitions.map(t=>`<tr><td>${shortTime(t.time)}</td><td>${ZONES[t.old]}</td><td>${ZONES[t.new]}</td><td>${badge('DERIVED','gray')}</td></tr>`).join('')}</tbody></table></div>`:empty('Tidak ada transisi teramati','Data tetap atau belum cukup untuk menunjukkan perubahan zona.','connectivity'))}</div>`;
 }
 function qosView() {
   const sik=S.summary.sik||{},sikLink=sik.link||{},sikOv=sik.overview||{},sikSessions=sik.sessions||[],sikRssi=sik.rssi?.latest||{};
   const sikCharts=(sik.series?.throughput?.some(p=>finite(p[1]))||sik.series?.iat?.some(p=>finite(p[1])))
-    ? `<div class="grid two-columns page-section">${chartCard('Throughput SiK Radio (UGV → UAV)','Laju terima frame unik @SIK di UAV',[{name:'SiK Throughput',color:sikStroke('ugv'),points:sik.series.throughput||[]}],{unit:'bit/s'})}${chartCard('IAT SiK Radio (UGV → UAV)','Selang kedatangan antar-frame unik di UAV',[{name:'SiK IAT',color:sikStroke('iat'),points:sik.series.iat||[]}],{unit:'ms'})}</div>`
+    ? `<div class="grid two-columns page-section">${chartCard('Throughput SiK Radio (UGV → UAV)','Laju terima frame unik @SIK di UAV',[{name:'SiK Throughput',color:sikStroke('ugv'),points:sik.series.throughput||[]}],{unit:'bit/s',min:0})}${chartCard('IAT SiK Radio (UGV → UAV)','Selang kedatangan antar-frame unik di UAV',[{name:'SiK IAT',color:sikStroke('iat'),points:sik.series.iat||[]}],{unit:'ms',min:0})}</div>`
     : '';
   const rssiSummary=sikRssi.valid?`${finite(sikRssi.ugv_rssi_dbm)?num(sikRssi.ugv_rssi_dbm,1):'—'} / ${finite(sikRssi.uav_rssi_dbm)?num(sikRssi.uav_rssi_dbm,1):'—'} dBm`:'N/A';
   const sikSection=card('Hop 2 · Link SiK Radio 433 MHz (UGV → UAV)',`NetID 80 · 57600 baud UART · 64 kbps Air · ECC ON · RTSCTS=0`,
@@ -437,13 +488,13 @@ function qosView() {
       ${sikSessions.length?`<div class="table-wrap" style="margin-top:16px" tabindex="0" role="region" aria-label="Tabel sesi SiK Radio"><table class="data-table"><thead><tr><th>UGV / UAV Boot</th><th>Seq SiK</th><th class="right">Unique / Exp</th><th class="right">PDR</th><th class="right">PLR</th><th class="right">Throughput</th><th class="right">IAT mean</th><th class="right">Jitter mean</th></tr></thead><tbody>${sikSessions.map(s=>`<tr><td><code>${esc(s.ugv_boot_id||'UNKNOWN')}</code><br><span class="muted small">UAV: ${esc(s.uav_boot_id||'UNKNOWN')}</span></td><td class="numeric">${num(s.first_seq)}–${num(s.last_seq)}</td><td class="right numeric">${num(s.unique)} / ${num(s.expected)}</td><td class="right numeric">${fmtPct(s.pdr.value,2)}</td><td class="right numeric">${fmtPct(s.plr.value,2)}</td><td class="right numeric">${fmtBitrateText(s.throughput?.value)}</td><td class="right numeric">${fmtUnit(s.iat?.mean,1,'ms')}</td><td class="right numeric">${fmtUnit(s.iat_variation?.mean,1,'ms')}</td></tr>`).join('')}</tbody></table></div>`:`<p class="small muted" style="margin-top:14px">${sikOv.ugv_tx_frames?`Terekam ${num(sikOv.ugv_tx_frames)} frame TX dari UGV (${num(sikOv.ugv_tx_deferred)} ditunda). ${sikLink.state==='CONNECTED'?'RF link SiK terdeteksi CONNECTED via ATI7; hubungkan USB UAV untuk melihat PDR &amp; unique_RX di sisi penerima.':'Belum ada balasan frame di sisi UAV.'}`:'Belum ada frame SiK Radio (sik_rx / sik_tx) pada sesi ini.'}</p>`}
     </div>`,badge(sikLink.source||'NONE','gray'));
 
-  return heading('Kualitas jaringan',sourceCaption(),exportActions())+mobileMonitorTabs()+filters()+sikSection+sikCharts+`<div class="page-section">${sikRssiCard()}</div><div class="page-section">${sikStreamCard(25)}</div><div class="page-section">${qosBrief()}</div><div class="page-section">${card('Hop 1 · Detail metrik WSN → UGV per run dan boot','Tidak menggabungkan sequence antar-boot',S.summary.qos.length?`<div class="table-wrap" tabindex="0" role="region" aria-label="Tabel detail QoS WSN ke UGV"><table class="data-table"><thead><tr><th>Node / boot</th><th>Sequence window</th><th class="right">PDR / PLR</th><th class="right">Throughput</th><th class="right">IAT mean</th><th class="right">IAT variation mean</th><th>Cross-check sumber</th></tr></thead><tbody>${S.summary.qos.map(q=>`<tr><td><strong>${q.node_name}</strong><br><code>${esc(q.boot_id||'UNKNOWN')}</code></td><td>${num(q.first_seq)}–${num(q.last_seq)}<br><span class="muted small">${esc(q.clock_basis)}</span></td><td class="right numeric">${fmtPct(q.pdr.value,2)} / ${fmtPct(q.plr.value,2)}</td><td class="right numeric">${fmtBitrateText(q.throughput?.value)}</td><td class="right numeric">${fmtUnit(q.iat.mean,1,'ms')}</td><td class="right numeric">${fmtUnit(q.iat_variation.mean,1,'ms')}</td><td>${badge(q.comparison?.status||'NOT COMPARABLE',q.comparison?.status==='REVIEW_DIFFERENCE'?'amber':'gray')+`<div class="small muted">Logger: ${esc(q.logger_status||'NOT AVAILABLE')}</div>`}</td></tr>`).join('')}</tbody></table></div>`:empty('Metrik WSN belum tersedia','Perlu telemetry udp_rx valid dengan sequence dan timestamp.','qos'))}</div><div class="grid two-columns page-section">${card('Formula PDR, PLR & Throughput','Berlaku konsisten untuk Hop 1 (WSN→UGV) & Hop 2 (SiK UGV→UAV)',`<div class="card-inner"><code class="formula">PDR = unique_RX / (highest_seq − first_seq + 1) × 100   |   PLR = 100 − PDR</code><code class="formula">Throughput = (8 × total_byte_unik) / durasi_observasi_positif   [bit/s]</code><p class="small">Duplicate, OUTSIDE_WINDOW, dan CRC_ERROR tidak menambah unique_RX.</p></div>`)}${card('Waktu & sinkronisasi','Batas interpretasi metrik',`<div class="card-inner">${details([['OWD','NOT MEASURED'],['UTC perangkat','Belum tersinkronisasi'],['Throughput','Bitrate efektif payload unik (bit/s)'],['IAT variation','Bukan OWD jitter RFC 3393']])}</div>`)}</div>`;
+  return heading('Kualitas jaringan',sourceCaption(),exportActions())+mobileMonitorTabs()+filters()+sikSection+sikCharts+`<div class="page-section">${sikRssiCard()}</div><div class="page-section">${sikStreamCard(25)}</div><div class="page-section">${qosBrief(false)}</div><div class="page-section">${card('Hop 1 · Detail metrik WSN → UGV per run dan boot','Tidak menggabungkan sequence antar-boot',S.summary.qos.length?`<div class="table-wrap" tabindex="0" role="region" aria-label="Tabel detail QoS WSN ke UGV"><table class="data-table"><thead><tr><th>Node / boot</th><th>Sequence window</th><th class="right">PDR / PLR</th><th class="right">Throughput</th><th class="right">IAT mean</th><th class="right">IAT variation mean</th><th>Cross-check sumber</th></tr></thead><tbody>${S.summary.qos.map(q=>`<tr><td><strong>${q.node_name}</strong><br><code>${esc(q.boot_id||'UNKNOWN')}</code></td><td>${num(q.first_seq)}–${num(q.last_seq)}<br><span class="muted small">${esc(q.clock_basis)}</span></td><td class="right numeric">${fmtPct(q.pdr.value,2)} / ${fmtPct(q.plr.value,2)}</td><td class="right numeric">${fmtBitrateText(q.throughput?.value)}</td><td class="right numeric">${fmtUnit(q.iat.mean,1,'ms')}</td><td class="right numeric">${fmtUnit(q.iat_variation.mean,1,'ms')}</td><td>${badge(q.comparison?.status||'NOT COMPARABLE',q.comparison?.status==='REVIEW_DIFFERENCE'?'amber':'gray')+`<div class="small muted">Logger: ${esc(q.logger_status||'NOT AVAILABLE')}</div>`}</td></tr>`).join('')}</tbody></table></div>`:empty('Metrik WSN belum tersedia','Perlu telemetry udp_rx valid dengan sequence dan timestamp.','qos'))}</div><div class="grid two-columns page-section">${card('Formula PDR, PLR & Throughput','Berlaku konsisten untuk Hop 1 (WSN→UGV) & Hop 2 (SiK UGV→UAV)',`<div class="card-inner"><code class="formula">PDR = unique_RX / (highest_seq − first_seq + 1) × 100   |   PLR = 100 − PDR</code><code class="formula">Throughput = (8 × total_byte_unik) / durasi_observasi_positif   [bit/s]</code><p class="small">Duplicate, OUTSIDE_WINDOW, dan CRC_ERROR tidak menambah unique_RX.</p></div>`)}${card('Waktu & sinkronisasi','Batas interpretasi metrik',`<div class="card-inner">${details([['OWD','NOT MEASURED'],['UTC perangkat','Belum tersinkronisasi'],['Throughput','Bitrate efektif payload unik (bit/s)'],['IAT variation','Bukan OWD jitter RFC 3393']])}</div>`)}</div>`;
 }
 function telemetryView() {
   const node=S.filters.node?Number(S.filters.node):S.nodeTab,config=NODE[node]||NODE[1];
   const features=S.summary.features[node]||{};
   const hasAnySamples=Object.values(features).some(pts=>pts.some(p=>finite(p[0])&&finite(p[1])));
-  return heading('Telemetry node','Nilai fitur dan decision yang tersedia dari payload UDP UGV atau relay SiK UAV.',exportActions())+mobileMonitorTabs()+filters()+`<div class="node-tabs">${Object.entries(NODE).map(([id,n])=>`<button class="node-tab ${Number(id)===node?'active':''}" data-node-tab="${id}">${deviceLogo('node', id, {size: 18, compact: true, showBadge: false})}<span>N${id} · ${n.name}</span></button>`).join('')}</div>${hasAnySamples?`<div class="grid two-columns">${Object.entries(features).map(([name,points])=>chartCard(esc(name),`${config.name} · nilai fitur dari payload`,[{name:config.name,color:seriesStroke(node),points}],{unit:name.endsWith('_hz')?'Hz':name.endsWith('_pct')?'%':name.endsWith('_m_s2')?'m/s²':'nilai sumber'})).join('')}</div>`:`<section class="card">${empty(`Belum ada sampel telemetry untuk Node ${node} (${config.name})`,'Sesi atau rentang filter saat ini tidak memuat fitur valid untuk node ini.', 'signal', Object.values(S.filters).some(Boolean)?button('Reset filter','reset-filter','refresh','small'):'')}</section>`}`;
+  return heading('Telemetry node','Nilai fitur dan decision yang tersedia dari payload UDP UGV atau relay SiK UAV.',exportActions())+mobileMonitorTabs()+filters()+`<div class="node-tabs">${Object.entries(NODE).map(([id,n])=>`<button class="node-tab ${Number(id)===node?'active':''}" data-node-tab="${id}"><span class="node-swatch n${id}" aria-hidden="true"></span>${deviceLogo('node', id, {size: 18, compact: true, showBadge: false})}<span>N${id} · ${n.name}</span></button>`).join('')}</div>${hasAnySamples?`<div class="grid two-columns">${Object.entries(features).map(([name,points])=>chartCard(esc(name),`${config.name} · nilai fitur dari payload`,[{name:config.name,color:seriesStroke(node),points}],{unit:name.endsWith('_hz')?'Hz':name.endsWith('_pct')?'%':name.endsWith('_m_s2')?'m/s²':'nilai sumber'})).join('')}</div>`:`<section class="card">${empty(`Belum ada sampel telemetry untuk Node ${node} (${config.name})`,'Sesi atau rentang filter saat ini tidak memuat fitur valid untuk node ini.', 'signal', Object.values(S.filters).some(Boolean)?button('Reset filter','reset-filter','refresh','small'):'')}</section>`}`;
 }
 function latestView() {
   const nodes=S.summary.nodes,snapshots=S.summary.snapshots;
@@ -674,7 +725,7 @@ function methodologyView() {
       <div class="docs-hero-meta">
         <span class="badge teal"><span class="dot"></span>Node 1–3 · UGV-01 · UAV-01</span>
         <span class="badge gray">SiK 433 MHz · NetID 80 · S10=20 / S15=131</span>
-        <span class="badge gray">8 Bab Referensi Teknis</span>
+        <span class="badge gray">${chapters.length} Bab Referensi Teknis</span>
       </div>
       <div class="docs-search-wrap">
         ${icon('search')}
@@ -761,27 +812,50 @@ function refresh({sessions=true}={}) {
 }
 function scheduleRefresh() {clearTimeout(refreshTimer);refreshTimer=setTimeout(()=>refresh(),300);}
 function navigate(view) {
+  const changed = S.view !== (titles[view] ? view : 'overview');
   S.view=titles[view]?view:'overview';S.offset=0;S.records=[];
   const eventTypes=['sd_status','system_status','ugv_gps','wifi_status','zone_transition','node_state_transition','cluster_snapshot','sik_tx','sik_status','uav_status','uav_ready'];
   const dataTypes=[...eventTypes,'udp_rx','sik_rx','delivery_status'];
   if(S.view==='events'&&S.recordType&&!eventTypes.includes(S.recordType))S.recordType='';
   if(S.view==='data'&&S.recordType&&!dataTypes.includes(S.recordType))S.recordType='';
   $('#sidebar').classList.remove('open');$('#sidebar-scrim').hidden=true;$('[data-action=menu]')?.setAttribute('aria-expanded','false');updateNavigation();syncUrl();render();
+  if(changed && !prefersReducedMotion()){
+    const mainEl = $('#main');
+    mainEl.classList.remove('view-enter');
+    void mainEl.offsetWidth;
+    mainEl.classList.add('view-enter');
+  }
   if(['events','data'].includes(S.view))loadRecords().then(render).catch(e=>toast(e.message));
   $('#main').focus({preventScroll:true});window.scrollTo({top:0,behavior:'instant'});
 }
 async function refreshPorts({silent=false}={}) {
+  S.portsRefreshing = true;
+  if (!silent) renderHeader();
   try{
     S.ports=await api('/api/serial/ports');
-    renderHeader();
+    if (!silent) toast(S.ports.length ? `${S.ports.length} port COM terdeteksi.` : 'Tidak ada port COM terdeteksi.');
   }catch(e){if(!silent)toast(e.message);}
+  finally{
+    setTimeout(() => { S.portsRefreshing = false; renderHeader(); }, silent ? 0 : 280);
+  }
 }
 function modal(title,body,actions='') {$('#modal').innerHTML=`<div class="modal-header"><h2 id="modal-title">${title}</h2><button class="icon-button" data-action="modal-close" aria-label="Tutup dialog">${icon('close')}</button></div><div class="modal-body">${body}</div>${actions?`<div class="modal-actions">${actions}</div>`:''}`;if(!$('#modal').open)$('#modal').showModal();}
-function rawModal(title,record) {
+function rawModal(title,record,actions='') {
   const sources=record._sources||[];
   const clean={...record};delete clean._sources;
-  modal(title,`${sources.length?`<div class="record-sources"><strong>Provenance sumber</strong>${sources.map(s=>`${esc(s.name)} · record ${s.row_index} · baris ${s.line_start}–${s.line_end}<br>`).join('')}</div>`:''}<pre id="raw-detail"></pre>`);
+  modal(title,`${sources.length?`<div class="record-sources"><strong>Provenance sumber</strong>${sources.map(s=>`${esc(s.name)} · record ${s.row_index} · baris ${s.line_start}–${s.line_end}<br>`).join('')}</div>`:''}<pre id="raw-detail"></pre>`,actions);
   $('#raw-detail').textContent=JSON.stringify(clean,null,2);
+}
+function shortcutsModal() {
+  const rows = [
+    ['1 – 5', 'Buka halaman Pantau (Ringkasan, Konektivitas, QoS, Telemetry, Latest-State)'],
+    ['T', 'Ganti tampilan Dark Carbon ↔ Warm Alabaster Light'],
+    ['R', 'Muat ulang daftar port COM serial (saat offline)'],
+    ['/', 'Fokus pencarian di Referensi & Glosarium atau Data Explorer'],
+    ['← / → / Enter', 'Geser dan periksa sampel titik grafik saat grafik terfokus'],
+    ['Esc', 'Tutup dialog, popover opsi serial, atau navigasi mobile'],
+  ];
+  modal('Pintasan keyboard SANCHAR',`<p>Gunakan pintasan berikut untuk inspeksi cepat tanpa berpindah tangan dari keyboard.</p><div class="shortcut-list">${rows.map(([keys,desc])=>`<div class="shortcut-row"><span>${esc(desc)}</span><span class="shortcut-keys"><kbd class="kbd-pill">${esc(keys)}</kbd></span></div>`).join('')}</div>`,button('Tutup','modal-close',null,'small primary'));
 }
 async function watchJob(identifier) {
   clearTimeout(jobTimer);
@@ -812,7 +886,7 @@ document.addEventListener('click',async event=>{
   if(S.mpOptionsOpen && popover && !event.target.closest('#mp-options-popover,[data-action="mp-options"]')){
     S.mpOptionsOpen=false;renderMpPopover();renderHeader();
   }
-  const target=event.target.closest('[data-action],[data-view],[data-monitor-tab],[data-session],[data-record-index],[data-node-tab],[data-node-detail],[data-snapshot],[data-doc-jump],[data-map-focus],[data-map-pick],[data-map-pick-cancel],[data-map-fit],[data-pin-preset]');
+  const target=event.target.closest('[data-action],[data-view],[data-monitor-tab],[data-session],[data-record-index],[data-node-tab],[data-node-detail],[data-jump-node],[data-snapshot],[data-doc-jump],[data-map-focus],[data-map-pick],[data-map-pick-cancel],[data-map-fit],[data-pin-preset]');
   if(!target||target.disabled)return;
   try{
     if(target.dataset.view){S.mpOptionsOpen=false;renderMpPopover();return navigate(target.dataset.view);}
@@ -820,9 +894,15 @@ document.addEventListener('click',async event=>{
     if(target.dataset.session){S.id=target.dataset.session;resetFilters();S.recordType='';S.search='';S.summary=null;S.loading=true;S.offset=0;S.view='overview';render();return refresh();}
     if(target.dataset.recordIndex!==undefined)return rawModal('Record sumber',S.records[Number(target.dataset.recordIndex)]);
     if(target.dataset.nodeTab){S.nodeTab=Number(target.dataset.nodeTab);delete S.filters.node;return refresh({sessions:false});}
-    if(target.dataset.nodeDetail!==undefined)return rawModal('State node terakhir',S.summary.nodes[Number(target.dataset.nodeDetail)]);
+    if(target.dataset.jumpNode){$('#modal').open&&$('#modal').close();S.nodeTab=Number(target.dataset.jumpNode);delete S.filters.node;navigate('telemetry');return refresh({sessions:false});}
+    if(target.dataset.nodeDetail!==undefined){
+      const nd=S.summary.nodes[Number(target.dataset.nodeDetail)];
+      const cfg=NODE[nd?.node_id];
+      const jumpBtn=cfg?`<button type="button" class="btn small primary" data-jump-node="${nd.node_id}">Lihat Telemetry N${nd.node_id} · ${cfg.name} ${icon('arrow')}</button>`:'';
+      return rawModal(`State terakhir · ${cfg?`N${nd.node_id} ${cfg.name}`:'Node'}`,nd,button('Tutup','modal-close',null,'small')+jumpBtn);
+    }
     if(target.dataset.snapshot!==undefined)return rawModal('Cluster snapshot',S.summary.snapshots[Number(target.dataset.snapshot)]);
-    if(target.dataset.docJump){const sec=document.getElementById(target.dataset.docJump);if(sec)sec.scrollIntoView({behavior:'smooth',block:'start'});return;}
+    if(target.dataset.docJump){const sec=document.getElementById(target.dataset.docJump);if(sec)sec.scrollIntoView({behavior:scrollBehavior(),block:'start'});return;}
     if(target.dataset.mapFocus)return focusMapDevice(target.dataset.mapFocus);
     if(target.dataset.mapPick){$('#modal').open&&$('#modal').close();startPickOnMap(target.dataset.mapPick);toast('Klik lokasi di peta untuk menandai perangkat.');return;}
     if(target.dataset.mapPickCancel)return cancelPickOnMap();
@@ -843,7 +923,8 @@ document.addEventListener('click',async event=>{
       case 'drawer-close':$('#sidebar').classList.remove('open');$('#sidebar-scrim').hidden=true;$('[data-action=menu]')?.setAttribute('aria-expanded','false');updateNavigation();$('[data-action=menu]')?.focus();break;
       case 'go-home':navigate('overview');break;
       case 'modal-close':$('#modal').close();break;
-      case 'go-live':case 'open-live':navigate('overview');$('#capture-port')?.focus();if(S.live.active)$('#recording-brief')?.scrollIntoView({behavior:'smooth',block:'center'});break;
+      case 'go-live':case 'open-live':navigate('overview');$('#capture-port')?.focus();if(S.live.active)$('#recording-brief')?.scrollIntoView({behavior:scrollBehavior(),block:'center'});break;
+      case 'shortcuts':shortcutsModal();break;
       case 'history':navigate('sessions');break;
       case 'open-live-session':if(S.live.session_id){S.id=S.live.session_id;resetFilters();S.recordType='';S.search='';navigate('overview');await refresh();}break;
       case 'import':modal('Impor hasil pengujian','<p>Pilih ZIP, beberapa file CSV/JSONL, atau folder hasil logger/MicroSD. Validasi dan pemrosesan dilakukan di komputer ini.</p><div class="import-options"><button class="import-option" data-action="choose-files">'+icon('upload')+'<strong>ZIP atau beberapa file</strong><span>CSV, JSONL, dan manifest JSON</span></button><button class="import-option" data-action="choose-folder">'+icon('folder')+'<strong>Folder pengujian</strong><span>Struktur subfolder dipertahankan</span></button></div>');break;
@@ -858,9 +939,26 @@ document.addEventListener('click',async event=>{
         S.theme=applyTheme(S.theme==='dark'?'light':'dark');
         localStorage.setItem(THEME_KEY,S.theme);
         render();
+        toast(S.theme==='dark'?'Tampilan Dark Carbon aktif.':'Tampilan Warm Alabaster Light aktif.');
         break;
       }
-      case 'stop-capture':target.disabled=true;S.live=await api('/api/live/stop',{method:'POST',body:'{}'});toast(S.live.message||'Perekaman dihentikan.');await refresh();break;
+      case 'stop-capture':{
+        if (S.live.active && !S.disconnectArmed) {
+          S.disconnectArmed = true;
+          clearTimeout(disconnectArmTimer);
+          disconnectArmTimer = setTimeout(() => { S.disconnectArmed = false; renderHeader(); }, 4000);
+          renderHeader();
+          toast('Klik sekali lagi dalam 4 detik untuk menghentikan perekaman.');
+          break;
+        }
+        clearTimeout(disconnectArmTimer);
+        S.disconnectArmed = false;
+        target.disabled=true;
+        S.live=await api('/api/live/stop',{method:'POST',body:'{}'});
+        toast(S.live.message||'Perekaman dihentikan.');
+        await refresh();
+        break;
+      }
       case 'reload':await refresh();break;
       case 'mobile-filters':{modal('Filter analisis',`<label>Node<select id="mobile-node">${$('#node-filter').innerHTML}</select></label><label>Boot UGV<select id="mobile-run">${$('#run-filter').innerHTML}</select></label><label>Uptime awal (detik)<input id="mobile-from" type="number" min="0" value="${esc(S.filterDraft.from)}"></label><label>Uptime akhir (detik)<input id="mobile-to" type="number" min="0" value="${esc(S.filterDraft.to)}"></label>`,button('Reset','mobile-filter-reset','refresh')+button('Terapkan','mobile-filter-apply','check','primary'));break;}
       case 'mobile-filter-reset':resetFilters();$('#modal').close();await refresh({sessions:false});break;
@@ -941,7 +1039,35 @@ document.addEventListener('submit',async event=>{
   S.mpOptionsOpen=false;renderMpPopover();
   try{S.live=await api('/api/live/start',{method:'POST',body:JSON.stringify({name:S.form.name,port:S.form.port,duration:S.form.duration||null})});S.id=S.live.session_id;resetFilters();await refresh();toast('Koneksi serial dimulai. Menunggu stream UGV atau UAV.');}catch(error){toast(error.message);if(submit)submit.disabled=false;}
 });
-document.addEventListener('keydown',event=>{if(event.key==='Escape'&&S.mpOptionsOpen){S.mpOptionsOpen=false;renderMpPopover();renderHeader();$('[data-action="mp-options"]')?.focus();}if(event.key==='Escape'&&$('#sidebar').classList.contains('open')){$('#sidebar').classList.remove('open');$('#sidebar-scrim').hidden=true;$('[data-action=menu]')?.setAttribute('aria-expanded','false');updateNavigation();$('[data-action=menu]')?.focus();}if(event.key==='Enter'&&event.target.matches('[data-record-index]'))event.target.click();if(event.key==='Enter'&&event.target.id==='record-search'){event.preventDefault();S.offset=0;loadRecords().then(render).catch(e=>toast(e.message));}});
+document.addEventListener('keydown',event=>{
+  if(event.key==='Escape'&&S.mpOptionsOpen){S.mpOptionsOpen=false;renderMpPopover();renderHeader();$('[data-action="mp-options"]')?.focus();}
+  if(event.key==='Escape'&&$('#sidebar').classList.contains('open')){$('#sidebar').classList.remove('open');$('#sidebar-scrim').hidden=true;$('[data-action=menu]')?.setAttribute('aria-expanded','false');updateNavigation();$('[data-action=menu]')?.focus();}
+  if(event.key==='Enter'&&event.target.matches('[data-record-index]'))event.target.click();
+  if(event.key==='Enter'&&event.target.id==='record-search'){event.preventDefault();S.offset=0;loadRecords().then(render).catch(e=>toast(e.message));}
+  const typing = event.target?.matches?.('input, textarea, select, [contenteditable]') || event.ctrlKey || event.metaKey || event.altKey || $('#modal')?.open;
+  if (typing) return;
+  if (event.key >= '1' && event.key <= '5') {
+    const dest = PRIMARY_NAV[Number(event.key) - 1]?.[0];
+    if (dest) { event.preventDefault(); navigate(dest); }
+  } else if (event.key === 't' || event.key === 'T') {
+    event.preventDefault();
+    S.theme = applyTheme(S.theme === 'dark' ? 'light' : 'dark');
+    localStorage.setItem(THEME_KEY, S.theme);
+    render();
+    toast(S.theme === 'dark' ? 'Tampilan Dark Carbon aktif.' : 'Tampilan Warm Alabaster Light aktif.');
+  } else if ((event.key === 'r' || event.key === 'R') && !S.live.active) {
+    event.preventDefault();
+    refreshPorts();
+  } else if (event.key === '/') {
+    event.preventDefault();
+    const searchInput = $('#record-search') || $('#docs-search');
+    if (searchInput) searchInput.focus();
+    else { navigate('methodology'); requestAnimationFrame(() => $('#docs-search')?.focus()); }
+  } else if (event.key === '?') {
+    event.preventDefault();
+    shortcutsModal();
+  }
+});
 $('#sidebar-scrim').addEventListener('click',()=>{$('#sidebar').classList.remove('open');$('#sidebar-scrim').hidden=true;$('[data-action=menu]')?.setAttribute('aria-expanded','false');updateNavigation();});
 $('#modal').addEventListener('click',event=>{if(event.target===$('#modal')){const r=$('#modal').getBoundingClientRect();if(event.clientX<r.left||event.clientX>r.right||event.clientY<r.top||event.clientY>r.bottom)$('#modal').close();}});
 $('#file-input').addEventListener('change',event=>{uploadFiles([...event.target.files]);event.target.value='';});
@@ -984,5 +1110,12 @@ events.addEventListener('update',event=>{
   else if(S.view==='overview'||S.view==='sessions')render();
   else{renderHeader();renderSidebar();}
 });
-events.onerror=()=>{const live=$('#live-banner');if(S.live.active){live.hidden=false;live.textContent='Koneksi dashboard ke backend terputus. Browser mencoba tersambung kembali; cek proses backend sebelum melanjutkan.';}};
+events.onerror=()=>{
+  const live=$('#live-banner');
+  if(S.live.active){
+    live.hidden=false;
+    live.classList.add('is-error');
+    live.innerHTML=`<span class="dot"></span><span class="connection-banner-text"><strong>Koneksi dashboard ke backend terputus.</strong> Browser mencoba tersambung kembali; pastikan <code>run_dashboard.py</code> masih aktif.</span>${button('Muat ulang','reload','refresh','small')}`;
+  }
+};
 window.addEventListener('beforeunload',()=>events.close());

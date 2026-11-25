@@ -363,7 +363,7 @@ function renderDock(dock, devices, primaryUgv) {
           <button class="map-device-btn" data-map-focus="${esc(d.key)}">
             ${deviceLogo(d.kind, d.id, {size: 36, compact: true, status: d.status, manual: d.pos?.sourceKind === 'USER PROVIDED'})}
             <div class="map-device-info">
-              <div class="map-device-title">${esc(d.label)}</div>
+              <div class="map-device-title">${d.kind === 'node' ? `<span class="node-swatch n${d.id}" aria-hidden="true"></span>` : ''}<span>${esc(d.label)}</span></div>
               <div class="map-device-meta">
                 ${d.pos
                   ? `<span class="mono">${Number(d.pos.lat).toFixed(5)}, ${Number(d.pos.lon).toFixed(5)}</span>${finite(dist) ? ` · ${formatDistance(dist)}` : ''}`

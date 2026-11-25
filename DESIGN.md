@@ -102,13 +102,13 @@ components:
 
 SANCHAR combines Swiss-grid precision with the quiet editorial restraint of Anthropic, OpenAI, and `thisisask.com` (`#safeguards`). Surfaces remain flat, hairline-divided, and free of nested box-soup so field engineers can read live COM serial state, multi-hop wireless topology, `Rekaman terakhir`, and tabular telemetry at a glance.
 
-All brand lockups and monochrome iconography follow `asset/SANCHAR_VISUAL_IDENTITY.md`. Warm Alabaster Light is the default field-readable workspace, paired with a persistent Dark Carbon toggle for low-light monitoring.
+All brand lockups and monochrome iconography follow `asset/SANCHAR_VISUAL_IDENTITY.md`. **Dark Carbon (`#0d0e0d` / `#151614` + Signal Lime `#c4f542`)** is the flagship default workspace applied at first paint (`<html data-theme="dark">`), paired with a persistent **Warm Alabaster Light (`#f6f5f0` / `#ffffff`)** toggle (`T`) for bright outdoor daylight monitoring.
 
 **Key Characteristics:**
-- Unified `Inter` UI typography with `tabular-nums` across headings, body, KPIs, tables, and detail values; `JetBrains Mono` strictly confined to literal code, IDs, hex, COM ports, baud, coordinates, and formulas; `Montserrat` strictly for the `SANCHAR` wordmark.
-- Flat hairline-divided architecture: unified 4-column KPI band, underline monitor sub-tabs, inline dot status labels, and flat topology columns without nested dashed cards.
-- Dual-theme parity: Warm Alabaster (`#faf9f6`) for daylight clarity and Dark Carbon (`#0f0f0e` / `#171716`) with Signal Lime (`#c4f542`) reserved strictly for primary action and active selection in dark mode.
-- Integrated topbar workflow: Mission Planner `#capture-form` controls in top-left, offline `#session-select` + `+ Impor data` always active in top-right, and `Rekaman terakhir` inside `Ringkasan`.
+- Unified `Inter` UI typography with `tabular-nums` across headings, body, bolder `30px` KPIs, tables, and detail values; `JetBrains Mono` strictly confined to literal code, IDs, hex, COM ports, baud, coordinates, and formulas; `Montserrat` strictly for the `SANCHAR` wordmark.
+- Flat hairline-divided architecture: unified 4-column KPI band (neutral-ink numerals + quiet top-right status micro-dots), GPU FLIP sliding topnav active indicator, semantic directional SVG RF bridges (`WSN -> UGV -> UAV` with live/hover packet pulse), and interactive SVG chart crosshairs with active sample rings.
+- Dual-theme parity: Dark Carbon flagship default (`#0d0e0d` / `#151614`) with Signal Lime (`#c4f542`) reserved strictly for primary action and active selection, plus Warm Alabaster Light (`#f6f5f0`) one keystroke (`T`) away.
+- Integrated topbar workflow & power-user delight: Mission Planner `#capture-form` controls in top-left with 2-step armed `Disconnect` safeguard, compact `#session-select` + `+ Impor data` always active in top-right, `Rekaman terakhir` inside `Ringkasan`, and keyboard shortcuts (`1–5`, `T`, `R`, `/`, `?`).
 
 ## Colors
 

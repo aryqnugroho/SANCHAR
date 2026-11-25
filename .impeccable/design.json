@@ -20,7 +20,8 @@
       { "name": "floating-layer", "value": "0 14px 36px rgba(20, 20, 19, 0.12)", "purpose": "Mission Planner popover, dialogs, and chart tooltips." }
     ],
     "motion": [
-      { "name": "ease-standard", "value": "cubic-bezier(0.2, 0, 0, 1)", "purpose": "150ms state transitions for buttons, tabs, and hover states." }
+      { "name": "ease-standard", "value": "cubic-bezier(0.2, 0, 0, 1)", "purpose": "140-180ms state transitions for buttons, cards, and hover feedback." },
+      { "name": "ease-out", "value": "cubic-bezier(0.16, 1, 0.3, 1)", "purpose": "200-240ms GPU FLIP topnav indicator slide, view settle, modal/popover/toast entrances, and live radar pulse." }
     ],
     "breakpoints": [
       { "name": "xl", "value": "1600px" },
