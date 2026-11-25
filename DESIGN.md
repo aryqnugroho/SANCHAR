@@ -177,7 +177,7 @@ Restrained corner radii: `6px` for controls, inputs, and buttons; `8px` for card
 - `.hero-overview-frame` combines the 5-stage collision-free topology (`WSN -> SoftAP -> UGV -> SiK 433 MHz -> UAV`) with the 4-column hairline KPI band; all `.kpi-value` numbers render in neutral `var(--ink)` (`var(--muted)` when unmeasured).
 
 ### Frameless Monochrome Engineering Silhouettes
-- Single 24 px grid `1.75px` stroke SVG system in `dashboard/frontend/icons.js` with zero outer box borders: seismic waveform (`Node 1 SHM`), slope inclinometer (`Node 2 STABILITY`), acoustic wave (`Node 3 VICTIM`), side-profile tracked field rover (`UGV`), and top-down X-frame quadcopter (`UAV`).
+- Single 24 px grid `1.75px` stroke SVG system in `dashboard/frontend/icons.js` with zero outer box borders: seismic waveform (`Node 1 SHM`), slope inclinometer (`Node 2 STABILITY`), human survivor bust with symmetric acoustic waves (`Node 3 VICTIM`), side-profile tracked field rover (`UGV`), and pure top-down X-frame quadcopter without heading chevron (`UAV`).
 
 ## Do's and Don'ts
 

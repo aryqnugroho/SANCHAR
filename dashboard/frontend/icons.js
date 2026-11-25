@@ -45,11 +45,10 @@ function glyphSvg(kind, numId) {
     </svg>`;
   }
   if (kind === 'uav') {
-    // Frameless top-down X-frame quadcopter drone: sleek central avionics pod, nose chevron, 4 diagonal arms & 4 rotor discs (no outer box/diamond).
+    // Frameless top-down X-frame quadcopter drone: central avionics pod, 4 diagonal arms & 4 rotor discs (no heading mark, no outer box).
     return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <rect x="9.6" y="8.4" width="4.8" height="7.2" rx="1.8"/>
-      <path d="M10.7 6L12 4.5 13.3 6"/>
-      <path d="M9.9 9.2L5.6 5.6M14.1 9.2L18.4 5.6M9.9 14.8L5.6 18.4M14.1 14.8L18.4 18.4"/>
+      <rect x="9.6" y="8.6" width="4.8" height="6.8" rx="1.8"/>
+      <path d="M9.9 9.4L5.6 5.6M14.1 9.4L18.4 5.6M9.9 14.6L5.6 18.4M14.1 14.6L18.4 18.4"/>
       <circle cx="5.6" cy="5.6" r="3.1"/>
       <circle cx="18.4" cy="5.6" r="3.1"/>
       <circle cx="5.6" cy="18.4" r="3.1"/>
@@ -76,13 +75,12 @@ function glyphSvg(kind, numId) {
     </svg>`;
   }
   if (Number(numId) === 3) {
-    // Node 3 VICTIM: Frameless omnidirectional acoustic/vibration transponder arcs.
+    // Node 3 VICTIM: Frameless human survivor silhouette flanked by symmetric acoustic/vibration detection waves.
     return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <circle cx="12" cy="12" r="2.1" fill="currentColor" stroke="none"/>
-      <path d="M8.3 15.7a5.2 5.2 0 0 1 0-7.4"/>
-      <path d="M15.7 8.3a5.2 5.2 0 0 1 0 7.4"/>
-      <path d="M5.2 18.8a9.6 9.6 0 0 1 0-13.6"/>
-      <path d="M18.8 5.2a9.6 9.6 0 0 1 0 13.6"/>
+      <circle cx="12" cy="8.8" r="2.5"/>
+      <path d="M7.6 18.4c0-2.5 2-4.3 4.4-4.3s4.4 1.8 4.4 4.3"/>
+      <path d="M4.5 6.6C2.2 9.7 2.2 13.9 4.5 17"/>
+      <path d="M19.5 6.6C21.8 9.7 21.8 13.9 19.5 17"/>
     </svg>`;
   }
   // Generic WSN Sensor Node 4+: Frameless signal beacon stem & arcs.
@@ -128,7 +126,7 @@ export function deviceLogo(kind, id, {
 } = {}) {
   const meta = deviceMeta(kind, id);
   const badge = badgeText || (compact ? (meta.shortCode || meta.code) : meta.code);
-  const hasHeading = headingDeg !== null && headingDeg !== undefined && headingDeg !== '' && Number.isFinite(Number(headingDeg));
+  const hasHeading = kind !== 'uav' && headingDeg !== null && headingDeg !== undefined && headingDeg !== '' && Number.isFinite(Number(headingDeg));
   const style = `--dev-size:${size}px`;
   return `<span class="device-logo kind-${esc(kind)} status-${esc(status)} ${compact ? 'is-compact' : ''} ${manual ? 'is-manual' : ''}" style="${style}" title="${esc(meta.title)}">
     ${hasHeading ? `<span class="device-heading" style="transform:rotate(${Number(headingDeg)}deg)" aria-hidden="true"></span>` : ''}
