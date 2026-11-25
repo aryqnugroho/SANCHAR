@@ -34,33 +34,42 @@ try{
   function assert(ok,message){if(!ok)throw Error(message);}
   for(const width of [1440,1280,1024,768,390,360,320]){
     await call('Emulation.setDeviceMetricsOverride',{width,height:800,deviceScaleFactor:1,mobile:width<768});
-    // Wait for the media-query callback before interacting with the drawer.
-    await until(width<768?"document.querySelector('#sidebar').inert":"!document.querySelector('#sidebar').inert");
+    await until(width<768?"document.querySelector('#sidebar').inert && !document.querySelector('#sidebar').hidden":"document.querySelector('#sidebar').hidden && !!document.querySelector('.topnav-bar')");
     for(const view of ['overview','sessions','connectivity','qos','telemetry','latest','events','data','compare','methodology']){
-      // Open the mobile drawer before activating the actual navigation item.
       if(width<768)await evaluate("document.querySelector('[data-action=menu]').click()");
       await evaluate(`document.querySelector('[data-view=${view}]').click()`);
       await pause(100);
       assert(await evaluate(`document.documentElement.scrollWidth <= innerWidth+1`),`Overflow ${view} at ${width}`);
       assert(await evaluate("document.title.startsWith('SANCHAR') && !!document.querySelector('h1')"),`Brand/page ${view}`);
+      if(view==='overview'){
+        assert(await evaluate(`(()=>{
+          return [...document.querySelectorAll('.network-node-head')].every(h=>{
+            const name=h.querySelector('.network-node-name')?.getBoundingClientRect();
+            const b=h.querySelector('.badge')?.getBoundingClientRect();
+            return !name || !b || (name.right + 4 <= b.left);
+          });
+        })()`),`Node label/badge collision at ${width}`);
+      }
     }
-    checks.push(`10 pages without overflow at ${width}px`);
+    checks.push(`10 pages without overflow or label collision at ${width}px`);
   }
-  for(const width of [1440,768,360]){
-    await call('Emulation.setDeviceMetricsOverride',{width,height:480,deviceScaleFactor:1,mobile:width<768});
-    // Wait for the media-query callback before interacting with the drawer.
-    await until(width<768?"document.querySelector('#sidebar').inert":"!document.querySelector('#sidebar').inert");
-    if(width<768)await evaluate("document.querySelector('[data-action=menu]').click()");
-    await until("!document.querySelector('#sidebar').inert");
-    assert(await evaluate("(()=>{const n=document.querySelector('.sidebar-nav');n.scrollTop=n.scrollHeight;return n.scrollTop>0 && n.scrollHeight>n.clientHeight})()"),`Sidebar scroll ${width}`);
+  for(const width of [1440,768]){
+    await call('Emulation.setDeviceMetricsOverride',{width,height:480,deviceScaleFactor:1,mobile:false});
+    await until("document.querySelector('#sidebar').hidden && !!document.querySelector('.topnav-bar')");
     await evaluate("document.querySelector('[data-view=methodology]').focus()");
-    await until("(()=>{const r=document.activeElement.getBoundingClientRect(),n=document.querySelector('.sidebar-nav').getBoundingClientRect();return document.activeElement.matches('[data-view=methodology]') && r.top>=n.top-1&&r.bottom<=n.bottom+1})()");
-    if(width<768){
-      await call('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape'});
-      assert(await evaluate("!document.querySelector('.workspace').inert && document.querySelector('#sidebar').inert"),'Drawer inert restoration');
-    }
+    assert(await evaluate("document.activeElement?.matches('[data-view=methodology]')"),`Topnav keyboard focus ${width}`);
   }
-  checks.push('Sidebar scroll and keyboard focus at 480px height on desktop/tablet/mobile');
+  await call('Emulation.setDeviceMetricsOverride',{width:360,height:480,deviceScaleFactor:1,mobile:true});
+  await until("document.querySelector('#sidebar').inert && !document.querySelector('#sidebar').hidden");
+  await evaluate("document.querySelector('[data-action=menu]').click()");
+  await until("!document.querySelector('#sidebar').inert");
+  assert(await evaluate("(()=>{const n=document.querySelector('.sidebar-nav');n.scrollTop=n.scrollHeight;return n.scrollTop>0 && n.scrollHeight>n.clientHeight})()"),'Mobile drawer scroll 360');
+  await evaluate("document.querySelector('[data-view=methodology]').focus()");
+  await until("(()=>{const r=document.activeElement.getBoundingClientRect(),n=document.querySelector('.sidebar-nav').getBoundingClientRect();return document.activeElement.matches('[data-view=methodology]') && r.top>=n.top-1&&r.bottom<=n.bottom+1})()");
+  await call('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape'});
+  assert(await evaluate("!document.querySelector('.workspace').inert && document.querySelector('#sidebar').inert"),'Drawer inert restoration');
+  checks.push('Full-width topnav keyboard focus on desktop/tablet and drawer scroll/Escape on mobile at 480px height');
+
   await call('Emulation.setDeviceMetricsOverride',{width:1440,height:1000,deviceScaleFactor:1,mobile:false});
   await evaluate("document.querySelector('[data-view=overview]').click()");
   await until("!!document.querySelector('svg[data-chart-id]')");

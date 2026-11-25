@@ -150,31 +150,34 @@ The palette anchors on warm stone/carbon neutrals with quiet WCAG AA semantic st
 
 ## Layout
 
-Two-column sticky shell (`228px` flat rail + fluid workspace) below a sticky `54px` topbar integrating Mission Planner `#capture-form` (left) and `#session-select` + `+ Impor data` (right). Below `1024px`, the sidebar collapses to a `68px` icon rail; below `768px`, the topbar stacks cleanly into two rows with zero horizontal overflow down to `320px`.
+Full-width single-column workspace (`max-width: 1480px`, zero permanent left sidebar on desktop/tablet `>= 768px`) beneath a sticky two-tier header:
+- **Row 1 (`.topbar-main`)**: Official `SANCHAR` lockup + Mission Planner `#capture-form` serial controls on the left; `#session-select` + `+ Impor data` + theme toggle on the right.
+- **Row 2 (`.topnav-bar`)**: 5 primary monitoring views (`Ringkasan`, `Konektivitas & Zona`, `Kualitas Jaringan`, `Telemetry Node`, `Latest-State Buffer`) on the left, paired with 5 secondary workspace tools (`Riwayat`, `Bandingkan`, `Events & SD`, `Data Explorer`, `Referensi`) right-aligned on the same row. Below `768px`, navigation moves into an accessible slide-over drawer (`#sidebar`) plus quick mobile monitor tabs, with zero horizontal overflow down to `320px`.
 
 ## Elevation & Depth
 
-**The Flat-By-Default Rule.** Restrained 1 px hairline borders (`--line`) define structural separation with zero ambient glow or nested card shadows. Soft elevation (`0 14px 36px rgba(20,20,19,0.12)` light / `0 18px 44px rgba(0,0,0,0.5)` dark) is reserved strictly for floating layers (`#mp-options-popover`, `<dialog>` modals, map inspector, and chart tooltips).
+**The Flat-By-Default Rule.** Restrained 1 px hairline borders (`--line`) define structural separation with zero ambient glow or nested card shadows. Soft elevation (`0 14px 36px rgba(20,20,19,0.12)` light / `0 18px 44px rgba(10,10,9,0.52)` dark) is reserved strictly for floating layers (`#mp-options-popover`, `<dialog>` modals, mobile `#sidebar` drawer, map inspector, and chart tooltips).
 
 ## Shapes
 
-Restrained corner radii: `6px` for controls, inputs, and buttons; `8px` for cards and bands; `12px` for dialogs; circles reserved for WSN node emblems and status dots; rounded rectangles (`7px`) for UGV rover emblems; diamond frames inside SVG for UAV aerial relays.
+Restrained corner radii: `6px` for controls, inputs, and buttons; `8px` for cards and bands; `12px` for dialogs. Device glyphs render completely frameless in UI surfaces (circular disc backdrop used strictly on floating `.map-marker` pins over map tiles).
 
 ## Components
 
 ### Buttons
 - **Shape:** `6px` radius.
 - **Primary:** Solid Carbon (`#141413` / `#faf9f6`) on light; Signal Lime (`#c4f542` / `#141413`) on dark.
-- **Secondary / Subtle:** Hairline bordered surface fill transitioning in `150ms cubic-bezier(0.2, 0, 0, 1)`.
+- **Secondary / Subtle:** Hairline bordered surface fill transitioning in `140ms cubic-bezier(0.2, 0, 0, 1)`.
 
-### Integrated Mission Planner Header
+### Integrated Mission Planner Header & Two-Tier Top Navigation
 - Flat inline `<form id="capture-form">` in `.topbar-left` with status dot (`Offline` / `LIVE`), `#capture-port`, refresh icon, `115200` indicator, `#mp-options-popover` toggle (`#capture-name`, `#capture-duration`), and `Connect` / `Disconnect`.
+- Unified `.topnav-bar` below `.topbar-main` providing 1-click access to all 10 `[data-view=...]` destinations without sidebar duplication.
 
-### Underline Monitor Sub-Tabs
-- Borderless underline tab strip (`.monitor-subtabs`) across `overview`, `connectivity`, `qos`, `telemetry`, and `latest` using `data-monitor-tab` while preserving all 10 `[data-view=...]` sidebar items.
+### Unified Hero Topology & Neutral KPI Band
+- `.hero-overview-frame` combines the 5-stage collision-free topology (`WSN -> SoftAP -> UGV -> SiK 433 MHz -> UAV`) with the 4-column hairline KPI band; all `.kpi-value` numbers render in neutral `var(--ink)` (`var(--muted)` when unmeasured).
 
-### Swiss Monochrome Device Emblems
-- Single 24 px grid 1.8 px outline SVG system in `dashboard/frontend/icons.js`: WSN Node 1/2/3 inside circular badges, UGV inside rounded-rect badges, UAV inside diamond-framed overhead rotor glyphs.
+### Frameless Monochrome Engineering Silhouettes
+- Single 24 px grid `1.75px` stroke SVG system in `dashboard/frontend/icons.js` with zero outer box borders: seismic waveform (`Node 1 SHM`), slope inclinometer (`Node 2 STABILITY`), acoustic wave (`Node 3 VICTIM`), side-profile tracked field rover (`UGV`), and top-down X-frame quadcopter (`UAV`).
 
 ## Do's and Don'ts
 

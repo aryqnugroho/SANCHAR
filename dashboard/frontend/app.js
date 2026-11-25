@@ -21,7 +21,7 @@ function applyTheme(theme) {
 const NODE = {1:{name:'SHM',color:'#186346',darkColor:'#8fd1a9',bg:'#eef6f2'},2:{name:'STABILITY',color:'#295880',darkColor:'#9bb8e8',bg:'#eff4fa'},3:{name:'VICTIM',color:'#8c5610',darkColor:'#e2c98f',bg:'#f9f5eb'}};
 const ZONES = ['NO_NODE','NODE1_ONLY','NODE2_ONLY','NODE1_NODE2','NODE3_ONLY','NODE1_NODE3','NODE2_NODE3','ALL_NODES'];
 const stateLabels = {completed:'Selesai',recording:'Merekam',waiting:'Menunggu perangkat',reconnecting:'Koneksi terputus',interrupted:'Terhenti',failed:'Gagal',stopping:'Menghentikan',draining:'Menyelesaikan indeks'};
-const linkTone = state => ({CONNECTED:'teal',AVAILABLE:'teal',BOTH:'teal',UAV_RX:'teal',TX_SENT:'teal',ACCEPTED:'teal',UGV_RF_ATI7:'teal','3D':'teal','2D':'teal',DGPS:'teal',GPS_FIX:'teal',DEGRADED:'amber',STALE:'amber',TX_ONLY:'amber',UGV_TX:'amber',OUT_OF_ORDER:'amber',NO_FIX:'amber',DISCONNECTED:'red',CRC_ERROR:'red',FRAMING_ERROR:'red'})[state] || 'gray';
+const linkTone = state => ({CONNECTED:'teal',AVAILABLE:'teal',BOTH:'teal',UAV_RX:'teal',TX_SENT:'teal',ACCEPTED:'teal',UGV_RF_ATI7:'teal','3D':'teal','2D':'teal',DGPS:'teal',GPS_FIX:'teal',MATCH:'teal',DEGRADED:'amber',STALE:'amber',TX_ONLY:'amber',UGV_TX:'amber',OUT_OF_ORDER:'amber',NO_FIX:'amber',REVIEW_DIFFERENCE:'amber',DISCONNECTED:'red',CRC_ERROR:'red',FRAMING_ERROR:'red',FRAME_OVERFLOW:'red'})[state] || 'gray';
 function fmtBitrate(bps) {
   if (!finite(bps)) return {val:'N/A', unit:''};
   return Number(bps) >= 1000 ? {val:num(Number(bps)/1000, 2), unit:'kbps'} : {val:num(bps, 1), unit:'bit/s'};
@@ -30,14 +30,13 @@ function fmtBitrateText(bps) {
   const b = fmtBitrate(bps);
   return b.unit ? `${b.val} ${b.unit}` : 'N/A';
 }
-function codeChip(code, tone='gray') { return `<span class="code-chip ${tone}"><span class="dot"></span>${esc(code)}</span>`; }
 const ICONS = {
   overview:'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
   live:'M3 12h4l3-8 4 16 3-8h4',sessions:'M3 7h18v13H3z M7 3v4 M17 3v4 M3 11h18',
   connectivity:'M12 8V3 M5 16v-4h14v4 M12 12v4 M2 17h6v5H2z M9 17h6v5H9z M16 17h6v5h-6z M9 3h6v5H9z',
   qos:'M4 20V10 M10 20V4 M16 20v-8 M22 20H2',telemetry:'M3 3h18v14H3z M8 21h8 M12 17v4 M6 10h3l2-4 3 8 2-4h2',
   latest:'M3 6l9-4 9 4-9 4-9-4z M3 12l9 4 9-4 M3 18l9 4 9-4',events:'M4 4h16v16H4z M8 8h8 M8 12h8 M8 16h5',
-  data:'M3 3h18v18H3z M3 9h18 M3 15h18 M9 3v18',compare:'M4 7h16 M16 3l4 4-4 4 M20 17H4 M8 13l-4 4 4 4',
+  data:'M3 3h18v18H3z M3 9h18 M15 3v18 M3 15h18 M9 3v18',compare:'M4 7h16 M16 3l4 4-4 4 M20 17H4 M8 13l-4 4 4 4',
   methodology:'M4 3h6c2 0 2 2 2 2s0-2 2-2h6v17h-6c-2 0-2 2-2 2s0-2-2-2H4z M12 5v17',
   plus:'M12 5v14 M5 12h14',upload:'M12 16V3 M7 8l5-5 5 5 M3 15v6h18v-6',download:'M12 3v13 M7 11l5 5 5-5 M3 16v5h18v-5',
   arrow:'M5 12h14 M14 7l5 5-5 5',chevron:'M9 5l7 7-7 7',close:'M6 6l12 12 M18 6L6 18',menu:'M4 6h16 M4 12h16 M4 18h16',
@@ -62,12 +61,19 @@ const views = [
   ['Inspeksi',[['events','Events & Storage'],['data','Data Explorer']]],
   ['Referensi',[['methodology','Referensi & Glosarium']]],
 ];
-const MONITOR_TABS = [
+const PRIMARY_NAV = [
   ['overview', 'Ringkasan'],
   ['connectivity', 'Konektivitas & Zona'],
   ['qos', 'Kualitas Jaringan'],
   ['telemetry', 'Telemetry Node'],
   ['latest', 'Latest-State Buffer'],
+];
+const SECONDARY_NAV = [
+  ['sessions', 'Riwayat'],
+  ['compare', 'Bandingkan'],
+  ['events', 'Events & SD'],
+  ['data', 'Data Explorer'],
+  ['methodology', 'Referensi'],
 ];
 const titles = Object.fromEntries(views.flatMap(([,items])=>items));
 const initial = new URLSearchParams(location.hash.split('?')[1] || '');
@@ -98,14 +104,21 @@ async function api(path, options={}) {
 const params = extra => new URLSearchParams({...S.filters,...extra}).toString();
 function syncUrl() { history.replaceState(null,'',`#${S.view}?${new URLSearchParams({...S.filters,...(S.id?{session:S.id}:{})})}`); }
 function toast(message) { $('#toast').textContent=message; $('#toast').hidden=false; clearTimeout(toastTimer); toastTimer=setTimeout(()=>$('#toast').hidden=true,6000); }
+const isMobileNav = () => matchMedia('(max-width:767px)').matches;
 function updateNavigation() {
-  const mobile=matchMedia('(max-width:767px)').matches,open=mobile&&$('#sidebar').classList.contains('open');
+  const mobile=isMobileNav(),open=mobile&&$('#sidebar').classList.contains('open');
+  $('#sidebar').hidden=!mobile;
   $('#sidebar').inert=mobile&&!open;
   $('.workspace').inert=open;
   $('#sidebar-scrim').hidden=!open;
   $('[data-action=menu]')?.setAttribute('aria-expanded',String(open));
 }
-matchMedia('(max-width:767px)').addEventListener('change',()=>{ $('#sidebar').classList.remove('open');updateNavigation(); });
+matchMedia('(max-width:767px)').addEventListener('change',()=>{
+  $('#sidebar').classList.remove('open');
+  renderSidebar();
+  renderHeader();
+  updateNavigation();
+});
 document.addEventListener('keydown',event=>{
   if(event.key!=='Tab'||!$('#sidebar').classList.contains('open'))return;
   const items=[...$('#sidebar').querySelectorAll('button:not(:disabled),a[href]')];
@@ -114,7 +127,16 @@ document.addEventListener('keydown',event=>{
   else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first.focus();}
 });
 function renderSidebar() {
-  patchHTML($('#sidebar'),`<div class="brand"><div class="brand-mark">${sancharLogoSvg('brand-svg')}</div><div class="brand-text"><span class="brand-name">SANCHAR</span><span class="brand-caption">Wireless Response Network</span></div></div><nav class="sidebar-nav" aria-label="Halaman dashboard">${views.map(([group,items],i)=>`<div class="${i===3?'sidebar-bottom':''}"><div class="nav-section"><div class="nav-label">${group}</div>${items.map(([id,label])=>`<button class="nav-item ${S.view===id?'active':''}" data-view="${id}" title="${label}" ${S.view===id?'aria-current="page"':''}>${icon(id)}<span>${label}</span>${id==='overview'&&S.live.active?'<span class="dot nav-dot live-pulse"></span>':''}</button>`).join('')}</div></div>`).join('')}</nav><div class="local-note"><div><strong>Workspace lokal</strong>Penyimpanan &amp; analisis di perangkat ini</div></div>`);
+  const sb=$('#sidebar');
+  if(!isMobileNav()){
+    sb.classList.remove('open');
+    sb.hidden=true;
+    sb.inert=false;
+    patchHTML(sb,'');
+    return;
+  }
+  sb.hidden=false;
+  patchHTML(sb,`<div class="drawer-head"><div class="brand"><div class="brand-mark">${sancharLogoSvg('brand-svg')}</div><div class="brand-text"><span class="brand-name">SANCHAR</span><span class="brand-caption">Wireless Response Network</span></div></div><button type="button" class="icon-button" data-action="drawer-close" aria-label="Tutup navigasi">${icon('close')}</button></div><nav class="sidebar-nav" aria-label="Halaman dashboard">${views.map(([group,items],i)=>`<div class="${i===3?'sidebar-bottom':''}"><div class="nav-section"><div class="nav-label">${group}</div>${items.map(([id,label])=>`<button class="nav-item ${S.view===id?'active':''}" data-view="${id}" title="${label}" ${S.view===id?'aria-current="page"':''}><span>${label}</span>${id==='overview'&&S.live.active?'<span class="dot nav-dot live-pulse"></span>':''}</button>`).join('')}</div></div>`).join('')}</nav><div class="local-note"><div><strong>Workspace lokal</strong>Penyimpanan &amp; analisis di perangkat ini</div></div>`);
 }
 function renderMpPopover() {
   const pop = $('#mp-options-popover');
@@ -135,18 +157,20 @@ function renderMpPopover() {
 }
 function renderHeader() {
   const active = Boolean(S.live.active);
+  const mobile = isMobileNav();
   const hasDraft = Boolean(S.form.name || S.form.duration);
   const statusEl = active
     ? `<span class="mp-status is-live" title="${esc(S.live.message || 'Tersambung')}"><span class="dot live-pulse"></span><span>${esc(S.live.device_role || 'LIVE')}</span><span class="mp-count numeric">${num(S.live.records)}</span></span>`
     : `<span class="mp-status" title="UART offline — arsip pengujian tetap dapat ditinjau"><span class="dot"></span><span>Offline</span></span>`;
   const portOptions = `<option value="">${S.ports.length ? 'Auto COM' : 'Deteksi COM'}</option>${S.ports.map(p=>`<option value="${esc(p.device)}" ${S.form.port===p.device?'selected':''}>${esc(p.device)}${p.description?' · '+esc(p.description):''}</option>`).join('')}`;
-  patchHTML($('#header'),`<div class="topbar-left"><button class="icon-button hide-desktop" data-action="menu" aria-label="Buka navigasi" aria-controls="sidebar" aria-expanded="${$('#sidebar').classList.contains('open')}">${icon('menu')}</button><span class="topbar-brand hide-desktop">${sancharLogoSvg('topbar-svg')}<span>SANCHAR</span></span><form id="capture-form" class="mp-serial-bar" role="group" aria-label="Kontrol koneksi serial UART">${statusEl}<span class="mp-sep" aria-hidden="true"></span><select id="capture-port" class="mp-port-select" aria-label="Pilih port COM serial" ${active?'disabled':''}>${portOptions}</select><button type="button" class="icon-button mp-btn-icon" data-action="ports-refresh" aria-label="Muat ulang daftar port COM" title="Refresh port COM" ${active?'disabled':''}>${icon('refresh')}</button><span class="mp-sep mp-baud-sep" aria-hidden="true"></span><span class="mp-baud mono" title="Kecepatan serial tetap 115200 baud">115200</span><button type="button" class="icon-button mp-btn-icon ${S.mpOptionsOpen?'is-active':''} ${hasDraft?'has-draft':''}" data-action="mp-options" aria-label="Opsi cepat nama dan durasi sesi" aria-expanded="${S.mpOptionsOpen}" title="Opsi nama &amp; durasi sesi" ${active?'disabled':''}>${icon('sliders')}</button>${active?`<button type="button" class="btn small danger mp-connect-btn" data-action="stop-capture">${icon('stop')}<span>Disconnect</span></button>`:`<button type="submit" class="btn small primary mp-connect-btn">${icon('play')}<span>Connect</span></button>`}</form></div><div class="topbar-right"><select id="session-select" aria-label="Sesi pengujian aktif"><option value="">${S.sessions.length?'Pilih pengujian tersimpan':'Belum ada pengujian'}</option>${S.sessions.map(s=>`<option value="${s.id}" ${s.id===S.id?'selected':''}>${esc(s.name)}</option>`).join('')}</select>${button('Impor data','import','plus','small')}<button type="button" class="icon-button theme-toggle" data-action="toggle-theme" aria-label="${S.theme==='dark'?'Ganti ke tampilan terang':'Ganti ke tampilan carbon'}" title="${S.theme==='dark'?'Tampilan Terang':'Tampilan Carbon'}">${icon(S.theme==='dark'?'sun':'moon')}</button></div>`);
+  const topnavHtml = mobile ? '' : `<div class="topnav-wrap"><nav class="topnav-bar" aria-label="Navigasi utama"><div class="topnav-group topnav-primary">${PRIMARY_NAV.map(([id,label])=>`<button type="button" class="topnav-item ${S.view===id?'active':''}" data-view="${id}" ${S.view===id?'aria-current="page"':''}><span>${label}</span>${id==='overview'&&active?'<span class="dot nav-dot live-pulse"></span>':''}</button>`).join('')}</div><div class="topnav-group topnav-secondary" aria-label="Sesi, inspeksi, dan referensi">${SECONDARY_NAV.map(([id,label])=>`<button type="button" class="topnav-item ${S.view===id?'active':''}" data-view="${id}" title="${esc(titles[id])}" ${S.view===id?'aria-current="page"':''}><span>${label}</span></button>`).join('')}</div></nav></div>`;
+  patchHTML($('#header'),`<div class="topbar-main"><div class="topbar-left"><button class="icon-button hide-desktop" data-action="menu" aria-label="Buka navigasi" aria-controls="sidebar" aria-expanded="${$('#sidebar').classList.contains('open')}">${icon('menu')}</button><button type="button" class="topbar-brand-btn" data-action="go-home" title="SANCHAR · Ringkasan pengujian">${sancharLogoSvg('topbar-svg')}<span class="topbar-brand-word">SANCHAR</span></button><span class="mp-sep" aria-hidden="true"></span><form id="capture-form" class="mp-serial-bar" role="group" aria-label="Kontrol koneksi serial UART">${statusEl}<span class="mp-sep" aria-hidden="true"></span><select id="capture-port" class="mp-port-select" aria-label="Pilih port COM serial" ${active?'disabled':''}>${portOptions}</select><button type="button" class="icon-button mp-btn-icon" data-action="ports-refresh" aria-label="Muat ulang daftar port COM" title="Refresh port COM" ${active?'disabled':''}>${icon('refresh')}</button><span class="mp-sep mp-baud-sep" aria-hidden="true"></span><span class="mp-baud mono" title="Kecepatan serial tetap 115200 baud">115200</span><button type="button" class="icon-button mp-btn-icon ${S.mpOptionsOpen?'is-active':''} ${hasDraft?'has-draft':''}" data-action="mp-options" aria-label="Opsi cepat nama dan durasi sesi" aria-expanded="${S.mpOptionsOpen}" title="Opsi nama &amp; durasi sesi" ${active?'disabled':''}>${icon('sliders')}</button>${active?`<button type="button" class="btn small danger mp-connect-btn" data-action="stop-capture">${icon('stop')}<span>Disconnect</span></button>`:`<button type="submit" class="btn small primary mp-connect-btn">${icon('play')}<span>Connect</span></button>`}</form></div><div class="topbar-right"><select id="session-select" aria-label="Sesi pengujian aktif"><option value="">${S.sessions.length?'Pilih pengujian tersimpan':'Belum ada pengujian'}</option>${S.sessions.map(s=>`<option value="${s.id}" ${s.id===S.id?'selected':''}>${esc(s.name)}</option>`).join('')}</select>${button('Impor data','import','plus','small')}<button type="button" class="icon-button theme-toggle" data-action="toggle-theme" aria-label="${S.theme==='dark'?'Ganti ke tampilan terang':'Ganti ke tampilan carbon'}" title="${S.theme==='dark'?'Tampilan Terang':'Tampilan Carbon'}">${icon(S.theme==='dark'?'sun':'moon')}</button></div></div>${topnavHtml}`);
   const banner=$('#live-banner');
   banner.hidden=!S.live.active || S.live.session_id===S.id;
   if (!banner.hidden) banner.innerHTML=`<span class="dot live-pulse"></span><span class="connection-banner-text"><strong>${esc(stateLabels[S.live.status] || 'Live')}</strong>${S.live.device_role?' · '+esc(S.live.device_role):''} · ${num(S.live.records)} record tersimpan · Anda sedang melihat sesi arsip lain.</span>${button('Buka sesi live','open-live-session','arrow','small subtle')}`;
 }
-function monitorSubtabs() {
-  return `<nav class="monitor-subtabs" aria-label="Sub-halaman pemantauan jaringan">${MONITOR_TABS.map(([id,label])=>`<button type="button" class="monitor-subtab ${S.view===id?'active':''}" data-monitor-tab="${id}" ${S.view===id?'aria-current="page"':''}>${icon(id)}<span>${label}</span></button>`).join('')}</nav>`;
+function mobileMonitorTabs() {
+  return `<nav class="mobile-monitor-tabs" aria-label="Sub-halaman pemantauan cepat">${PRIMARY_NAV.map(([id,label])=>`<button type="button" class="mobile-monitor-tab ${S.view===id?'active':''}" data-monitor-tab="${id}" ${S.view===id?'aria-current="page"':''}><span>${label}</span></button>`).join('')}</nav>`;
 }
 function heading(title, subtitle, actions='') {
   return `<div class="main-heading"><div><h1>${title}</h1><p>${subtitle}</p></div>${actions?`<div class="page-actions">${actions}</div>`:''}</div>`;
@@ -154,17 +178,20 @@ function heading(title, subtitle, actions='') {
 function empty(title, description, ico='signal', action='') { return `<div class="empty"><div class="empty-icon">${icon(ico)}</div><h3>${title}</h3><p>${description}</p>${action}</div>`; }
 function card(title, subtitle, content, action='', foot='') { return `<section class="card"><div class="card-header"><div><h2>${title}</h2>${subtitle?`<p>${subtitle}</p>`:''}</div>${action}</div>${content}${foot?`<div class="card-foot">${foot}</div>`:''}</section>`; }
 function notice(text, kind='info') { return `<div class="notice ${kind==='warning'?'amber':kind==='error'?'error':''}">${icon(kind==='warning'?'warning':'info')}<div>${text}</div></div>`; }
-function kpi(label, value, unit, note, tone='neutral') { return `<section class="card kpi tone-${esc(tone)}"><div class="kpi-top"><span>${label}</span></div><div class="kpi-value">${value}<span class="unit">${unit||''}</span></div><div class="kpi-note">${note}</div></section>`; }
+function kpi(label, value, unit, note) {
+  const unmeasured = value === 'N/A' || value === 'NOT MEASURED';
+  return `<section class="card kpi ${unmeasured?'is-unmeasured':''}"><div class="kpi-top"><span>${label}</span></div><div class="kpi-value">${value}<span class="unit">${unit||''}</span></div><div class="kpi-note"><span>${note}</span></div></section>`;
+}
 function details(rows) { return `<div class="detail-list">${rows.map(([key,value])=>`<div class="detail-row"><span class="label">${key}</span><span class="value">${value??'N/A'}</span></div>`).join('')}</div>`; }
 function exportActions() { return button('Ekspor laporan','export','download'); }
 function sourceCaption() { return S.summary?.session.captured_at ? `Data diambil ${date(S.summary.session.captured_at)}. ${S.summary.session.status==='recording'?'Perekaman sedang berlangsung.':'Tampilan terakhir tersimpan dan dapat dibuka kembali.'}` : 'Data belum diterima. Waktu pengambilan akan dicatat saat record pertama diterima.'; }
 function filters() {
   if (!S.summary) return '';
   const runs=S.summary.runs;
-  return `<div class="mobile-filter-bar hide-desktop">${button('Filter node & waktu','mobile-filters','search','small')}${sessionBadge(S.summary.session)}</div><div class="filters desktop-filters" aria-label="Filter analisis"><span class="filter-label">${icon('search')}</span><select id="node-filter" aria-label="Filter node"><option value="">Semua node</option>${Object.entries(NODE).map(([n,v])=>`<option value="${n}" ${String(S.filters.node)===n?'selected':''}>Node ${n} · ${v.name}</option>`).join('')}</select><select id="run-filter" aria-label="Filter boot UGV"><option value="">Semua boot UGV</option>${runs.map(run=>`<option value="${esc(run)}" ${S.filters.run===run?'selected':''}>${esc(run)}</option>`).join('')}</select><span class="filter-divider"></span><input id="time-from" class="range-input" type="number" min="0" step="0.1" placeholder="Dari (s UGV)" aria-label="Uptime UGV awal dalam detik" value="${esc(S.filterDraft.from)}"><input id="time-to" class="range-input" type="number" min="0" step="0.1" placeholder="Sampai (s)" aria-label="Uptime UGV akhir dalam detik" value="${esc(S.filterDraft.to)}">${button('Terapkan','time-filter',null,'small')}${Object.values(S.filters).some(Boolean)?button('Reset filter','reset-filter','refresh','small subtle filter-reset'):''}<span class="small muted filter-reset">${sessionBadge(S.summary.session)}</span></div>`;
+  return `<div class="mobile-filter-bar hide-desktop">${button('Filter node & waktu','mobile-filters','search','small')}${sessionBadge(S.summary.session)}</div><div class="filters desktop-filters" aria-label="Filter analisis"><span class="filter-label">${icon('search')}<span>Filter</span></span><select id="node-filter" aria-label="Filter node"><option value="">Semua node</option>${Object.entries(NODE).map(([n,v])=>`<option value="${n}" ${String(S.filters.node)===n?'selected':''}>Node ${n} · ${v.name}</option>`).join('')}</select><select id="run-filter" aria-label="Filter boot UGV"><option value="">Semua boot UGV</option>${runs.map(run=>`<option value="${esc(run)}" ${S.filters.run===run?'selected':''}>${esc(run)}</option>`).join('')}</select><span class="filter-divider"></span><input id="time-from" class="range-input" type="number" min="0" step="0.1" placeholder="Dari (s UGV)" aria-label="Uptime UGV awal dalam detik" value="${esc(S.filterDraft.from)}"><input id="time-to" class="range-input" type="number" min="0" step="0.1" placeholder="Sampai (s)" aria-label="Uptime UGV akhir dalam detik" value="${esc(S.filterDraft.to)}">${button('Terapkan','time-filter',null,'small')}${Object.values(S.filters).some(Boolean)?button('Reset filter','reset-filter','refresh','small subtle filter-reset'):''}<span class="small muted filter-reset">${sessionBadge(S.summary.session)}</span></div>`;
 }
 
-function lineChart(series,{unit='dBm',min=null,max=null,step=false,height=250}={}) {
+function lineChart(series,{unit='dBm',min=null,max=null,step=false,height=240}={}) {
   const chartId=registerChart(series,unit);
   const valid=series.flatMap(s=>s.points.filter(p=>finite(p[0])&&finite(p[1])));
   if (!valid.length) return empty('Belum ada sampel valid',`Nilai yang kosong atau tidak valid ditampilkan sebagai gap, bukan ${unit==='dBm'?'0 dBm':'angka nol'}.`,'signal',Object.values(S.filters).some(Boolean)?button('Reset filter','reset-filter','refresh','small'):'');
@@ -183,13 +210,13 @@ function lineChart(series,{unit='dBm',min=null,max=null,step=false,height=250}={
     if(s.points.filter(p=>finite(p[1])).length===1){const p=s.points.find(p=>finite(p[1]));svg+=`<circle data-series-index="${seriesIndex}" visibility="${seriesHidden(chartId,seriesIndex)?'hidden':'visible'}" cx="${x(p[0])}" cy="${y(p[1])}" r="3" fill="${s.color}"/>`;}
   }
   svg+=`<rect class="chart-selection" visibility="hidden" y="${top}" height="${ph}"/><rect data-brush="true" x="50" y="${top}" width="730" height="${ph}" fill="transparent"/></svg>`;
-  return `<div class="legend" aria-label="Pilih seri grafik">${series.map((s,i)=>`<button class="legend-item" data-chart-legend="${chartId}" data-series="${i}" aria-pressed="${!seriesHidden(chartId,i)}"><span class="legend-line ${s.dashed?'dashed':''}" style="--node-color:${s.color}"></span>${esc(s.name)}</button>`).join('')}</div><div class="chart-wrap">${svg}<div class="chart-caption"><span>Uptime UGV &middot; menit:detik</span><span>Geser untuk rentang &middot; panah kiri/kanan: detail &middot; +/- zoom</span></div><div class="chart-tools"><button class="btn small" data-chart-zoom="in">+ Zoom</button><button class="btn small" data-chart-zoom="out">&minus; Zoom</button>${button('Rentang waktu','mobile-filters','clock','small')}${Object.values(S.filters).some(Boolean)?button('Reset filter','reset-filter','refresh','small subtle'):''}</div></div>`;
+  return `<div class="legend" aria-label="Pilih seri grafik">${series.map((s,i)=>`<button class="legend-item" data-chart-legend="${chartId}" data-series="${i}" aria-pressed="${!seriesHidden(chartId,i)}"><span class="legend-line ${s.dashed?'dashed':''}" style="--node-color:${s.color}"></span>${esc(s.name)}</button>`).join('')}</div><div class="chart-wrap">${svg}<div><div class="chart-caption"><span>Uptime UGV &middot; menit:detik</span><span>Geser untuk rentang &middot; panah kiri/kanan: detail &middot; +/- zoom</span></div><div class="chart-tools"><button class="btn small" data-chart-zoom="in">+ Zoom</button><button class="btn small" data-chart-zoom="out">&minus; Zoom</button>${button('Rentang waktu','mobile-filters','clock','small')}${Object.values(S.filters).some(Boolean)?button('Reset filter','reset-filter','refresh','small subtle'):''}</div></div></div>`;
 }
 function chartCard(title,subtitle,series,options={}) {return card(title,subtitle,lineChart(series,options),'<button class="icon-button" data-action="chart-export" aria-label="Unduh grafik SVG" title="Unduh grafik SVG">'+icon('download')+'</button>').replace('<section class="card">','<section class="card chart-card">');}
 function rssiCard() {
   const series=[];
   for(const [id,node] of Object.entries(NODE)){if(S.filters.node&&String(S.filters.node)!==id)continue;const source=S.summary.rssi[id],stroke=seriesStroke(id);series.push({name:node.name,color:stroke,points:source.raw});if(source.ema.some(p=>finite(p[1])))series.push({name:node.name+' EMA',color:stroke,points:source.ema,dashed:true});}
-  return chartCard('Kekuatan sinyal','RSSI sisi UGV · raw dan EMA jika tersedia',series,{unit:'dBm',min:-110,max:-20});
+  return chartCard('Kekuatan sinyal Wi-Fi (Hop 1)','RSSI sisi SoftAP UGV · raw dan EMA α = 0,25',series,{unit:'dBm',min:-110,max:-20});
 }
 function sikRssiCard() {
   const sr=S.summary?.sik?.rssi||{},lat=sr.latest||{},ser=sr.series||{};
@@ -204,7 +231,7 @@ function sikRssiCard() {
     <div><span>UAV RSSI</span><strong class="numeric">${finite(lat.uav_rssi_dbm)?num(lat.uav_rssi_dbm,1)+' dBm':'N/A'}</strong></div>
     <div><span>Noise / SNR</span><strong class="numeric">${finite(lat.noise_dbm)?num(lat.noise_dbm,1)+' dBm':'N/A'} / ${finite(lat.snr_db)?num(lat.snr_db,1)+' dB':'N/A'}</strong></div>
   </div>`;
-  return card('Kualitas sinyal telemetry SiK (433 MHz)','RSSI sisi UGV & UAV, Noise Floor, dan SNR dari polling ATI7 / relay UAV',`<div class="card-inner">${strip}${lineChart(series,{unit:'dBm',min:-125,max:10})}</div>`,'<button class="icon-button" data-action="chart-export" aria-label="Unduh grafik SVG" title="Unduh grafik SVG">'+icon('download')+'</button>').replace('<section class="card">','<section class="card chart-card">');
+  return card('Kualitas sinyal SiK 433 MHz (Hop 2)','RSSI sisi UGV & UAV, Noise Floor, dan SNR dari polling ATI7 / relay UAV',`<div class="card-inner">${strip}${lineChart(series,{unit:'dBm',min:-125,max:10})}</div>`,'<button class="icon-button" data-action="chart-export" aria-label="Unduh grafik SVG" title="Unduh grafik SVG">'+icon('download')+'</button>').replace('<section class="card">','<section class="card chart-card">');
 }
 function sikStreamCard(limit=12) {
   const frames=(S.summary?.sik?.recent_frames||[]).slice(0,limit);
@@ -212,12 +239,9 @@ function sikStreamCard(limit=12) {
   const body=frames.length?`<div class="table-wrap" tabindex="0" role="region" aria-label="Tabel aliran data telemetry SiK"><table class="data-table"><thead><tr><th>Uptime</th><th>Arah</th><th class="right">Seq SiK</th><th>Tipe</th><th>Node</th><th class="right">Ukuran</th><th>CRC-32</th><th>Status</th><th class="right">SiK RSSI</th></tr></thead><tbody>${frames.map(f=>`<tr><td class="numeric">${finite(f.uptime_s)?shortTime(f.uptime_s):'N/A'}</td><td>${badge(f.direction,f.direction==='RX'?'teal':'gray')}</td><td class="right numeric strong">${num(f.sik_seq)}</td><td><code>${esc(f.frame_type||'—')}</code></td><td>${f.node_id>0?`N${num(f.node_id)} · ${esc(f.node_name||'')}`:(f.node_name||'CLUSTER')}</td><td class="right numeric">${finite(f.frame_bytes)?num(f.frame_bytes)+' B':'N/A'}</td><td class="mono">${esc(f.crc32_hex||'—')}</td><td>${badge(f.status||'—',linkTone(f.status))}</td><td class="right numeric">${finite(f.sik_rssi_dbm)||finite(f.sik_rem_rssi_dbm)?`${finite(f.sik_rssi_dbm)?num(f.sik_rssi_dbm,1):'—'}/${finite(f.sik_rem_rssi_dbm)?num(f.sik_rem_rssi_dbm,1):'—'} dBm`:'N/A'}</td></tr>`).join('')}</tbody></table></div>`:empty('Belum ada aliran frame SiK','Sambungkan USB UART ke UGV (sik_tx) atau UAV (sik_rx) untuk memantau frame telemetry secara real-time.','signal');
   return card('Aliran data telemetry UGV → UAV',`Daftar frame @SIK terbaru (${frames.length} frame terakhir · sumber ${esc(src)})`,body);
 }
-function nodeStatusCard() {
-  return card('Status node','Link Wi-Fi dan freshness cache terbaru',`<div class="node-status-list">${S.summary.nodes.map(n=>{const config=NODE[n.node_id],linked=n.link_state==='CONNECTED',tone=linked?(n.data_state==='STALE'?'amber':'teal'):(n.link_state==='DISCONNECTED'?'red':'gray');return `<div class="node-row"><div class="node-row-top"><div class="node-title">${codeChip('N'+n.node_id,tone)}<span>${config.name}</span></div>${badge(n.link_state||'UNKNOWN',linked?'teal':n.link_state==='DISCONNECTED'?'red':'gray')}</div><div class="node-row-bottom"><span>${badge(n.data_state||'UNKNOWN',n.data_state==='AVAILABLE'?'teal':n.data_state==='STALE'?'amber':'gray')}</span><span class="numeric">${n.rssi_valid&&finite(n.rssi_dbm)?num(n.rssi_dbm)+' dBm':'RSSI N/A'}</span></div></div>`;}).join('')}</div>`, '', '<span>Link dan freshness dinilai terpisah</span>');
-}
 function storageCard() {
   const data=S.summary.storage,last=data.latest;
-  return card('Penyimpanan UGV','Status yang dilaporkan melalui serial / relay SiK',`<div class="card-inner"><div class="storage-status"><div><h3>${last?(last.sd_ready?'MicroSD siap':'MicroSD belum siap'):'Status SD belum tersedia'}</h3><p>${esc(last?.storage_mode||'NOT MEASURED')}</p></div>${last?badge(last.sd_ready?'Ready':'Warning',last.sd_ready?'teal':'amber'):''}</div>${details([['Queue dropped · maks.',num(data.queue_dropped_max)],['Write errors · maks.',num(data.write_errors_max)],['Writer task',last?.sd_writer_task_started===true?'Aktif':last?.sd_writer_task_started===false?'Tidak aktif':'N/A'],['Slot antrean terakhir',num(last?.queue_free_slots)]])}</div>`, '', `<span>${data.reconciliation==='MICROSD SOURCE NOT IMPORTED'?'Ekspor kartu MicroSD belum diimpor':esc(data.reconciliation)}</span>`);
+  return card('Penyimpanan UGV','Status yang dilaporkan melalui serial / relay SiK',`<div class="card-inner"><div class="storage-status"><div><h3>${last?(last.sd_ready?'MicroSD siap':'MicroSD belum siap'):'Status SD belum tersedia'}</h3><p>${esc(last?.storage_mode||'NOT MEASURED')}</p></div>${last?badge(last.sd_ready?'Ready':'Warning',last.sd_ready?'teal':'amber',true):''}</div>${details([['Queue dropped · maks.',num(data.queue_dropped_max)],['Write errors · maks.',num(data.write_errors_max)],['Writer task',last?.sd_writer_task_started===true?'Aktif':last?.sd_writer_task_started===false?'Tidak aktif':'N/A'],['Slot antrean terakhir',num(last?.queue_free_slots)]])}</div>`, '', `<span>${data.reconciliation==='MICROSD SOURCE NOT IMPORTED'?'Ekspor kartu MicroSD belum diimpor':esc(data.reconciliation)}</span>`);
 }
 function qualityCard() {
   const a=S.summary,rows=[];
@@ -252,7 +276,7 @@ function realLinkSchematic() {
   return `<div class="network-topology">
     <div class="link-stage-grid">
       <div class="link-col-nodes">
-        <div class="link-stage-label">WSN Nodes (ESP32)</div>
+        <div class="link-stage-label">WSN Nodes · ESP32</div>
         <div class="network-nodes">${a.nodes.map((n,index)=>{
           const config=NODE[n.node_id],linked=n.link_state==='CONNECTED',status=linked?'connected':n.link_state==='DISCONNECTED'?'disconnected':'unknown';
           const tone=linked?(n.data_state==='STALE'?'amber':'teal'):(n.link_state==='DISCONNECTED'?'red':'gray');
@@ -260,17 +284,17 @@ function realLinkSchematic() {
           const pdrVal=nodeQ?.pdr?.value ?? n.node_pdr_pct;
           const nodeStateText=linked?(n.data_state==='STALE'?'STALE':'CONNECTED'):(n.link_state||'UNKNOWN');
           return `<button class="network-node ${status} ${n.data_state==='STALE'?'is-stale':''}" data-node-detail="${index}" aria-label="Detail Node ${n.node_id} ${config.name}: ${esc(n.link_state)}, ${esc(n.data_state)}">
-            <div class="network-node-head">${deviceLogo('node', n.node_id, {size: 26, compact: true, showBadge: false, status: linked?(n.data_state==='STALE'?'stale':'available'):(n.link_state==='DISCONNECTED'?'disconnected':'neutral')})}<span class="network-node-name">${codeChip('N'+n.node_id,tone)} ${config.name}</span>${badge(nodeStateText,tone,linked)}</div>
+            <div class="network-node-head">${deviceLogo('node', n.node_id, {size: 20, compact: true, showBadge: false, status: linked?(n.data_state==='STALE'?'stale':'available'):(n.link_state==='DISCONNECTED'?'disconnected':'neutral')})}<span class="network-node-name"><span class="node-code">N${n.node_id}</span><span>${config.name}</span></span>${badge(nodeStateText,tone,nodeStateText!=='UNKNOWN')}</div>
             <div class="network-node-metrics numeric"><span>${(n.rssi_valid||finite(n.rssi_dbm))&&finite(n.rssi_dbm)?num(n.rssi_dbm)+' dBm':'RSSI N/A'}</span><span>${finite(pdrVal)?'PDR '+fmtPct(pdrVal,1):'PDR N/A'}</span></div>
           </button>`;
         }).join('')}</div>
       </div>
 
-      <div class="link-bridge tone-${hop1Tone}">
+      <div class="link-bridge">
         <div class="link-bridge-line"></div>
         <div class="link-bridge-meta">
           <span class="link-bridge-title">Wi-Fi SoftAP · UDP:5005</span>
-          ${badge(hop1State,hop1Tone,hop1State==='CONNECTED')}
+          ${badge(hop1State,hop1Tone,hop1State!=='NOT MEASURED')}
           <span class="numeric small">${lastZone&&lastZone.zone_id>=0?`Zone ${num(lastZone.zone_id)} · ${esc(lastZone.zone_label)}`:'Zone N/A'}</span>
           <button type="button" class="link-bridge-jump" data-monitor-tab="connectivity">Zona ${icon('arrow')}</button>
         </div>
@@ -278,7 +302,7 @@ function realLinkSchematic() {
 
       <div class="network-hub">
         <div class="link-stage-label">Gateway &amp; Buffer</div>
-        <div class="hub-head">${deviceLogo('ugv', primaryUgv.id, {size: 32, compact: true, showBadge: false, status: (a.capabilities.telemetry||sikOv.ugv_tx_frames)?'available':'neutral'})}<div>${codeChip('UGV',a.capabilities.telemetry||sikOv.ugv_tx_frames?'teal':'gray')}<strong>${esc(primaryUgv.label)} · ESP32-S3</strong></div></div>
+        <div class="hub-head">${deviceLogo('ugv', primaryUgv.id, {size: 28, compact: true, showBadge: false, status: (a.capabilities.telemetry||sikOv.ugv_tx_frames)?'available':'neutral'})}<div><strong>${esc(primaryUgv.label)} · ESP32-S3</strong><span class="hub-sub">SoftAP · 192.168.11.1</span></div></div>
         <div class="hub-stats">
           <div><span>RAM Buffer</span><strong class="numeric">${bufferedCount}/3 node</strong></div>
           <div><span>MicroSD</span><strong>${sdOk===true?'Ready':sdOk===false?'Warning':'N/A'}</strong></div>
@@ -286,11 +310,11 @@ function realLinkSchematic() {
         </div>
       </div>
 
-      <div class="link-bridge is-sik tone-${hop2Tone}">
+      <div class="link-bridge is-sik">
         <div class="link-bridge-line"></div>
         <div class="link-bridge-meta">
           <span class="link-bridge-title">SiK Radio 433 MHz · NetID 80</span>
-          ${badge(hop2State,hop2Tone,hop2State==='CONNECTED')}
+          ${badge(hop2State,hop2Tone,hop2State!=='NOT MEASURED')}
           <div class="link-sik-metrics numeric">
             <span>PDR ${finite(sikOv.pdr?.value)?fmtPct(sikOv.pdr.value,1):'N/A'}</span>
             <span>PLR ${finite(sikOv.plr?.value)?fmtPct(sikOv.plr.value,1):'N/A'}</span>
@@ -301,10 +325,9 @@ function realLinkSchematic() {
         </div>
       </div>
 
-      <div class="network-uav-card tone-${hop2Tone}">
-        <div class="link-stage-label">Aerial Receiver (RX-Only)</div>
-        <div class="hub-head">${deviceLogo('uav', primaryUav.id, {size: 32, compact: true, showBadge: false, status: hop2State==='CONNECTED'?'available':(hop2State==='DEGRADED'?'stale':(hop2State==='DISCONNECTED'?'disconnected':'neutral'))})}<div>${codeChip('UAV',hop2Tone)}<strong>${esc(sikLink.uav_id||primaryUav.label)} · ESP32 DevKit V1</strong></div></div>
-        <div class="uav-card-badges">${badge(hop2State,hop2Tone,hop2State==='CONNECTED')}${badge('RX-Only · Wi-Fi Off','gray')}</div>
+      <div class="network-uav-card">
+        <div class="link-stage-label">Aerial Receiver</div>
+        <div class="hub-head">${deviceLogo('uav', primaryUav.id, {size: 28, compact: true, showBadge: false, status: hop2State==='CONNECTED'?'available':(hop2State==='DEGRADED'?'stale':(hop2State==='DISCONNECTED'?'disconnected':'neutral'))})}<div><strong>${esc(sikLink.uav_id||primaryUav.label)} · ESP32 DevKit V1</strong><span class="hub-sub">RX-Only · Wi-Fi Off</span></div></div>
         <div class="hub-stats">
           <div><span>${sikOv.total_rx_frames?'Frame valid (UAV)':'Terkirim (UGV TX)'}</span><strong class="numeric">${sikOv.total_rx_frames?`${num(sikOv.unique_rx)}/${num(sikOv.expected)}`:(sikOv.ugv_tx_frames?`${num(sikOv.ugv_tx_frames)} frm`:'N/A')}</strong></div>
           <div><span>${uavNodes.some(n=>n.has_data)?'Node di UAV':'Node diteruskan'}</span><strong class="uav-node-chips">${uavNodes.some(n=>n.has_data)?uavNodes.filter(n=>n.has_data).map(n=>'N'+n.node_id).join(' '):((sik.sent_nodes||[]).map(n=>'N'+n).join(' ')||'—')}</strong></div>
@@ -316,9 +339,15 @@ function realLinkSchematic() {
 }
 function realLinkPanel() {
   const a=S.summary,sik=a.sik||{},sikLink=sik.link||{},sikRssi=sik.rssi?.latest||{};
-  const liveTag=a.session.mode==='live'&&S.live.active&&S.live.session_id===a.session.id?badge('LIVE · '+(S.live.device_role||'UART'),'teal',true):badge('SESI TERSIMPAN','gray');
+  const liveTag=a.session.mode==='live'&&S.live.active&&S.live.session_id===a.session.id?badge('LIVE · '+(S.live.device_role||'UART'),'teal',true):badge('Sesi tersimpan','gray');
   const rssiFoot=sikRssi.valid?`SiK RSSI: UGV ${finite(sikRssi.ugv_rssi_dbm)?num(sikRssi.ugv_rssi_dbm,1)+' dBm':'N/A'} · UAV ${finite(sikRssi.uav_rssi_dbm)?num(sikRssi.uav_rssi_dbm,1)+' dBm':'N/A'}${finite(sikRssi.snr_db)?' · SNR '+num(sikRssi.snr_db,1)+' dB':''}`:'';
-  return card('Kondisi real link komunikasi','Alur data WSN (Wi-Fi UDP) → UGV RAM Buffer → SiK Radio 433 MHz → UAV (RX-Only)',`<div class="card-inner">${realLinkSchematic()}</div>`,liveTag,`<span>Pin SiK UART: GPIO17 (TX) / GPIO18 (RX) · 57600 baud · Air 64 kbps (ECC ON, RTSCTS=0)</span><span>${finite(sikLink.last_rx_age_ms)?`Last SiK RX age: ${num(sikLink.last_rx_age_ms)} ms`:rssiFoot}</span>`);
+  return `<section class="card page-section"><div class="card-header"><div><h2>Kondisi real link komunikasi</h2><p>Alur data WSN (Wi-Fi UDP) → UGV RAM Buffer → SiK Radio 433 MHz → UAV (RX-Only)</p></div>${liveTag}</div><div class="card-inner">${realLinkSchematic()}</div><div class="card-foot"><span>Pin SiK UART: GPIO17 (TX) / GPIO18 (RX) · 57600 baud · Air 64 kbps (ECC ON, RTSCTS=0)</span><span>${finite(sikLink.last_rx_age_ms)?`Last SiK RX age: ${num(sikLink.last_rx_age_ms)} ms`:rssiFoot}</span></div></section>`;
+}
+function heroOverviewPanel(kpiBandHtml) {
+  const a=S.summary,sik=a.sik||{},sikLink=sik.link||{},sikRssi=sik.rssi?.latest||{};
+  const liveTag=a.session.mode==='live'&&S.live.active&&S.live.session_id===a.session.id?badge('LIVE · '+(S.live.device_role||'UART'),'teal',true):badge('Sesi tersimpan','gray');
+  const rssiFoot=sikRssi.valid?`SiK RSSI: UGV ${finite(sikRssi.ugv_rssi_dbm)?num(sikRssi.ugv_rssi_dbm,1)+' dBm':'N/A'} · UAV ${finite(sikRssi.uav_rssi_dbm)?num(sikRssi.uav_rssi_dbm,1)+' dBm':'N/A'}${finite(sikRssi.snr_db)?' · SNR '+num(sikRssi.snr_db,1)+' dB':''}`:'';
+  return `<section class="card hero-overview-frame"><div class="card-header"><div><h2>Kondisi real link komunikasi</h2><p>Alur data WSN (Wi-Fi UDP) → UGV RAM Buffer → SiK Radio 433 MHz → UAV (RX-Only)</p></div>${liveTag}</div><div class="card-inner">${realLinkSchematic()}</div><div class="card-foot"><span>Pin SiK UART: GPIO17 (TX) / GPIO18 (RX) · 57600 baud · Air 64 kbps (ECC ON, RTSCTS=0)</span><span>${finite(sikLink.last_rx_age_ms)?`Last SiK RX age: ${num(sikLink.last_rx_age_ms)} ms`:rssiFoot}</span></div>${kpiBandHtml}</section>`;
 }
 function qosDualPanel() {
   const rows=S.summary.qos,sik=S.summary.sik||{},sikOv=sik.overview||{},sikLink=sik.link||{},sikRssi=sik.rssi?.latest||{};
@@ -341,13 +370,13 @@ function recordingSummarySection() {
   const l=S.live,active=Boolean(l.active);
   const openAction=l.session_id&&l.session_id!==S.id?button('Buka data pengujian ini','open-live-session','arrow','small'):'';
   if(!l.session_id){
-    return `<section id="recording-brief" class="card page-section"><div class="card-header"><div><h2>Rekaman terakhir</h2><p>Status akuisisi serial UART terakhir dari port UGV atau UAV-01</p></div>${badge('STANDBY','gray')}</div><div class="card-inner"><p class="small">Belum ada rekaman UART pada sesi runtime ini. Pilih port COM di kiri atas header lalu tekan <strong>Connect</strong> untuk mulai merekam.</p></div></section>`;
+    return `<section id="recording-brief" class="card page-section"><div class="card-header"><div><h2>Rekaman terakhir</h2><p>Status akuisisi serial UART terakhir dari port UGV atau UAV-01</p></div>${badge('Standby','gray')}</div><div class="card-inner"><p class="small">Belum ada rekaman UART pada sesi runtime ini. Pilih port COM di kiri atas header lalu tekan <strong>Connect</strong> untuk mulai merekam.</p></div></section>`;
   }
   const metrics=`<div class="recording-stats"><div class="recording-stat"><div class="value">${num(l.records)}</div><div class="label">record valid</div></div><div class="recording-stat"><div class="value">${num(l.raw_lines)}</div><div class="label">baris serial mentah</div></div><div class="recording-stat"><div class="value">${num(l.disconnections)}</div><div class="label">koneksi terputus</div></div></div>`;
   const rowsLeft=[['Peran terdeteksi',esc(l.device_role||'Menunggu stream')],['Port',`<span class="mono">${esc(l.port||'Menunggu perangkat')} · 115200 baud</span>`],['Data pertama',date(l.first_record_at)],['Data terakhir',date(l.last_record_at)]];
   const rowsRight=[['Selesai',l.ended_at?date(l.ended_at):'Masih berlangsung'],['Antrean serial',finite(l.serial_pending_bytes)?num(l.serial_pending_bytes)+' byte':'N/A'],['Antrean indeks',num(l.index_pending_records)],['Selisih relatif clock',finite(l.relative_clock_divergence_s)?num(l.relative_clock_divergence_s,3)+' s (bukan OWD)':'N/A']];
   const pathNote=l.folder?`<div class="recording-path"><strong>Folder data mentah</strong><code>${esc(l.folder)}</code></div>`:'';
-  return `<section id="recording-brief" class="card page-section"><div class="card-header"><div><h2>${active?'Perekaman berlangsung':'Rekaman terakhir'} · ${esc(l.name||'Pengujian UGV/UAV')}</h2><p>${esc(l.message||'Arsip serial tersimpan secara lokal (browser dapat ditutup tanpa menghentikan perekaman backend)')}</p></div><div class="recording-head-actions">${badge(active?'LIVE':'ARSIP',active?'teal':'gray',active)}${openAction}</div></div><div class="card-inner">${metrics}<div class="recording-meta-grid">${details(rowsLeft)}${details(rowsRight)}</div>${pathNote}</div></section>`;
+  return `<section id="recording-brief" class="card page-section"><div class="card-header"><div><h2>${active?'Perekaman berlangsung':'Rekaman terakhir'} · ${esc(l.name||'Pengujian UGV/UAV')}</h2><p>${esc(l.message||'Arsip serial tersimpan secara lokal (browser dapat ditutup tanpa menghentikan perekaman backend)')}</p></div><div class="recording-head-actions">${badge(active?'LIVE':'Arsip',active?'teal':'gray',active)}${openAction}</div></div><div class="card-inner">${metrics}<div class="recording-meta-grid">${details(rowsLeft)}${details(rowsRight)}</div>${pathNote}</div></section>`;
 }
 function overview() {
   const a=S.summary,o=a.overview,sik=a.sik||{},sikOv=sik.overview||{},sikLink=sik.link||{},sikRssi=sik.rssi?.latest||{};
@@ -357,7 +386,18 @@ function overview() {
   const sikKpiNote=finite(sikPdr)
     ? `${esc(sikLink.state)} · PLR ${fmtPct(sikOv.plr?.value,2)} · CRC err ${num(sikOv.crc_errors??0)}`
     : `${esc(sikLink.state||'NOT MEASURED')}${sikOv.ugv_tx_frames?` · TX ${num(sikOv.ugv_tx_frames)} frm`:''}${sikRssi.valid&&finite(sikRssi.ugv_rssi_dbm)?` · RSSI ${num(sikRssi.ugv_rssi_dbm,1)} dBm`:''}`;
-  return heading('Ringkasan pengujian',sourceCaption(),exportActions())+monitorSubtabs()+filters()+realLinkPanel()+`<div class="grid kpi-grid">${kpi('Paket teramati',num(o.telemetry),'paket',`${o.source_role==='UAV'?'SiK RX di UAV':'UDP di UGV'} · ${num(o.observed_nodes)}/3 node teramati`,'teal')}${kpi('WSN → UGV PDR',num(o.pdr.value,2),finite(o.pdr.value)?'%':'',finite(o.pdr.value)?`PLR ${fmtPct(100-o.pdr.value,2)} · ${num(o.unique)}/${num(o.expected)}`:'NOT MEASURED · belum ada udp_rx',finite(o.pdr.value)?(o.pdr.value>=95?'teal':o.pdr.value>=80?'amber':'red'):'neutral')}${kpi('Throughput',thrFmt.val,thrFmt.unit,finite(o.throughput?.value)?'Agregat payload unik WSN → UGV':(finite(activeThr)?(sikLink.source==='UGV_RF_ATI7'||sikLink.source==='UGV_TX'?'Laju kirim frame SiK UGV → UAV (TX)':'Frame unik SiK UGV → UAV (RX)'):'NOT MEASURED'),finite(activeThr)?'teal':'neutral')}${kpi('SiK UGV → UAV PDR',num(sikPdr,2),finite(sikPdr)?'%':'',sikKpiNote,linkTone(sikLink.state))}</div>`+qosDualPanel()+`<div class="grid overview-grid">${rssiCard()}${nodeStatusCard()}</div><div class="page-section">${sikRssiCard()}</div><div class="page-section">${sikStreamCard(10)}</div>${renderMapPanel(a)}<div class="grid bottom-grid">${zoneBrief()}${storageCard()}</div>${recordingSummarySection()}<div class="grid two-columns">${qualityCard()}${card('Profil SiK Radio aktif','Konfigurasi S0–S15 pada UGV dan UAV',`<div class="card-inner">${details([['Frekuensi & Kanal','433.050–434.800 MHz · 20 ch'],['NetID / TX Power','NetID 80 · 20 dBm (100 mW)'],['Serial / Air Speed','57600 baud · 64 kbps · ECC ON'],['Framing & Pins','MAVLINK=0 · RTSCTS=0 · TX17 / RX18']])}</div>`)}</div>`;
+  const kpiBand=`<div class="grid kpi-grid">${kpi('Paket teramati',num(o.telemetry),'paket',`${o.source_role==='UAV'?'SiK RX di UAV':'UDP di UGV'} · ${num(o.observed_nodes)}/3 node teramati`)}${kpi('WSN → UGV PDR',num(o.pdr.value,2),finite(o.pdr.value)?'%':'',finite(o.pdr.value)?`PLR ${fmtPct(100-o.pdr.value,2)} · ${num(o.unique)}/${num(o.expected)}`:'NOT MEASURED · belum ada udp_rx')}${kpi('Throughput',thrFmt.val,thrFmt.unit,finite(o.throughput?.value)?'Agregat payload unik WSN → UGV':(finite(activeThr)?(sikLink.source==='UGV_RF_ATI7'||sikLink.source==='UGV_TX'?'Laju kirim frame SiK UGV → UAV (TX)':'Frame unik SiK UGV → UAV (RX)'):'NOT MEASURED'))}${kpi('SiK UGV → UAV PDR',num(sikPdr,2),finite(sikPdr)?'%':'',sikKpiNote)}</div>`;
+  return heading('Ringkasan pengujian',sourceCaption(),exportActions())
+    +mobileMonitorTabs()
+    +filters()
+    +heroOverviewPanel(kpiBand)
+    +qosDualPanel()
+    +`<div class="grid two-columns">${rssiCard()}${sikRssiCard()}</div>`
+    +`<div class="page-section">${sikStreamCard(10)}</div>`
+    +renderMapPanel(a)
+    +`<div class="grid bottom-grid">${zoneBrief()}${storageCard()}</div>`
+    +recordingSummarySection()
+    +`<div class="grid two-columns">${qualityCard()}${card('Profil SiK Radio aktif','Konfigurasi S0–S15 pada UGV dan UAV',`<div class="card-inner">${details([['Frekuensi & Kanal','433.050–434.800 MHz · 20 ch (79,55 kHz/ch)'],['NetID / TX Power','NetID 80 · 20 dBm (100 mW)'],['Serial / Air Speed','57600 baud · 64 kbps · ECC ON'],['Framing & Pacing','MAVLINK=0 · RTSCTS=0 · Chunk 120 B / 65 ms']])}</div>`)}</div>`;
 }
 function activeThroughputValue(o,sikOv) {
   return finite(o?.throughput?.value) ? o.throughput.value : (finite(sikOv?.throughput?.value) ? sikOv.throughput.value : sikOv?.ugv_tx_throughput_bps);
@@ -377,7 +417,7 @@ function connectivityView() {
   const c=S.summary.connectivity;
   const chart=chartCard('Timeline zona','Zone ID terkonfirmasi · gap saat observasi tidak valid',[{name:'Zone ID',color:seriesStroke(1),points:c.series.map(p=>[p[0],p[1],p[2]])}],{unit:'zone',min:0,max:7,step:true});
   const total=Object.values(c.occupancy_seconds).reduce((a,b)=>a+b,0);
-  return heading('Konektivitas & zona',sourceCaption(),exportActions())+monitorSubtabs()+filters()+realLinkPanel()+`<div class="grid two-columns">${zoneBrief()}${card('Durasi zona teramati','Interval valid antar-sampel; tanpa ekstrapolasi akhir',`<div class="card-inner">${Object.entries(c.occupancy_seconds).map(([zone,seconds])=>`<div class="occupancy-bar"><span class="occupancy-label">${ZONES[zone]}</span><div class="occupancy-track"><div class="occupancy-fill" style="width:${total?seconds/total*100:0}%"></div></div><span class="occupancy-value">${num(seconds,1)} s · ${num(total?seconds/total*100:0,1)}%</span></div>`).join('')||'<p class="small">NOT MEASURED · belum ada interval zona yang valid.</p>'}</div>`,'',`<span>Coverage unknown: ${duration(c.unknown_seconds)} · batas gap analisis 3 detik</span>`)}</div><div class="stack">${chart}${rssiCard()}${chartCard('Connected dan usable mask','Bit 1 / 2 / 4 untuk node 1 / 2 / 3',[{name:'Connected',color:seriesStroke(1),points:c.series.map(p=>[p[0],p[3]>=0?p[3]:null,p[2]])},{name:'Usable',color:seriesStroke(2),points:c.series.map(p=>[p[0],p[4]>=0?p[4]:null,p[2]])}],{unit:'mask',min:0,max:7,step:true})}${card('Transisi zona','Diturunkan dari perubahan sampel valid yang berurutan',c.transitions.length?`<div class="table-wrap" tabindex="0" role="region" aria-label="Tabel transisi zona"><table class="data-table"><thead><tr><th>Uptime UGV</th><th>Dari</th><th>Ke</th><th>Basis</th></tr></thead><tbody>${c.transitions.map(t=>`<tr><td>${shortTime(t.time)}</td><td>${ZONES[t.old]}</td><td>${ZONES[t.new]}</td><td>${badge('DERIVED','gray')}</td></tr>`).join('')}</tbody></table></div>`:empty('Tidak ada transisi teramati','Data tetap atau belum cukup untuk menunjukkan perubahan zona.','connectivity'))}</div>`;
+  return heading('Konektivitas & zona',sourceCaption(),exportActions())+mobileMonitorTabs()+filters()+realLinkPanel()+`<div class="grid two-columns">${zoneBrief()}${card('Durasi zona teramati','Interval valid antar-sampel; tanpa ekstrapolasi akhir',`<div class="card-inner">${Object.entries(c.occupancy_seconds).map(([zone,seconds])=>`<div class="occupancy-bar"><span class="occupancy-label">${ZONES[zone]}</span><div class="occupancy-track"><div class="occupancy-fill" style="width:${total?seconds/total*100:0}%"></div></div><span class="occupancy-value">${num(seconds,1)} s · ${num(total?seconds/total*100:0,1)}%</span></div>`).join('')||'<p class="small">NOT MEASURED · belum ada interval zona yang valid.</p>'}</div>`,'',`<span>Coverage unknown: ${duration(c.unknown_seconds)} · batas gap analisis 3 detik</span>`)}</div><div class="stack">${chart}${rssiCard()}${chartCard('Connected dan usable mask','Bit 1 / 2 / 4 untuk node 1 / 2 / 3',[{name:'Connected',color:seriesStroke(1),points:c.series.map(p=>[p[0],p[3]>=0?p[3]:null,p[2]])},{name:'Usable',color:seriesStroke(2),points:c.series.map(p=>[p[0],p[4]>=0?p[4]:null,p[2]])}],{unit:'mask',min:0,max:7,step:true})}${card('Transisi zona','Diturunkan dari perubahan sampel valid yang berurutan',c.transitions.length?`<div class="table-wrap" tabindex="0" role="region" aria-label="Tabel transisi zona"><table class="data-table"><thead><tr><th>Uptime UGV</th><th>Dari</th><th>Ke</th><th>Basis</th></tr></thead><tbody>${c.transitions.map(t=>`<tr><td>${shortTime(t.time)}</td><td>${ZONES[t.old]}</td><td>${ZONES[t.new]}</td><td>${badge('DERIVED','gray')}</td></tr>`).join('')}</tbody></table></div>`:empty('Tidak ada transisi teramati','Data tetap atau belum cukup untuk menunjukkan perubahan zona.','connectivity'))}</div>`;
 }
 function qosView() {
   const sik=S.summary.sik||{},sikLink=sik.link||{},sikOv=sik.overview||{},sikSessions=sik.sessions||[],sikRssi=sik.rssi?.latest||{};
@@ -396,17 +436,17 @@ function qosView() {
       ${sikSessions.length?`<div class="table-wrap" style="margin-top:16px" tabindex="0" role="region" aria-label="Tabel sesi SiK Radio"><table class="data-table"><thead><tr><th>UGV / UAV Boot</th><th>Seq SiK</th><th class="right">Unique / Exp</th><th class="right">PDR</th><th class="right">PLR</th><th class="right">Throughput</th><th class="right">IAT mean</th><th class="right">Jitter mean</th></tr></thead><tbody>${sikSessions.map(s=>`<tr><td><code>${esc(s.ugv_boot_id||'UNKNOWN')}</code><br><span class="muted small">UAV: ${esc(s.uav_boot_id||'UNKNOWN')}</span></td><td class="numeric">${num(s.first_seq)}–${num(s.last_seq)}</td><td class="right numeric">${num(s.unique)} / ${num(s.expected)}</td><td class="right numeric">${fmtPct(s.pdr.value,2)}</td><td class="right numeric">${fmtPct(s.plr.value,2)}</td><td class="right numeric">${fmtBitrateText(s.throughput?.value)}</td><td class="right numeric">${fmtUnit(s.iat?.mean,1,'ms')}</td><td class="right numeric">${fmtUnit(s.iat_variation?.mean,1,'ms')}</td></tr>`).join('')}</tbody></table></div>`:`<p class="small muted" style="margin-top:14px">${sikOv.ugv_tx_frames?`Terekam ${num(sikOv.ugv_tx_frames)} frame TX dari UGV (${num(sikOv.ugv_tx_deferred)} ditunda). ${sikLink.state==='CONNECTED'?'RF link SiK terdeteksi CONNECTED via ATI7; hubungkan USB UAV untuk melihat PDR &amp; unique_RX di sisi penerima.':'Belum ada balasan frame di sisi UAV.'}`:'Belum ada frame SiK Radio (sik_rx / sik_tx) pada sesi ini.'}</p>`}
     </div>`,badge(sikLink.source||'NONE','gray'));
 
-  return heading('Kualitas jaringan',sourceCaption(),exportActions())+monitorSubtabs()+filters()+sikSection+sikCharts+`<div class="page-section">${sikRssiCard()}</div><div class="page-section">${sikStreamCard(25)}</div><div class="page-section">${qosBrief()}</div><div class="page-section">${card('Hop 1 · Detail metrik WSN → UGV per run dan boot','Tidak menggabungkan sequence antar-boot',S.summary.qos.length?`<div class="table-wrap" tabindex="0" role="region" aria-label="Tabel detail QoS WSN ke UGV"><table class="data-table"><thead><tr><th>Node / boot</th><th>Sequence window</th><th class="right">PDR / PLR</th><th class="right">Throughput</th><th class="right">IAT mean</th><th class="right">IAT variation mean</th><th>Cross-check sumber</th></tr></thead><tbody>${S.summary.qos.map(q=>`<tr><td><strong>${q.node_name}</strong><br><code>${esc(q.boot_id||'UNKNOWN')}</code></td><td>${num(q.first_seq)}–${num(q.last_seq)}<br><span class="muted small">${esc(q.clock_basis)}</span></td><td class="right numeric">${fmtPct(q.pdr.value,2)} / ${fmtPct(q.plr.value,2)}</td><td class="right numeric">${fmtBitrateText(q.throughput?.value)}</td><td class="right numeric">${fmtUnit(q.iat.mean,1,'ms')}</td><td class="right numeric">${fmtUnit(q.iat_variation.mean,1,'ms')}</td><td>${badge(q.comparison?.status||'NOT COMPARABLE',q.comparison?.status==='REVIEW_DIFFERENCE'?'amber':'gray')+`<div class="small muted">Logger: ${esc(q.logger_status||'NOT AVAILABLE')}</div>`}</td></tr>`).join('')}</tbody></table></div>`:empty('Metrik WSN belum tersedia','Perlu telemetry udp_rx valid dengan sequence dan timestamp.','qos'))}</div><div class="grid two-columns page-section">${card('Formula PDR, PLR & Throughput','Berlaku konsisten untuk Hop 1 (WSN→UGV) & Hop 2 (SiK UGV→UAV)',`<div class="card-inner"><code class="formula">PDR = unique_RX / (highest_seq − first_seq + 1) × 100   |   PLR = 100 − PDR</code><code class="formula">Throughput = (8 × total_byte_unik) / durasi_observasi_positif   [bit/s]</code><p class="small">Duplicate, OUTSIDE_WINDOW, dan CRC_ERROR tidak menambah unique_RX.</p></div>`)}${card('Waktu & sinkronisasi','Batas interpretasi metrik',`<div class="card-inner">${details([['OWD','NOT MEASURED'],['UTC perangkat','Belum tersinkronisasi'],['Throughput','Bitrate efektif payload unik (bit/s)'],['IAT variation','Bukan OWD jitter RFC 3393']])}</div>`)}</div>`;
+  return heading('Kualitas jaringan',sourceCaption(),exportActions())+mobileMonitorTabs()+filters()+sikSection+sikCharts+`<div class="page-section">${sikRssiCard()}</div><div class="page-section">${sikStreamCard(25)}</div><div class="page-section">${qosBrief()}</div><div class="page-section">${card('Hop 1 · Detail metrik WSN → UGV per run dan boot','Tidak menggabungkan sequence antar-boot',S.summary.qos.length?`<div class="table-wrap" tabindex="0" role="region" aria-label="Tabel detail QoS WSN ke UGV"><table class="data-table"><thead><tr><th>Node / boot</th><th>Sequence window</th><th class="right">PDR / PLR</th><th class="right">Throughput</th><th class="right">IAT mean</th><th class="right">IAT variation mean</th><th>Cross-check sumber</th></tr></thead><tbody>${S.summary.qos.map(q=>`<tr><td><strong>${q.node_name}</strong><br><code>${esc(q.boot_id||'UNKNOWN')}</code></td><td>${num(q.first_seq)}–${num(q.last_seq)}<br><span class="muted small">${esc(q.clock_basis)}</span></td><td class="right numeric">${fmtPct(q.pdr.value,2)} / ${fmtPct(q.plr.value,2)}</td><td class="right numeric">${fmtBitrateText(q.throughput?.value)}</td><td class="right numeric">${fmtUnit(q.iat.mean,1,'ms')}</td><td class="right numeric">${fmtUnit(q.iat_variation.mean,1,'ms')}</td><td>${badge(q.comparison?.status||'NOT COMPARABLE',q.comparison?.status==='REVIEW_DIFFERENCE'?'amber':'gray')+`<div class="small muted">Logger: ${esc(q.logger_status||'NOT AVAILABLE')}</div>`}</td></tr>`).join('')}</tbody></table></div>`:empty('Metrik WSN belum tersedia','Perlu telemetry udp_rx valid dengan sequence dan timestamp.','qos'))}</div><div class="grid two-columns page-section">${card('Formula PDR, PLR & Throughput','Berlaku konsisten untuk Hop 1 (WSN→UGV) & Hop 2 (SiK UGV→UAV)',`<div class="card-inner"><code class="formula">PDR = unique_RX / (highest_seq − first_seq + 1) × 100   |   PLR = 100 − PDR</code><code class="formula">Throughput = (8 × total_byte_unik) / durasi_observasi_positif   [bit/s]</code><p class="small">Duplicate, OUTSIDE_WINDOW, dan CRC_ERROR tidak menambah unique_RX.</p></div>`)}${card('Waktu & sinkronisasi','Batas interpretasi metrik',`<div class="card-inner">${details([['OWD','NOT MEASURED'],['UTC perangkat','Belum tersinkronisasi'],['Throughput','Bitrate efektif payload unik (bit/s)'],['IAT variation','Bukan OWD jitter RFC 3393']])}</div>`)}</div>`;
 }
 function telemetryView() {
   const node=S.filters.node?Number(S.filters.node):S.nodeTab,config=NODE[node]||NODE[1];
   const features=S.summary.features[node]||{};
   const hasAnySamples=Object.values(features).some(pts=>pts.some(p=>finite(p[0])&&finite(p[1])));
-  return heading('Telemetry node','Nilai fitur dan decision yang tersedia dari payload UDP UGV atau relay SiK UAV.',exportActions())+monitorSubtabs()+filters()+`<div class="node-tabs">${Object.entries(NODE).map(([id,n])=>`<button class="node-tab ${Number(id)===node?'active':''}" data-node-tab="${id}">${deviceLogo('node', id, {size: 24, compact: true, showBadge: false})}<span>N${id} · ${n.name}</span></button>`).join('')}</div>${hasAnySamples?`<div class="grid two-columns">${Object.entries(features).map(([name,points])=>chartCard(esc(name),`${config.name} · nilai fitur dari payload`,[{name:config.name,color:seriesStroke(node),points}],{unit:name.endsWith('_hz')?'Hz':name.endsWith('_pct')?'%':name.endsWith('_m_s2')?'m/s²':'nilai sumber'})).join('')}</div>`:`<section class="card">${empty(`Belum ada sampel telemetry untuk Node ${node} (${config.name})`,'Sesi atau rentang filter saat ini tidak memuat fitur valid untuk node ini.', 'signal', Object.values(S.filters).some(Boolean)?button('Reset filter','reset-filter','refresh','small'):'')}</section>`}`;
+  return heading('Telemetry node','Nilai fitur dan decision yang tersedia dari payload UDP UGV atau relay SiK UAV.',exportActions())+mobileMonitorTabs()+filters()+`<div class="node-tabs">${Object.entries(NODE).map(([id,n])=>`<button class="node-tab ${Number(id)===node?'active':''}" data-node-tab="${id}">${deviceLogo('node', id, {size: 18, compact: true, showBadge: false})}<span>N${id} · ${n.name}</span></button>`).join('')}</div>${hasAnySamples?`<div class="grid two-columns">${Object.entries(features).map(([name,points])=>chartCard(esc(name),`${config.name} · nilai fitur dari payload`,[{name:config.name,color:seriesStroke(node),points}],{unit:name.endsWith('_hz')?'Hz':name.endsWith('_pct')?'%':name.endsWith('_m_s2')?'m/s²':'nilai sumber'})).join('')}</div>`:`<section class="card">${empty(`Belum ada sampel telemetry untuk Node ${node} (${config.name})`,'Sesi atau rentang filter saat ini tidak memuat fitur valid untuk node ini.', 'signal', Object.values(S.filters).some(Boolean)?button('Reset filter','reset-filter','refresh','small'):'')}</section>`}`;
 }
 function latestView() {
   const nodes=S.summary.nodes,snapshots=S.summary.snapshots;
-  return heading('Latest-State Buffer','State dan payload terakhir pada RAM buffer UGV atau mirror relay SiK di UAV.',exportActions())+monitorSubtabs()+filters()+`<div class="grid three-columns nodes-wide">${nodes.map((n,i)=>{const tone=n.link_state==='CONNECTED'?(n.data_state==='STALE'?'amber':'teal'):(n.link_state==='DISCONNECTED'?'red':'gray');return `<section class="card node-detail"><div class="node-detail-top">${deviceLogo('node', n.node_id, {size: 36, compact: true, status: n.link_state==='CONNECTED'?(n.data_state==='STALE'?'stale':'available'):(n.link_state==='DISCONNECTED'?'disconnected':'neutral')})}<div><h3>Node ${n.node_id} · ${NODE[n.node_id].name}</h3>${badge(n.data_state||'UNKNOWN',n.data_state==='AVAILABLE'?'teal':n.data_state==='STALE'?'amber':'gray')}</div></div>${details([['Link',esc(n.link_state||'UNKNOWN')],['Memiliki data',n.has_data===true?'Ya':n.has_data===false?'Belum':'Unknown'],['Latest sequence',n.has_data===false?'—':num(n.latest_seq)],['State version',num(n.state_version)],[n.age_is_estimate?'Age estimasi saat RX':'Age sumber',finite(n.age_ms)?num(n.age_ms)+' ms':'N/A'],['Boot ID',`<code>${esc(n.boot_id||'UNKNOWN')}</code>`],['Basis',esc(n.state_basis||'UNKNOWN')],['Payload',esc(n.payload_status||'NOT AVAILABLE')],['UGV run',`<code>${esc(n.ugv_boot_id||'UNKNOWN')}</code>`]])}<button class="btn small" data-node-detail="${i}">${icon('data')} Lihat payload &amp; state</button></section>`;}).join('')}</div>${card('Cluster snapshots',`${num(snapshots.length)} snapshot terakhir tersedia dalam indeks`,snapshots.length?snapshots.slice().reverse().map((s,idx)=>`<div class="snapshot-row"><div><h3>${esc(s.reason||s.event_type||'Snapshot')}</h3><p>UGV ${esc(s.ugv_boot_id)} · uptime ${shortTime(s.rx_uptime_ms/1000)}</p></div><button class="btn small" data-snapshot="${snapshots.length-1-idx}">Buka snapshot ${icon('arrow')}</button></div>`).join(''):empty('Snapshot belum tersedia','File kosong atau tidak diimpor.','latest'))}`;
+  return heading('Latest-State Buffer','State dan payload terakhir pada RAM buffer UGV atau mirror relay SiK di UAV.',exportActions())+mobileMonitorTabs()+filters()+`<div class="grid three-columns nodes-wide">${nodes.map((n,i)=>`<section class="card node-detail"><div class="node-detail-top">${deviceLogo('node', n.node_id, {size: 26, compact: true, status: n.link_state==='CONNECTED'?(n.data_state==='STALE'?'stale':'available'):(n.link_state==='DISCONNECTED'?'disconnected':'neutral')})}<div><h3>Node ${n.node_id} · ${NODE[n.node_id].name}</h3>${badge(n.data_state||'UNKNOWN',n.data_state==='AVAILABLE'?'teal':n.data_state==='STALE'?'amber':'gray',n.data_state==='AVAILABLE'||n.data_state==='STALE')}</div></div>${details([['Link',esc(n.link_state||'UNKNOWN')],['Memiliki data',n.has_data===true?'Ya':n.has_data===false?'Belum':'Unknown'],['Latest sequence',n.has_data===false?'—':num(n.latest_seq)],['State version',num(n.state_version)],[n.age_is_estimate?'Age estimasi saat RX':'Age sumber',finite(n.age_ms)?num(n.age_ms)+' ms':'N/A'],['Boot ID',`<code>${esc(n.boot_id||'UNKNOWN')}</code>`],['Basis',esc(n.state_basis||'UNKNOWN')],['Payload',esc(n.payload_status||'NOT AVAILABLE')],['UGV run',`<code>${esc(n.ugv_boot_id||'UNKNOWN')}</code>`]])}<button class="btn small" data-node-detail="${i}">${icon('data')} Lihat payload &amp; state</button></section>`).join('')}</div>${card('Cluster snapshots',`${num(snapshots.length)} snapshot terakhir tersedia dalam indeks`,snapshots.length?snapshots.slice().reverse().map((s,idx)=>`<div class="snapshot-row"><div><h3>${esc(s.reason||s.event_type||'Snapshot')}</h3><p>UGV ${esc(s.ugv_boot_id)} · uptime ${shortTime(s.rx_uptime_ms/1000)}</p></div><button class="btn small" data-snapshot="${snapshots.length-1-idx}">Buka snapshot ${icon('arrow')}</button></div>`).join(''):empty('Snapshot belum tersedia','File kosong atau tidak diimpor.','latest'))}`;
 }
 function eventsView() {
   return heading('Events & Storage',sourceCaption(),exportActions())+filters()+`<div class="grid two-columns">${storageCard()}${qualityCard()}</div>${recordsCard(true)}`;
@@ -427,105 +467,211 @@ function methodologyView() {
   const q=S.docSearch.trim().toLowerCase();
   const chapters=[
     {
-      id:'doc-arch', tag:'Arsitektur & Kluster',
-      title:'Arsitektur Sistem & Konfigurasi SiK Radio',
-      keywords:'arsitektur topologi node shm stability victim ugv uav sik radio 433 mhz holybro gpio17 gpio18 softap udp ip port',
-      body:`<p>Sistem pemantauan kebencanaan <strong>SANCHAR</strong> mengintegrasikan jaringan sensor nirkabel (<em>WSN</em>), kendaraan darat (<strong>UGV ESP32-S3</strong>), dan penerima udara (<strong>UAV-01 ESP32 DevKit V1 + SiK Radio Telemetry Holybro 433 MHz</strong>). Data sensor dikirim melalui Wi-Fi UDP ke UGV SoftAP, disimpan ke Latest-State RAM Buffer &amp; MicroSD, lalu diteruskan melalui <strong>SiK Radio 433 MHz (UART TX=GPIO17, RX=GPIO18, 57600 baud)</strong> menuju UAV yang berjalan dalam mode <strong>receive-only tanpa Wi-Fi</strong>.</p>
-      <div class="docs-pipeline">
-        <div class="docs-pipe-step"><strong>1. WSN Nodes (N1–N3)</strong><span>Sampling parameter struktur, lereng, dan akustik korban; mengirim JSON via Wi-Fi UDP.</span></div>
-        <div class="docs-pipe-step"><strong>2. UGV Gateway (ESP32-S3)</strong><span>SoftAP UDP:5005, SequenceTracker QoS, Zone Monitor, RAM Buffer, MicroSD, dan SiK Paced TX (GPIO17/18).</span></div>
-        <div class="docs-pipe-step"><strong>3. UAV-01 (ESP32 DevKit V1)</strong><span>RX-Only tanpa Wi-Fi lewat SiK UART2 (GPIO17/18), verifikasi CRC-32 @SIK, &amp; QoS link udara.</span></div>
-        <div class="docs-pipe-step"><strong>4. SANCHAR Dashboard</strong><span>Membaca USB UART tunggal (UGV atau UAV) secara real-time maupun arsip CSV/JSONL secara lokal.</span></div>
-      </div>
-      <h3>Spesifikasi Perangkat &amp; Pinout</h3>
+      id:'doc-concepts', tag:'Konsep Dasar',
+      title:'Degradasi, Tiga Jenis Buffer, & Arsitektur Dua-Hop',
+      keywords:'degradasi cliff effect nlos buffer latest-state ram freertos microsd queue xram hm-trp 512 120 chunked pacing hop 1 hop 2 wsn ugv uav rx-only',
+      body:`<p>Sistem pemantauan kebencanaan <strong>SANCHAR</strong> dirancang sebagai jaringan relai dua-hop (<strong>WSN → UGV → UAV</strong>) agar tetap andal di lokasi bencana tanpa jaringan seluler maupun listrik. Tabel berikut menjelaskan tiga konsep fondasi sistem:</p>
       <div class="docs-table-wrap"><table class="docs-table">
-        <thead><tr><th>Perangkat</th><th>Antarmuka / Alamat</th><th>Parameter Payload / Fungsi</th><th>Peran</th></tr></thead>
+        <thead><tr><th>Istilah</th><th>Arti Teknis &amp; Konteks Operasional di SANCHAR</th></tr></thead>
         <tbody>
-          <tr><td><strong>Node 1 · SHM</strong></td><td><code>192.168.11.11</code> · UDP <code>4210</code></td><td><code>strain_ue</code>, <code>pressure_kpa</code>, <code>accel_rms_x/y/z_m_s2</code></td><td>Random Forest (<em>decision.class</em>)</td></tr>
-          <tr><td><strong>Node 2 · STABILITY</strong></td><td><code>192.168.11.12</code> · UDP <code>4211</code></td><td><code>rainfall_mm_h</code>, <code>slope_deg</code>, <code>soil_moisture_pct</code></td><td>Gradient Boosting (<em>decision.class</em>)</td></tr>
-          <tr><td><strong>Node 3 · VICTIM</strong></td><td><code>192.168.11.13</code> · UDP <code>4212</code></td><td><code>acoustic_rms</code>, <code>acoustic_centroid_hz</code>, <code>vibration_rms</code>, <code>vibration_dominant_hz</code></td><td>Transformer Encoder (<em>event_class</em>)</td></tr>
-          <tr><td><strong>UGV-01 · ESP32-S3</strong></td><td>SoftAP <code>192.168.11.1:5005</code> · UART1 <code>GPIO17/18</code></td><td>MicroSD SPI2 <code>GPIO10–13</code>, RAM Buffer, SiK TX <code>57600 baud</code></td><td>Koordinator intra-kluster &amp; pengirim SiK Radio</td></tr>
-          <tr><td><strong>UAV-01 · ESP32 DevKit V1</strong></td><td>UART2 <code>TX=GPIO17</code>, <code>RX=GPIO18</code> (Wi-Fi Off)</td><td>Frame <code>@SIK|CRC32|JSON</code> · output <code>UAV_JSON:</code> USB 115200</td><td>Penerima SiK Radio (RX-Only) &amp; monitor QoS UGV–UAV</td></tr>
+          <tr><td><strong>Degradasi</strong></td><td>Penurunan keandalan komunikasi secara bertahap atau tajam (<em>cliff effect</em>) akibat bertambahnya jarak, penghalang fisik (<strong>NLOS</strong>), interferensi, atau melemahnya sinyal RF. Saat RSSI Wi-Fi turun di bawah <code>&minus;88 dBm</code>, PDR dapat turun drastis ke <code>9,6%–59,8%</code> dan variasi selang kedatangan (<em>jitter</em>) meningkat ke <code>213–1.609 ms</code> meskipun status asosiasi masih tercatat <code>CONNECTED</code>.</td></tr>
+          <tr><td><strong>Buffer (3 Lapis)</strong></td><td>Memori penyangga sementara antar-antarmuka berbeda kecepatan. SANCHAR menerapkan <strong>tiga jenis buffer</strong>:<br>
+            1. <strong>Latest-State RAM Buffer (UGV):</strong> cache 3 slot di RAM ESP32-S3 yang menyimpan paket JSON valid terakhir dari Node 1, Node 2, dan Node 3 agar informasi tetap tersedia saat node terputus sementara.<br>
+            2. <strong>FreeRTOS MicroSD Queue (UGV):</strong> antrean non-blocking berkapasitas record hingga <code>4.096 B</code> sehingga penulisan <code>FULL_LOG</code> ke kartu SD berjalan di <em>task</em> terpisah tanpa memblokir penerimaan UDP maupun pengiriman SiK.<br>
+            3. <strong>XRAM Serial Buffer HM-TRP (Radio SiK):</strong> memori internal modul radio sebesar <code>512 B</code>. Karena <code>S14:RTSCTS=0</code> dan <code>S5:ECC=1</code>, pengiriman satu frame <code>615–670 B</code> sekaligus meluap sekitar byte ke-533; UGV mengatasinya dengan <strong>chunked TX non-blocking</strong> (memecah pengiriman per <code>120 B</code> setiap <code>65 ms</code> dengan jeda antar-frame <code>700 ms</code> sehingga okupansi XRAM selalu tertahan <code>&lt; 240 B</code>).</td></tr>
+          <tr><td><strong>Hop (Dua-Hop)</strong></td><td>Satu segmen lompatan transmisi nirkabel langsung dari pengirim ke penerima berikutnya:<br>
+            &bull; <strong>Hop 1 (<code>WSN → UGV</code>):</strong> Node 1 (<code>SHM</code>), Node 2 (<code>STABILITY</code>), dan Node 3 (<code>VICTIM</code>) mengirim paket UDP <code>1 Hz</code> ke SoftAP <code>UGV_CLUSTER_01</code> (<code>192.168.11.1:5005</code>, Wi-Fi <code>2,4 GHz</code> kanal 6).<br>
+            &bull; <strong>Hop 2 (<code>UGV → UAV</code>):</strong> <code>UGV-01</code> meneruskan ringkasan node secara bergiliran (<em>round-robin</em>) dalam frame <code>@SIK|&lt;CRC32_8HEX&gt;|&lt;JSON&gt;\n</code> melalui radio telemetry <strong>Holybro SiK 433 MHz</strong> ke <code>UAV-01</code> yang berjalan <strong>murni RX-only tanpa Wi-Fi/Bluetooth</strong> demi efisiensi daya dan isolasi interferensi.</td></tr>
         </tbody>
       </table></div>
-      <h3>Konfigurasi SiK Radio Telemetry Holybro (UGV &amp; UAV)</h3>
+      <div class="docs-pipeline">
+        <div class="docs-pipe-step"><strong>1. WSN Nodes (N1–N3)</strong><span>Sampling struktur, stabilitas lereng, dan akustik korban; transmisi JSON UDP 1 Hz.</span></div>
+        <div class="docs-pipe-step"><strong>2. UGV-01 (ESP32-S3)</strong><span>SoftAP UDP:5005, SequenceTracker, Zone Monitor 1 Hz, RAM Buffer, MicroSD, &amp; Chunked SiK TX.</span></div>
+        <div class="docs-pipe-step"><strong>3. UAV-01 (ESP32 DevKit V1)</strong><span>RX-Only 433 MHz (Wi-Fi/BT mati), validasi IEEE CRC-32, &amp; pelacakan QoS udara.</span></div>
+        <div class="docs-pipe-step"><strong>4. SANCHAR Dashboard</strong><span>Akuisisi satu port USB UART aktif (UGV atau UAV) serta analisis arsip CSV/JSONL lokal.</span></div>
+      </div>`
+    },
+    {
+      id:'doc-qos', tag:'Metrik Jaringan & RF',
+      title:'Glosarium Lengkap Metrik QoS & Kualitas Sinyal RF',
+      keywords:'pdr plr throughput iat inter-arrival time jitter rfc 3393 rssi noise floor snr ema alpha multipath owd one-way delay not measured utc ati7',
+      body:`<p>Seluruh metrik QoS dihitung secara independen per jendela sesi boot (<code>(node_id, boot_id)</code> pada Hop 1 dan <code>(ugv_boot_id, uav_boot_id)</code> pada Hop 2) tanpa mencampur nomor urut lintas <em>reboot</em>:</p>
+      <code class="formula">PDR = unique_RX / (seq_max − seq_min + 1) × 100%   |   PLR = 100% − PDR</code>
+      <code class="formula">Throughput = (8 × total_byte_unik) / durasi_observasi_positif (detik)   [bit/s atau kbps]</code>
+      <code class="formula">IAT_k = t_k − t_(k−1) [ms]   |   Jitter (iat_jitter_ms) = |IAT_k − IAT_(k−1)| [ms]</code>
+      <code class="formula">EMA_baru = (0,25 × RSSI_terkini) + (0,75 × EMA_lama)   |   SNR = RSSI − Noise_Floor [dB]</code>
       <div class="docs-table-wrap"><table class="docs-table">
-        <thead><tr><th>Register</th><th>Nilai</th><th>Register</th><th>Nilai</th></tr></thead>
+        <thead><tr><th>Metrik</th><th>Satuan &amp; Penjelasan Detail</th></tr></thead>
+        <tbody>
+          <tr><td><strong>PDR</strong> (<em>Packet Delivery Ratio</em>)</td><td>Rasio keberhasilan penerimaan nomor urut unik dalam jendela observasi aktif. Nilai <code>100%</code> berarti seluruh <code>seq</code> dari awal hingga akhir jendela diterima tanpa celah.</td></tr>
+          <tr><td><strong>PLR</strong> (<em>Packet Loss Ratio</em>)</td><td>Persentase paket hilang pada jendela observasi (<code>100% − PDR</code>). Contoh: penerimaan <code>183</code> dari <code>184</code> frame menghasilkan <code>PDR 99,46%</code> dan <code>PLR 0,54%</code>.</td></tr>
+          <tr><td><strong>Throughput</strong></td><td>Laju bit muatan bersih unik yang benar-benar diterima aplikasi dibagi durasi observasi aktual (<code>bit/s</code> atau <code>kbps</code>). Berbeda dari <em>air data rate</em> mentah radio SiK (<code>64 kbps</code>) yang masih memuat overhead header <code>@SIK|</code>, CRC-32, koreksi error Golay FEC (<code>ECC=1</code>), chunking <code>120 B</code>, jeda antar-frame <code>700 ms</code>, serta polling <code>ATI7</code>.</td></tr>
+          <tr><td><strong>IAT</strong> (<em>Inter-Arrival Time</em>)</td><td>Selang waktu kedatangan antara dua paket valid berurutan (<code>ms</code>). Interval kirim node WSN adalah <code>1.000 ms</code> (median nominal Hop 1 <code>999–1.000 ms</code>); pada Hop 2 (<em>round-robin</em> + chunking + <code>ATI7</code>), median IAT nominal sekitar <code>1.559 ms</code>.</td></tr>
+          <tr><td><strong>Jitter</strong> (<code>iat_jitter_ms</code>)</td><td>Variasi absolut selisih dua nilai IAT berurutan (<code>|IAT_k − IAT_{k−1}|</code> dalam <code>ms</code>). Mengukur keteraturan kedatangan paket di penerima, <strong>bukan</strong> variasi delay satu arah RFC 3393.</td></tr>
+          <tr><td><strong>RSSI</strong> (<em>Received Signal Strength Indicator</em>)</td><td>Kekuatan sinyal terima dalam skala logaritmik negatif <code>dBm</code> (<strong>makin mendekati <code>0 dBm</code>, sinyal makin kuat</strong>). Pada Wi-Fi Hop 1: <code>&minus;55 dBm</code> sangat kuat, <code>&minus;80 dBm</code> batas minimum <code>usable_mask</code>, dan <code>&lt; &minus;88 dBm</code> zona degradasi tajam. Pada SiK 433 MHz Hop 2 (dari register <code>ATI7</code>), nilai dBm diturunkan dari <code>dBm = raw / 1,9 − 127</code>.</td></tr>
+          <tr><td><strong>Noise Floor</strong></td><td>Tingkat derau latar belakang kanal RF dalam <code>dBm</code>. Nilai yang semakin negatif (misalnya <code>&minus;100</code> s.d. <code>&minus;116 dBm</code>) menandakan spektrum radio yang bersih.</td></tr>
+          <tr><td><strong>SNR</strong> (<em>Signal-to-Noise Ratio</em>)</td><td>Margin kekuatan sinyal terhadap derau latar (<code>RSSI − Noise Floor</code> dalam <code>dB</code>). SNR tinggi (misalnya <code>78,9 dB</code> pada uji dekat) menunjukkan margin link sangat kuat, sedangkan <code>SNR &approx; 0 dB</code> menandakan sinyal tenggelam di derau latar.</td></tr>
+          <tr><td><strong>EMA</strong> (<em>Exponential Moving Average</em>)</td><td>Filter penghalus RSSI Wi-Fi di UGV dengan koefisien <code>Config::RSSI_EMA_ALPHA = 0,25</code> tiap <code>1 detik</code>. Contoh: saat <code>EMA_lama = &minus;78 dBm</code> lalu terjadi fluktuasi <em>multipath</em> sesaat ke <code>&minus;86 dBm</code>, <code>EMA_baru = (0,25 × &minus;86) + (0,75 × &minus;78) = &minus;80,0 dBm</code> — meredam kedipan palsu namun tetap responsif dalam <code>3–4 detik</code> ketika UGV benar-benar menjauh.</td></tr>
+          <tr><td><strong>OWD</strong> (<em>One-Way Delay</em>)</td><td>Waktu tempuh satu arah dari pengirim ke penerima. Karena jam internal ESP32 pada Node, UGV, dan UAV hanya memakai <code>millis()</code> lokal sejak boot tanpa sinkronisasi UTC (<code>tx_ts_utc_ms = 0</code>, <code>time_sync_valid = false</code>, belum ada PPS/NTP), <strong>OWD selalu ditetapkan <code>NOT MEASURED</code></strong> demi menjaga integritas ilmiah.</td></tr>
+        </tbody>
+      </table></div>`
+    },
+    {
+      id:'doc-units', tag:'Standar Notasi',
+      title:'Konvensi Baku Satuan: Byte (B) vs bit (b)',
+      keywords:'satuan byte bit B b kbps bit/s kiB ukuran paket payload kapasitas memori kecepatan udara',
+      body:`<p>Seluruh tampilan dashboard, tabel laporan, dan dokumen teknis SANCHAR membedakan huruf besar <code>B</code> dan huruf kecil <code>b</code> secara ketat:</p>
+      <div class="docs-table-wrap"><table class="docs-table">
+        <thead><tr><th>Simbol</th><th>Arti &amp; Konversi</th><th>Penggunaan Baku di Sistem SANCHAR</th></tr></thead>
+        <tbody>
+          <tr><td><code>B</code> (huruf besar)</td><td><strong>Byte</strong> (<code>1 B = 8 bit</code>)</td><td>Dipakai untuk <strong>ukuran paket, panjang frame, dan kapasitas memori/buffer</strong>:<br>
+            &bull; Payload UDP Hop 1: <code>367–431 B</code> (sebelum blok GNSS) dan <code>594–670 B</code> (setelah blok <code>data.gnss</code> aditif, batas maksimum <code>1.024 B</code>).<br>
+            &bull; Frame SiK Hop 2: <code>sik_node</code> <code>571–670 B</code> dan heartbeat <code>sik_hb</code> <code>269–354 B</code> (batas parser <code>SIK_MAX_FRAME_LEN = 832 B</code>).<br>
+            &bull; XRAM serial radio HM-TRP: <code>512 B</code> (dikirim bertahap <code>120 B</code> per chunk).<br>
+            &bull; Antrean MicroSD FreeRTOS: <code>4.096 B</code> (<code>4 KiB</code>).<br>
+            &bull; Estimasi muatan agregasi ke server pusat: <code>2.033–2.055 B</code> (1 klaster / 3 node) dan <code>3.982–4.026 B</code> (2 klaster / 6 node).</td></tr>
+          <tr><td><code>b</code> (huruf kecil)</td><td><strong>bit</strong> (<code>1 bit = 1/8 Byte</code>)</td><td>Dipakai untuk <strong>laju transmisi data (<em>Throughput</em> dan <em>air speed</em>)</strong>:<br>
+            &bull; Satuan Throughput: <code>bit/s</code> atau <code>kbps</code> (<em>kilobit per detik</em>, <code>1 kbps = 1.000 bit/s</code>).<br>
+            &bull; Laju udara radio SiK (<code>S2:AIR_SPEED</code>): <code>64 kbps</code> (<code>64.000 bit/s &approx; 8.000 B/s</code> sebelum overhead).<br>
+            &bull; Rentang Throughput tipikal: Hop 1 <code>2,86–3,44 kbps/node</code> (pre-GNSS) &amp; <code>4,26–5,37 kbps/node</code> (post-GNSS); Hop 2 UAV sekitar <code>2,95–3,67 kbps</code>.</td></tr>
+        </tbody>
+      </table></div>`
+    },
+    {
+      id:'doc-buffer-zone', tag:'Konektivitas & Buffer',
+      title:'Status Kesegaran RAM (STALE) & 5 Langkah Wi-Fi Zone Monitor',
+      keywords:'data_state unavailable available stale retensi payload wifi zone monitor zone_id bitmask debounce zone_confirm_polls connected_mask usable_mask trilaterasi indoor positioning',
+      body:`<h3>A. Pemisahan Koneksi Fisik &amp; Kesegaran Data RAM Buffer (<code>data_state</code>)</h3>
+      <p>UGV memisahkan status asosiasi Wi-Fi (<code>link_state</code>) dari status kesegaran cache di <em>Latest-State RAM Buffer</em> (<code>data_state</code>):</p>
+      <ul>
+        <li><span class="badge gray">UNAVAILABLE</span> — Sejak UGV menyala (<em>boot</em>), belum pernah ada satu pun paket telemetri valid yang diterima dari node tersebut.</li>
+        <li><span class="badge teal"><span class="dot"></span>AVAILABLE</span> — Cache RAM memegang paket valid terbaru yang berumur <strong>kurang dari <code>3.000 ms</code> (<code>&lt; 3 detik</code>)</strong>.</li>
+        <li><span class="badge amber"><span class="dot"></span>STALE</span> — Cache RAM sudah pernah berisi data valid, namun <strong>tidak menerima <code>seq</code> baru yang valid selama <code>&ge; 3.000 ms</code> (<code>&ge; 3 detik</code>)</strong>. <strong>Penting:</strong> saat berstatus <code>STALE</code>, payload JSON valid terakhir di RAM <strong>tidak dihapus</strong> dan tetap dapat diteruskan ke snapshot maupun relay SiK; begitu node kembali mengirim <code>seq</code> baru, status otomatis pulih ke <code>AVAILABLE</code>.</li>
+      </ul>
+      <h3>B. Alur 5 Langkah Wi-Fi Zone Monitor Setiap 1.000 ms (1 Hz)</h3>
+      <ol>
+        <li><strong>Polling Stasiun SoftAP &amp; Pemetaan IP Statis:</strong> UGV membaca daftar stasiun <code>UGV_CLUSTER_01</code> (<code>esp_wifi_ap_get_sta_list</code> &amp; <code>esp_netif_get_sta_list</code>), mencocokkan IP statis (<code>.11</code>=N1, <code>.12</code>=N2, <code>.13</code>=N3), lalu menetapkan <code>link_state</code> (<code>CONNECTED</code>, <code>DISCONNECTED</code>, atau <code>UNKNOWN</code>) dan membaca <code>rssiDbm</code>.</li>
+        <li><strong>Pembaruan RSSI EMA:</strong> jika node terasosiasi, UGV memperbarui <code>rssi_ema_dbm</code> menggunakan bobot <code>&alpha; = 0,25</code>.</li>
+        <li><strong>Pembentukan Bitmask Asosiasi (<code>connected_mask</code> / <code>raw_zone_id</code>):</strong> Node 1 menyumbang bit 0 (nilai <code>1</code>), Node 2 bit 1 (nilai <code>2</code>), dan Node 3 bit 2 (nilai <code>4</code>), membentuk tepat 8 kombinasi zona (<code>0–7</code>).</li>
+        <li><strong>Konfirmasi Debounce (<code>ZONE_CONFIRM_POLLS = 2</code>):</strong> perubahan <code>raw_zone_id</code> ditampung lebih dulu sebagai kandidat; <code>zone_id</code> resmi baru berubah dan memicu <code>zone_transition</code> + <code>cluster_snapshot</code> apabila pola yang sama bertahan selama <strong>2 siklus polling berturut-turut (<code>&approx; 2 detik</code>)</strong> agar bebas <em>flapping</em> di tepi jangkauan.</li>
+        <li><strong>Filter Kelayakan Tautan (<code>usable_mask</code>):</strong> bit node pada <code>usable_mask</code> hanya bernilai <code>1</code> bila memenuhi <strong>tiga syarat sekaligus</strong>: (a) <code>link_state == CONNECTED</code>, (b) <code>data_state == AVAILABLE</code> (<code>&lt; 3 detik</code>), dan (c) <code>rssi_ema_dbm &ge; &minus;80 dBm</code>.</li>
+      </ol>
+      <div class="docs-table-wrap"><table class="docs-table">
+        <thead><tr><th>zone_id</th><th>Biner (N3 N2 N1)</th><th>zone_label</th><th>Komposisi Node Terasosiasi</th></tr></thead>
+        <tbody>
+          <tr><td><code>0</code></td><td><code>000</code></td><td><code>NO_NODE</code></td><td>Tidak ada node terhubung ke SoftAP UGV</td></tr>
+          <tr><td><code>1</code></td><td><code>001</code></td><td><code>NODE1_ONLY</code></td><td>Hanya Node 1 (<code>SHM</code>)</td></tr>
+          <tr><td><code>2</code></td><td><code>010</code></td><td><code>NODE2_ONLY</code></td><td>Hanya Node 2 (<code>STABILITY</code>)</td></tr>
+          <tr><td><code>3</code></td><td><code>011</code></td><td><code>NODE1_NODE2</code></td><td>Node 1 (<code>SHM</code>) &amp; Node 2 (<code>STABILITY</code>)</td></tr>
+          <tr><td><code>4</code></td><td><code>100</code></td><td><code>NODE3_ONLY</code></td><td>Hanya Node 3 (<code>VICTIM</code>)</td></tr>
+          <tr><td><code>5</code></td><td><code>101</code></td><td><code>NODE1_NODE3</code></td><td>Node 1 (<code>SHM</code>) &amp; Node 3 (<code>VICTIM</code>)</td></tr>
+          <tr><td><code>6</code></td><td><code>110</code></td><td><code>NODE2_NODE3</code></td><td>Node 2 (<code>STABILITY</code>) &amp; Node 3 (<code>VICTIM</code>)</td></tr>
+          <tr><td><code>7</code></td><td><code>111</code></td><td><code>ALL_NODES</code></td><td>Ketiga node (N1, N2, N3) terhubung bersamaan</td></tr>
+        </tbody>
+      </table></div>
+      <div class="docs-callout amber"><strong>Batasan Interpretasi Zona Wi-Fi</strong><code>zone_id</code> adalah klasifikasi cakupan asosiasi dan kelayakan tautan Wi-Fi, <strong>bukan</strong> estimasi koordinat posisi maupun trilaterasi <em>indoor positioning</em>, karena RSSI tetap dipengaruhi pantulan lingkungan (<em>multipath</em>) dan orientasi antena.</div>`
+    },
+    {
+      id:'doc-sik-states', tag:'Status Hop 2 & Validasi',
+      title:'Status Tautan SiK Radio, Sequence Window, Framing, & Audit QoS',
+      keywords:'link_state sik_rf_state waiting connected degraded disconnected 4500 9000 accepted out_of_order duplicate outside_window crc_error framing_error frame_overflow match review_difference',
+      body:`<h3>A. Status Link SiK Radio 433 MHz (Sisi UAV-01 vs UGV-01)</h3>
+      <div class="docs-table-wrap"><table class="docs-table">
+        <thead><tr><th>Sisi Perangkat</th><th>Status</th><th>Kondisi &amp; Ambang Waktu Firmware</th></tr></thead>
+        <tbody>
+          <tr><td rowspan="4"><strong>UAV-01</strong><br><span class="muted small">Berdasarkan <code>last_rx_age_ms</code></span></td><td><span class="badge gray">WAITING</span></td><td>Belum ada satu frame <code>@SIK</code> valid pun yang diterima sejak UAV menyala.</td></tr>
+          <tr><td><span class="badge teal"><span class="dot"></span>CONNECTED</span></td><td>Frame valid terakhir berumur <code>&lt; 4.500 ms</code> (<code>&lt; 4,5 detik</code>).</td></tr>
+          <tr><td><span class="badge amber"><span class="dot"></span>DEGRADED</span></td><td>Tidak ada frame valid selama <code>4.500–8.999 ms</code> (memberi toleransi jeda non-blocking polling <code>ATI7</code> di UGV sekitar ~2,6 detik tanpa memicu putus palsu).</td></tr>
+          <tr><td><span class="badge red"><span class="dot"></span>DISCONNECTED</span></td><td>Tidak ada frame valid selama <code>&ge; 9.000 ms</code> (<code>&ge; 9 detik</code>).</td></tr>
+          <tr><td rowspan="2"><strong>UGV-01</strong><br><span class="muted small"><code>sik_rf_state</code> via <code>ATI7</code></span></td><td><span class="badge teal"><span class="dot"></span>CONNECTED</span></td><td>Radio lokal mendeteksi paket masuk dan <code>remote_rssi &gt; 0</code> dari radio pasangan di UAV.</td></tr>
+          <tr><td><span class="badge red"><span class="dot"></span>DISCONNECTED</span></td><td>Radio pasangan tidak terdeteksi (hanya derau latar <code>SNR &approx; 0 dB</code> dan <code>remote_rssi = null</code>).</td></tr>
+        </tbody>
+      </table></div>
+      <h3>B. Klasifikasi Sequence Window 32-Bit &amp; Framing Decoder</h3>
+      <div class="docs-table-wrap"><table class="docs-table">
+        <thead><tr><th>Status</th><th>Arti Teknis</th><th>Pengaruh ke Metrik QoS</th></tr></thead>
+        <tbody>
+          <tr><td><span class="badge teal">ACCEPTED</span></td><td>Header <code>@SIK|</code>, panjang, IEEE CRC-32, dan JSON valid dengan <code>seq</code> baru terurut.</td><td>Menambah <code>unique_RX</code> &amp; memperbarui cache terbaru.</td></tr>
+          <tr><td><span class="badge amber">OUT_OF_ORDER</span></td><td>Paket valid tiba tidak berurutan tetapi masih berada di dalam <em>sliding window</em> bitmask 32-bit.</td><td>Menambah <code>unique_RX</code> jika bit sequence belum pernah tercatat.</td></tr>
+          <tr><td><span class="badge gray">DUPLICATE</span></td><td>Nomor urut sudah pernah tercatat sebelumnya pada <code>boot_id</code> yang sama.</td><td>Menambah counter duplikat; <strong>tidak</strong> menambah <code>unique_RX</code>.</td></tr>
+          <tr><td><span class="badge amber">OUTSIDE_WINDOW</span></td><td>Nomor urut tertinggal lebih dari 32 langkah di belakang <code>highest_seq</code>.</td><td><strong>Tidak</strong> menambah <code>unique_RX</code>.</td></tr>
+          <tr><td><span class="badge red">CRC_ERROR</span></td><td>Checksum IEEE CRC-32 8-hex tidak cocok akibat korupsi bit di kanal udara 433 MHz.</td><td>Dibuang demi integritas data; menaikkan <code>crc_errors</code>.</td></tr>
+          <tr><td><span class="badge red">FRAMING_ERROR / FRAME_OVERFLOW</span></td><td>Delimiter <code>@SIK|</code> rusak atau panjang baris melampaui <code>SIK_MAX_FRAME_LEN</code> (<code>832 B</code>).</td><td>Dibuang; menaikkan <code>framing_errors</code>.</td></tr>
+          <tr><td><span class="badge teal">MATCH</span> / <span class="badge amber">REVIEW_DIFFERENCE</span></td><td>Status validasi silang perhitungan PDR logger Python terhadap ringkasan kumulatif firmware UGV (<code>qos_validation_status</code>).</td><td><code>MATCH</code> bila selisih <code>&le; 0,5</code> poin persentase; <code>REVIEW_DIFFERENCE</code> bila berbeda jendela tangkap awal/akhir.</td></tr>
+        </tbody>
+      </table></div>`
+    },
+    {
+      id:'doc-rf-arch', tag:'Profil RF & Perangkat',
+      title:'Optimasi Kanal RF SiK 433 MHz (S0–S15) & Spesifikasi Node',
+      keywords:'sik radio profile s0 s1 s2 s3 s4 s5 s6 s7 s8 s9 s10 s11 s12 s13 s14 s15 fhss gfsk 76,8 khz 79,55 khz 33,65 khz shm random forest stability gradient boosting victim transformer gpio16 gpio17 gpio18',
+      body:`<h3>Mengapa Konfigurasi <code>S10=20</code> &amp; <code>S15=131</code> Wajib Digunakan?</h3>
+      <p>Pada pita frekuensi kerja Indonesia <code>433.050–434.800 kHz</code> (rentang <code>1.750 kHz</code>), jarak antar-kanal loncatan frekuensi (<em>FHSS channel spacing</em>) ditentukan oleh rumus:</p>
+      <code class="formula">Channel_Spacing = (MAX_FREQ − MIN_FREQ) / (NUM_CHANNELS + 2)</code>
+      <p>Pengaturan bawaan <code>S10=50</code> menghasilkan lebar kanal hanya <code>1.750 / 52 = 33,65 kHz</code> — lebih sempit dari lebar pita modulasi GFSK <code>64 kbps</code> (<code>~76,8 kHz</code>), sehingga kanal saling bertabrakan dan radio gagal sinkron. Dengan menyetel <strong><code>S10=20</code></strong> (lebar kanal <strong><code>79,55 kHz</code></strong>, lebih lebar dari <code>76,8 kHz</code>) dan <strong><code>S15:MAX_WINDOW=131 ms</code></strong>, kedua radio terkunci stabil dengan SNR tinggi.</p>
+      <div class="docs-table-wrap"><table class="docs-table">
+        <thead><tr><th>Register</th><th>Nilai Aktif</th><th>Register</th><th>Nilai Aktif</th></tr></thead>
         <tbody>
           <tr><td><code>S0:FORMAT</code> / <code>S1:SERIAL_SPEED</code></td><td><code>26</code> / <code>57</code> (57600 baud)</td><td><code>S8:MIN_FREQ</code> / <code>S9:MAX_FREQ</code></td><td><code>433050</code> / <code>434800</code> kHz</td></tr>
           <tr><td><code>S2:AIR_SPEED</code> / <code>S3:NETID</code></td><td><code>64</code> kbps / <code>80</code></td><td><code>S10:NUM_CHANNELS</code> / <code>S11:DUTY_CYCLE</code></td><td><code>20</code> ch / <code>100%</code></td></tr>
-          <tr><td><code>S4:TXPOWER</code> / <code>S5:ECC</code></td><td><code>20</code> dBm / <code>1</code> (Golay FEC ON)</td><td><code>S12:LBT_RSSI</code> / <code>S13:MANCHESTER</code></td><td><code>0</code> / <code>0</code></td></tr>
-          <tr><td><code>S6:MAVLINK</code> / <code>S7:OPPRESEND</code></td><td><code>0</code> (Raw) / <code>1</code></td><td><code>S14:RTSCTS</code> / <code>S15:MAX_WINDOW</code></td><td><code>0</code> (No Flow Ctrl) / <code>131</code> ms</td></tr>
+          <tr><td><code>S4:TXPOWER</code> / <code>S5:ECC</code></td><td><code>20</code> dBm (100 mW) / <code>1</code> (Golay FEC)</td><td><code>S12:LBT_RSSI</code> / <code>S13:MANCHESTER</code></td><td><code>0</code> / <code>0</code></td></tr>
+          <tr><td><code>S6:MAVLINK</code> / <code>S7:OPPRESEND</code></td><td><code>0</code> (Raw Framing) / <code>1</code></td><td><code>S14:RTSCTS</code> / <code>S15:MAX_WINDOW</code></td><td><code>0</code> (Tanpa RTS/CTS) / <code>131</code> ms</td></tr>
         </tbody>
-      </table></div>`
-    },
-    {
-      id:'doc-seq', tag:'Identitas & Urutan',
-      title:'Sesi, Boot ID & Pelacakan Sequence',
-      keywords:'sesi run boot_id ugv_boot_id uav_boot_id seq sik_seq accepted out_of_order duplicate outside_window crc_error framing_error',
-      body:`<p>Setiap pengujian memisahkan jendela pengukuran berdasarkan <code>ugv_boot_id</code> (dan <code>uav_boot_id</code> pada Hop 2) serta <code>boot_id</code> masing-masing node agar nomor urut <code>seq</code> / <code>sik_seq</code> setelah restart tidak pernah digabung.</p>
+      </table></div>
+      <h3>Spesifikasi Perangkat Klaster &amp; Pemetaan Pin</h3>
       <div class="docs-table-wrap"><table class="docs-table">
-        <thead><tr><th>Status Paket / Frame</th><th>Arti Teknis</th><th>Pengaruh ke QoS</th></tr></thead>
+        <thead><tr><th>Unit</th><th>Alamat / Antarmuka</th><th>Fitur Sensor Utama</th><th>Model / Peran Sistem</th></tr></thead>
         <tbody>
-          <tr><td><span class="badge teal">ACCEPTED</span></td><td>Sequence baru lebih tinggi dari <em>highest seq</em> sebelumnya pada sesi aktif.</td><td>Menambah <code>unique_RX</code> &amp; memperbarui cache terbaru.</td></tr>
-          <tr><td><span class="badge blue">OUT_OF_ORDER</span></td><td>Paket datang terlambat tetapi masih di dalam sliding window 32-bit.</td><td>Menambah <code>unique_RX</code> (jika belum terlihat).</td></tr>
-          <tr><td><span class="badge gray">DUPLICATE</span></td><td>Sequence sudah pernah tercatat pada boot aktif.</td><td>Tidak menambah <code>unique_RX</code>.</td></tr>
-          <tr><td><span class="badge amber">OUTSIDE_WINDOW</span></td><td>Sequence tertinggal di luar jendela bitmask 32-bit.</td><td>Tidak menambah <code>unique_RX</code>.</td></tr>
-          <tr><td><span class="badge red">CRC_ERROR / FRAMING_ERROR</span></td><td>Checksum CRC-32 tidak cocok atau sentinel <code>@SIK|</code> rusak di link SiK Radio.</td><td>Menambah counter error link SiK tanpa menaikkan <code>unique_RX</code>.</td></tr>
+          <tr><td><strong>Node 1 · SHM</strong></td><td><code>192.168.11.11</code> · UDP <code>4210</code> · NEO-6M</td><td><code>strain_ue</code>, <code>pressure_kpa</code>, <code>accel_rms_x/y/z_m_s2</code></td><td>Random Forest (kesehatan struktur)</td></tr>
+          <tr><td><strong>Node 2 · STABILITY</strong></td><td><code>192.168.11.12</code> · UDP <code>4211</code> · NEO-6M</td><td><code>rainfall_mm_h</code>, <code>slope_deg</code>, <code>soil_moisture_pct</code></td><td>Gradient Boosting (stabilitas tanah/lereng)</td></tr>
+          <tr><td><strong>Node 3 · VICTIM</strong></td><td><code>192.168.11.13</code> · UDP <code>4212</code> · NEO-6M</td><td><code>acoustic_rms</code>, <code>acoustic_centroid_hz</code>, <code>vibration_rms</code>, <code>vibration_dominant_hz</code></td><td>Transformer Encoder (deteksi korban)</td></tr>
+          <tr><td><strong>UGV-01 · ESP32-S3</strong></td><td>SoftAP <code>192.168.11.1:5005</code> · SiK <code>TX=17, RX=18</code></td><td>MicroSD SPI2 <code>GPIO10–13</code>, NEO-M8N, polling non-blocking <code>ATI7</code></td><td>Gateway klaster, RAM buffer, &amp; pengirim SiK</td></tr>
+          <tr><td><strong>UAV-01 · ESP32 DevKit V1</strong></td><td>SiK <code>TX=17</code>, auto-detect <code>RX=16 / 18</code></td><td>Decoder <code>@SIK|CRC32|JSON</code> · output USB <code>UAV_JSON:</code> 115200</td><td>Penerima udara RX-only (Wi-Fi &amp; BT mati)</td></tr>
         </tbody>
       </table></div>`
     },
     {
-      id:'doc-qos', tag:'Metrik Jaringan',
-      title:'Rumus QoS, Cross-Check & Batas Waktu',
-      keywords:'pdr plr throughput iat variation jitter owd utc clock match review_difference different_observation_window',
-      body:`<p>Dashboard menghitung metrik QoS secara terpisah untuk <strong>Hop 1 (WSN → UGV)</strong> dan <strong>Hop 2 (UGV → UAV SiK Radio)</strong> pada window observasi yang aktif.</p>
-      <code class="formula">PDR = unique_RX / (highest_seq − first_seq + 1) × 100%   |   PLR = 100% − PDR</code>
-      <code class="formula">Throughput = (8 × total_byte_unik) / durasi_observasi_positif (detik)   [bit/s]</code>
-      <code class="formula">IAT_i = t_i − t_(i−1)   |   Variasi IAT_i = |IAT_i − IAT_(i−1)|   [ms]</code>
-      <h3>Status Link Real SiK Radio di UAV-01</h3>
+      id:'doc-sd-gnss', tag:'Penyimpanan & Spasial',
+      title:'Ketahanan MicroSD, Fiksasi GNSS/GPS, & Rumus Geodetik Haversine',
+      keywords:'microsd sd_status sd_ready sd_queue_dropped sd_write_errors full_log gnss gps neo-6m neo-m8n fix_valid no_fix 2d 3d user provided measured haversine',
+      body:`<h3>Isolasi Task MicroSD (<code>sd_status</code>)</h3>
+      <p>Pencatatan <code>FULL_LOG</code> pada UGV dijalankan oleh task FreeRTOS terpisah. Apabila kartu MicroSD belum terpasang atau gagal di-mount (<code>sd_ready = false</code>), UGV menaikkan penghitung <code>sd_queue_dropped</code> atau <code>sd_write_errors</code> secara transparan <strong>tanpa menghentikan penerimaan paket UDP dari node maupun pengiriman radio SiK ke UAV</strong>.</p>
+      <h3>Status GNSS &amp; Perhitungan Jarak Peta</h3>
       <ul>
-        <li><strong>CONNECTED</strong> — Frame valid terakhir diterima &lt; 3.000 ms yang lalu.</li>
-        <li><strong>DEGRADED</strong> — Tidak ada frame valid selama 3.000–5.999 ms.</li>
-        <li><strong>DISCONNECTED</strong> — Tidak ada frame valid &ge; 6.000 ms.</li>
-        <li><strong>WAITING / TX_ONLY</strong> — UAV menunggu frame pertama, atau sesi hanya merekam port UGV.</li>
+        <li><strong>Status Fiksasi (<code>data.gnss</code>):</strong> <code>fix_valid = true/false</code> dengan tipe <code>NO_FIX</code>, <code>2D</code>, atau <code>3D</code>. Selama modul GPS belum mengunci satelit, posisi ditampilkan jujur sebagai <code>NOT MEASURED</code> (bukan koordinat <code>0, 0</code>).</li>
+        <li><strong>Pemisahan Provenance Peta:</strong> Koordinat hasil bacaan NMEA diberi label <code>MEASURED (GNSS FIX)</code>, sedangkan titik referensi yang ditandai pengguna melalui dashboard diberi label eksplisit <code>USER PROVIDED (PIN MANUAL)</code> tanpa memodifikasi berkas log mentah.</li>
       </ul>
-      <div class="docs-callout amber"><strong>Mengapa OWD Ditampilkan NOT MEASURED?</strong>Node, UGV, dan UAV menggunakan clock uptime lokal terpisah serta UTC belum tersinkronisasi (GNSS PPS/NTP).</div>`
+      <code class="formula">d = 2R · arcsin(√(sin²(Δφ/2) + cos(φ₁)·cos(φ₂)·sin²(Δλ/2)))   [R = 6.371.000 m · Haversine WGS84]</code>`
     },
     {
-      id:'doc-zone', tag:'Konektivitas & Buffer',
-      title:'RSSI EMA, Wi-Fi Zone Monitor & Latest-State Buffer',
-      keywords:'rssi ema alpha zone_id bitmask usable connected mask stale available snapshot buffer',
-      body:`<p>Kualitas sinyal AP dipantau dari sisi UGV menggunakan RSSI dan dihaluskan dengan <em>Exponential Moving Average</em>:</p>
-      <code class="formula">EMA_baru = 0,25 × RSSI_baru + 0,75 × EMA_sebelumnya   (ambang usable ≥ −80 dBm, polling 1.000 ms)</code>
-      <p><strong>Zone ID (0–7)</strong> adalah bitmask asosiasi Wi-Fi (N1=1, N2=2, N3=4). <strong>Latest-State Buffer</strong> di RAM UGV mempertahankan payload terakhir saat node berstatus <code>STALE</code> (&ge; 3.000 ms) dan menjadi sumber data yang dikirim bertahap (jeda &ge; 400 ms) oleh forwarder SiK Radio menuju UAV.</p>`
+      id:'doc-scenarios', tag:'Metodologi Pengujian',
+      title:'Panduan Skenario Eksperimen (E1–E4) & Pembacaan Grafik',
+      keywords:'skenario e1 e2 e3 e4 baseline mobilitas los nlos klaster server gap grafik interpolasi',
+      body:`<p>Rancangan pengujian lapangan SANCHAR terbagi menjadi empat skenario terstruktur dengan variabel kendali terukur:</p>
+      <div class="docs-table-wrap"><table class="docs-table">
+        <thead><tr><th>Skenario</th><th>Konfigurasi &amp; Variabel Kendali</th><th>Target Evaluasi Utama</th></tr></thead>
+        <tbody>
+          <tr><td><strong>E1 · Baseline Nominal</strong></td><td>Ketiga node dan UGV pada jarak referensi dengan sinyal kuat (<code>RSSI &gt; &minus;85 dBm</code>) dan modul GNSS aktif.</td><td>Memverifikasi PDR nominal (target <code>&ge; 95%</code>), Throughput pasca-GNSS, konsistensi IAT <code>~1.000 ms</code>, dan kecocokan firmware vs logger (<code>MATCH</code>).</td></tr>
+          <tr><td><strong>E2 · Mobilitas UGV</strong></td><td>Tiga node dipasang tetap dengan cakupan Wi-Fi saling beririsan; UGV bergerak konstan melintasi Fase A (<code>zone_id=1</code>) → Fase B (<code>zone_id=3</code>) → Fase C (<code>zone_id=6</code>).</td><td>Mengukur waktu akuisisi paket pertama saat node baru masuk jangkauan, waktu transisi <code>STALE</code> (<code>&gt; 3 s</code>) saat meninggalkan Node 1, retensi payload RAM, dan akurasi ambang <code>usable_mask &minus;80 dBm</code>.</td></tr>
+          <tr><td><strong>E3 · Variasi Jarak LOS vs NLOS</strong></td><td>UGV tetap dengan profil SiK <code>S0–S15</code> dan orientasi antena identik; UAV diuji pada jarak bertingkat di jalur bebas pandang (<strong>LOS</strong>) vs berpenghalang (<strong>NLOS</strong>).</td><td>Memetakan batas jarak operasi efektif Hop 2 berdasarkan PDR, median SNR, RSSI <code>ATI7</code>, serta laju <code>CRC_ERROR</code>.</td></tr>
+          <tr><td><strong>E4 · Agregasi Dua Klaster</strong></td><td>Klaster 1 (<code>UGV 1: Node 1–3</code>) dan Klaster 2 (<code>UGV 2: Node 4–6</code>) mengirim secara bergiliran ke UAV untuk diteruskan ke Server Pusat.</td><td>Memvalidasi agregasi 6 sumber tanpa tabrakan kanal (<em>collision</em>) dan memverifikasi ukuran payload UTF-8 JSON (<code>2.033–2.055 B</code> untuk 1 klaster; <code>3.982–4.026 B</code> untuk 2 klaster).</td></tr>
+        </tbody>
+      </table></div>
+      <div class="docs-callout"><strong>Prinsip Kejujuran Visual Grafik Dashboard</strong>Nilai sensor yang tidak tersedia dipertahankan sebagai <code>N/A</code> (tidak pernah diganti angka <code>0</code>), dan celah waktu antar-sampel lebih dari batas kontinuitas otomatis memutus garis grafik sebagai <em>gap</em> nyata tanpa interpolasi semu.</div>`
     },
-    {
-      id:'doc-gps', tag:'Spasial & Peta',
-      title:'Peta Lokasi, Kesiapan GNSS/GPS & Tile Open-Access',
-      keywords:'peta map gps gnss latitude_deg longitude_deg haversine osm esri offline grid user provided',
-      body:`<p>SANCHAR memisahkan <code>zone_id</code> konektivitas radio dari koordinat geografis WGS84. Status GNSS tetap <code>NOT MEASURED</code> selama modul GPS fisik belum terpasang; titik referensi manual ditandai eksplisit <code>USER PROVIDED</code>.</p>
-      <code class="formula">d = 2R · arcsin(√(sin²(Δφ/2) + cos(φ₁)·cos(φ₂)·sin²(Δλ/2)))   [R = 6.371.000 m · Haversine]</code>`
-    },
-    {
-      id:'doc-sd', tag:'Storage & Data',
-      title:'MicroSD, Integritas Data & Alur Akuisisi Tunggal',
-      keywords:'microsd full_log queue_dropped write_errors n/a grafik gap provenance results',
-      body:`<p>Status penyimpanan UGV berasal dari <code>sd_status</code> / <code>system_status</code> (dan status ringkas <code>sd_ready</code> juga diteruskan dalam frame SiK ke UAV). Sensor kosong dipertahankan sebagai <code>N/A</code> dan gap sumber &gt; 5 detik memutus garis grafik tanpa interpolasi palsu.</p>
-      <p>Karena UGV dan UAV ditempatkan berjauhan dengan daya powerbank, kontrol koneksi serial tunggal di kiri atas header dapat disambungkan ke UGV maupun UAV-01 secara bergantian tanpa mengubah konfigurasi.</p>`
-    }
   ];
 
   const filtered=q?chapters.filter(c=>(c.title+' '+c.tag+' '+c.keywords+' '+c.body).toLowerCase().includes(q)):chapters;
-  return heading('Referensi & Glosarium','Dokumentasi teknis arsitektur WSN–UGV–UAV, konfigurasi SiK Radio 433 MHz, rumus QoS, dan integritas data.',exportActions())
+  return heading('Referensi & Glosarium','Glosarium lengkap istilah teknis, rumus QoS, arsitektur buffer, status zona & SiK Radio 433 MHz, serta skenario pengujian SANCHAR.',exportActions())
     +`<section class="docs-hero">
       <div class="docs-hero-meta">
-        <span class="badge teal">Node 1–3 · UGV · UAV-01</span>
-        <span class="badge gray">SiK 433 MHz · NetID 80</span>
+        <span class="badge teal"><span class="dot"></span>Node 1–3 · UGV-01 · UAV-01</span>
+        <span class="badge gray">SiK 433 MHz · NetID 80 · S10=20 / S15=131</span>
+        <span class="badge gray">8 Bab Referensi Teknis</span>
       </div>
       <div class="docs-search-wrap">
         ${icon('search')}
-        <input id="docs-search" type="search" placeholder="Cari istilah, register SiK, rumus (mis. PDR, Throughput, GPIO17)…" value="${esc(S.docSearch)}" aria-label="Cari di dokumentasi referensi">
+        <input id="docs-search" type="search" placeholder="Cari istilah, rumus, bitmask, atau register (mis. Degradasi, STALE, EMA, B vs b, S10)…" value="${esc(S.docSearch)}" aria-label="Cari di dokumentasi referensi">
       </div>
     </section>
     <div class="docs-layout">
@@ -534,7 +680,7 @@ function methodologyView() {
         <nav class="docs-toc-list">
           ${filtered.map(c=>`<button type="button" class="docs-toc-btn" data-doc-jump="${c.id}"><span>${esc(c.title)}</span></button>`).join('')}
         </nav>
-        <div class="docs-toc-note">Definisi mengikuti firmware ESP32-S3 UGV, ESP32 DevKit V1 UAV-01, dan backend <code>dashboard-2</code>.</div>
+        <div class="docs-toc-note">Selaras dengan firmware ESP32-S3 UGV, ESP32 DevKit V1 UAV-01, dan panduan teknis pengujian SANCHAR.</div>
       </aside>
       <div class="docs-main">
         ${filtered.length?filtered.map(c=>`<article id="${c.id}" class="card docs-chapter">
@@ -687,6 +833,8 @@ document.addEventListener('click',async event=>{
     }
     switch(target.dataset.action){
       case 'menu':$('[data-action=menu]').setAttribute('aria-expanded','true');$('#sidebar').classList.add('open');$('#sidebar-scrim').hidden=false;updateNavigation();$('#sidebar .nav-item')?.focus();break;
+      case 'drawer-close':$('#sidebar').classList.remove('open');$('#sidebar-scrim').hidden=true;$('[data-action=menu]')?.setAttribute('aria-expanded','false');updateNavigation();$('[data-action=menu]')?.focus();break;
+      case 'go-home':navigate('overview');break;
       case 'modal-close':$('#modal').close();break;
       case 'go-live':case 'open-live':navigate('overview');$('#capture-port')?.focus();if(S.live.active)$('#recording-brief')?.scrollIntoView({behavior:'smooth',block:'center'});break;
       case 'history':navigate('sessions');break;

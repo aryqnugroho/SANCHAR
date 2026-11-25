@@ -1,13 +1,13 @@
-// Monochrome Swiss technical vector emblems for SANCHAR (WSN Nodes, UGV, UAV) and brand lockups.
+// Monochrome frameless engineering silhouettes for SANCHAR (WSN Nodes, UGV Rover, Quadcopter UAV) and brand lockup.
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let logoMaskSeq = 0;
 
 export const DEVICE_CATALOG = {
-  node_1: {kind: 'node', id: 1, code: 'N1', name: 'SHM', title: 'Node 1 · Structural Health Monitoring', seriesColor: '#1F6A52'},
-  node_2: {kind: 'node', id: 2, code: 'N2', name: 'STABILITY', title: 'Node 2 · Stabilitas Tanah & Longsor', seriesColor: '#245885'},
-  node_3: {kind: 'node', id: 3, code: 'N3', name: 'VICTIM', title: 'Node 3 · Deteksi Korban Akustik/Getaran', seriesColor: '#85500A'},
-  ugv: {kind: 'ugv', name: 'UGV', title: 'Unmanned Ground Vehicle · Kluster Gateway & SoftAP', seriesColor: '#151515'},
-  uav: {kind: 'uav', name: 'UAV', title: 'Unmanned Aerial Vehicle · SiK Radio 433 MHz RX', seriesColor: '#245885'},
+  node_1: {kind: 'node', id: 1, code: 'N1', name: 'SHM', title: 'Node 1 · Structural Health Monitoring', seriesColor: '#186346'},
+  node_2: {kind: 'node', id: 2, code: 'N2', name: 'STABILITY', title: 'Node 2 · Stabilitas Tanah & Lereng', seriesColor: '#295880'},
+  node_3: {kind: 'node', id: 3, code: 'N3', name: 'VICTIM', title: 'Node 3 · Deteksi Korban Akustik/Getaran', seriesColor: '#8c5610'},
+  ugv: {kind: 'ugv', name: 'UGV', title: 'Unmanned Ground Vehicle · Kluster Gateway & SoftAP', seriesColor: '#141413'},
+  uav: {kind: 'uav', name: 'UAV', title: 'Unmanned Aerial Vehicle · SiK Radio 433 MHz RX', seriesColor: '#295880'},
 };
 
 export function sancharLogoSvg(className = 'brand-svg') {
@@ -32,63 +32,65 @@ export function sancharLogoSvg(className = 'brand-svg') {
 
 function glyphSvg(kind, numId) {
   if (kind === 'ugv') {
-    // Orthographic rounded-rect rover chassis with track wheels + telemetry mast & wireless arc.
-    return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <rect x="4" y="9.5" width="14" height="6.5" rx="1.6"/>
-      <path d="M6.5 9.5l1.5-2.5h6l1.5 2.5"/>
-      <path d="M16 7V3.5"/>
-      <path d="M18.2 4.2a3.5 3.5 0 0 1 2.2 2.2"/>
-      <circle cx="7" cy="18.5" r="1.8"/>
-      <circle cx="11" cy="18.5" r="1.8"/>
-      <circle cx="15" cy="18.5" r="1.8"/>
-      <path d="M5.5 18.5h11" stroke-width="1.2"/>
+    // Frameless side-elevation tracked field robotics rover: caterpillar track belt, 3 bogie wheels, sloped hull, sensor turret & RF mast.
+    return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <rect x="2" y="14.5" width="20" height="5" rx="2.5"/>
+      <circle cx="5.8" cy="17" r="1.1" fill="currentColor" stroke="none"/>
+      <circle cx="12" cy="17" r="1.1" fill="currentColor" stroke="none"/>
+      <circle cx="18.2" cy="17" r="1.1" fill="currentColor" stroke="none"/>
+      <path d="M4.2 14.5l2-4.2h11.2l2.4 4.2"/>
+      <path d="M8.5 10.3V7.8h5v2.5"/>
+      <path d="M16.2 10.3V3.8"/>
+      <circle cx="16.2" cy="3.1" r="1.1" fill="currentColor" stroke="none"/>
     </svg>`;
   }
   if (kind === 'uav') {
-    // Diamond aerial marker framing simplified overhead 4-rotor glyph (SANCHAR_VISUAL_IDENTITY Sec. 5 & 6).
+    // Frameless top-down X-frame quadcopter drone: sleek central avionics pod, nose chevron, 4 diagonal arms & 4 rotor discs (no outer box/diamond).
     return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <path d="M12 2.4L21.6 12 12 21.6 2.4 12Z" stroke-width="1.5"/>
-      <path d="M9.2 9.2l5.6 5.6M14.8 9.2l-5.6 5.6"/>
-      <circle cx="8.6" cy="8.6" r="1.7"/>
-      <circle cx="15.4" cy="8.6" r="1.7"/>
-      <circle cx="8.6" cy="15.4" r="1.7"/>
-      <circle cx="15.4" cy="15.4" r="1.7"/>
-      <circle cx="12" cy="12" r="1.3" fill="currentColor" stroke="none"/>
+      <rect x="9.6" y="8.4" width="4.8" height="7.2" rx="1.8"/>
+      <path d="M10.7 6L12 4.5 13.3 6"/>
+      <path d="M9.9 9.2L5.6 5.6M14.1 9.2L18.4 5.6M9.9 14.8L5.6 18.4M14.1 14.8L18.4 18.4"/>
+      <circle cx="5.6" cy="5.6" r="3.1"/>
+      <circle cx="18.4" cy="5.6" r="3.1"/>
+      <circle cx="5.6" cy="18.4" r="3.1"/>
+      <circle cx="18.4" cy="18.4" r="3.1"/>
+      <circle cx="5.6" cy="5.6" r="0.85" fill="currentColor" stroke="none"/>
+      <circle cx="18.4" cy="5.6" r="0.85" fill="currentColor" stroke="none"/>
+      <circle cx="5.6" cy="18.4" r="0.85" fill="currentColor" stroke="none"/>
+      <circle cx="18.4" cy="18.4" r="0.85" fill="currentColor" stroke="none"/>
     </svg>`;
   }
   if (Number(numId) === 1) {
-    // Node 1 SHM: WSN node dot + wireless arc + structural oscillation trace.
-    return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <circle cx="10.5" cy="9" r="2.2" fill="currentColor" stroke="none"/>
-      <path d="M14.2 5.2a4.6 4.6 0 0 1 3.6 3.6"/>
-      <path d="M15.8 3a7.2 7.2 0 0 1 5.2 5.2"/>
-      <path d="M3.5 16.5h3.2l1.6-3.2 2.2 5.2 2-3.6 1.5 1.6h6.5"/>
+    // Node 1 SHM: Frameless structural seismic accelerogram waveform.
+    return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M2 12.5h3.4l2.1-6.5 3.1 12 2.9-8.8 2.2 5.3 1.7-2H22"/>
     </svg>`;
   }
   if (Number(numId) === 2) {
-    // Node 2 STABILITY: WSN node dot + wireless arc + geotechnical slope datum.
-    return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <circle cx="9.5" cy="8.5" r="2.1" fill="currentColor" stroke="none"/>
-      <path d="M13.2 4.8a4.5 4.5 0 0 1 3.5 3.5"/>
-      <path d="M4 18.5h16"/>
-      <path d="M4.5 16l4.8-3.2 3.7 2.2 6.5-5"/>
+    // Node 2 STABILITY: Frameless geotechnical slope inclinometer & angle arc.
+    return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M3 19.5h18"/>
+      <path d="M3.5 19.5L18.5 6.5"/>
+      <path d="M12.5 19.5a9 9 0 0 0-2.4-6.1"/>
+      <circle cx="13.8" cy="10.6" r="1.9" fill="currentColor" stroke="none"/>
     </svg>`;
   }
   if (Number(numId) === 3) {
-    // Node 3 VICTIM: Central node dot + concentric acoustic/vibration detection arcs.
-    return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <circle cx="12" cy="12" r="2.2" fill="currentColor" stroke="none"/>
-      <path d="M8.2 15.8a5.4 5.4 0 0 1 0-7.6"/>
-      <path d="M15.8 8.2a5.4 5.4 0 0 1 0 7.6"/>
-      <path d="M5.4 18.6a9.3 9.3 0 0 1 0-13.2"/>
-      <path d="M18.6 5.4a9.3 9.3 0 0 1 0 13.2"/>
+    // Node 3 VICTIM: Frameless omnidirectional acoustic/vibration transponder arcs.
+    return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <circle cx="12" cy="12" r="2.1" fill="currentColor" stroke="none"/>
+      <path d="M8.3 15.7a5.2 5.2 0 0 1 0-7.4"/>
+      <path d="M15.7 8.3a5.2 5.2 0 0 1 0 7.4"/>
+      <path d="M5.2 18.8a9.6 9.6 0 0 1 0-13.6"/>
+      <path d="M18.8 5.2a9.6 9.6 0 0 1 0 13.6"/>
     </svg>`;
   }
-  // Generic Node 4+: Circle with central dot + short wireless arc.
-  return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-    <circle cx="11" cy="13" r="5"/>
-    <circle cx="11" cy="13" r="1.8" fill="currentColor" stroke="none"/>
-    <path d="M15.5 5.5a5 5 0 0 1 3.5 3.5"/>
+  // Generic WSN Sensor Node 4+: Frameless signal beacon stem & arcs.
+  return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <circle cx="12" cy="10" r="2.2" fill="currentColor" stroke="none"/>
+    <path d="M12 12.5V20"/>
+    <path d="M8.5 20h7"/>
+    <path d="M7.8 6.2a6 6 0 0 1 8.4 0"/>
   </svg>`;
 }
 
@@ -111,13 +113,13 @@ export function deviceMeta(kind, id) {
     shortCode: `N${n}`,
     name: `NODE ${n}`,
     title: `Node ${n} · WSN Sensor`,
-    seriesColor: '#4B5563',
+    seriesColor: '#5c5b56',
   };
 }
 
 export function deviceLogo(kind, id, {
-  size = 40,
-  showBadge = true,
+  size = 24,
+  showBadge = false,
   compact = false,
   headingDeg = null,
   status = 'neutral',
