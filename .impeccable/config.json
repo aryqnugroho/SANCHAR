@@ -1,0 +1,26 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "overused-font",
+        "value": "inter",
+        "createdAt": "2026-11-25T11:33:44.114Z",
+        "reason": "User confirmed: SANCHAR_VISUAL_IDENTITY.md Section 3 specifies Inter"
+      },
+      {
+        "rule": "overused-font",
+        "value": "space grotesk",
+        "createdAt": "2026-11-25T11:33:44.282Z",
+        "reason": "User confirmed: SANCHAR_VISUAL_IDENTITY.md Section 3 specifies Space Grotesk"
+      },
+      {
+        "rule": "overused-font",
+        "value": "montserrat",
+        "createdAt": "2026-11-25T11:33:44.390Z",
+        "reason": "User confirmed: SANCHAR_VISUAL_IDENTITY.md Section 3 specifies Montserrat"
+      }
+    ]
+  }
+}

@@ -217,9 +217,11 @@ function fetchTile(provider, z, x, y, onReady) {
 }
 
 function drawGridTile(ctx, px, py, size, provider) {
-  ctx.fillStyle = provider === 'esri_sat' ? '#233038' : '#f1f5f3';
+  const isDark = document.documentElement.dataset.theme === 'dark';
+  const sat = provider === 'esri_sat';
+  ctx.fillStyle = sat ? '#1c2329' : (isDark ? '#16181a' : '#f1f1ed');
   ctx.fillRect(px, py, size, size);
-  ctx.strokeStyle = provider === 'esri_sat' ? 'rgba(255,255,255,0.08)' : 'rgba(49,109,103,0.10)';
+  ctx.strokeStyle = sat ? 'rgba(255,255,255,0.08)' : (isDark ? 'rgba(237,235,229,0.06)' : 'rgba(21,21,21,0.07)');
   ctx.lineWidth = 1;
   ctx.beginPath();
   for (let i = 0; i <= 4; i++) {
@@ -230,7 +232,7 @@ function drawGridTile(ctx, px, py, size, provider) {
     ctx.lineTo(px + size, py + p);
   }
   ctx.stroke();
-  ctx.strokeStyle = provider === 'esri_sat' ? 'rgba(255,255,255,0.16)' : 'rgba(49,109,103,0.2)';
+  ctx.strokeStyle = sat ? 'rgba(255,255,255,0.16)' : (isDark ? 'rgba(237,235,229,0.13)' : 'rgba(21,21,21,0.14)');
   ctx.strokeRect(px + 0.5, py + 0.5, size - 1, size - 1);
 }
 
@@ -516,6 +518,8 @@ export function mountMaps(summary, callbacks = {}) {
 
   M.redraw = () => {
     if (!document.body.contains(stage)) return;
+    const isDark = document.documentElement.dataset.theme === 'dark';
+    stage.dataset.provider = M.provider;
     stage.classList.toggle('is-picking', Boolean(M.pickTarget));
     const width = stage.clientWidth || 720;
     const height = stage.clientHeight || 390;
@@ -530,7 +534,7 @@ export function mountMaps(summary, callbacks = {}) {
       const ctx = canvas.getContext('2d');
       ctx.save();
       ctx.scale(dpr, dpr);
-      ctx.fillStyle = M.provider === 'esri_sat' ? '#1d272e' : '#edf2ef';
+      ctx.fillStyle = M.provider === 'esri_sat' ? '#1c2329' : (isDark ? '#16181a' : '#f1f1ed');
       ctx.fillRect(0, 0, width, height);
 
       const cx = lonToWorldX(M.lon, M.zoom);
@@ -590,24 +594,34 @@ export function mountMaps(summary, callbacks = {}) {
     if (svg) {
       svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
       let paths = '';
+      const trajUgv = isDark ? '#c4f542' : '#151515';
+      const trajUav = isDark ? '#8bb9eb' : '#245885';
+      const okColor = isDark ? '#83d6ab' : '#146342';
+      const warnColor = isDark ? '#f4c46c' : '#85500a';
+      const errColor = isDark ? '#ff9499' : '#a52a32';
+      const mutedColor = isDark ? '#747e89' : '#6b7480';
+      const pillBg = isDark ? 'rgba(21,21,21,0.94)' : 'rgba(255,255,255,0.95)';
+      const pillStroke = isDark ? '#3a3f46' : '#d5d8dc';
+      const pillInk = isDark ? '#edebe5' : '#151515';
+
       for (const dev of activeDevices) {
         if (!dev.trajectory || dev.trajectory.length < 2) continue;
         const pts = dev.trajectory.map(pt => project(pt[1], pt[2], width, height));
         const dAttr = pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
-        const stroke = dev.kind === 'ugv' ? '#1f645b' : '#3b5882';
-        paths += `<path d="${dAttr}" fill="none" stroke="${stroke}" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" ${dev.kind === 'uav' ? 'stroke-dasharray="6 5"' : ''} opacity="0.88"/>`;
+        const stroke = dev.kind === 'ugv' ? trajUgv : trajUav;
+        paths += `<path d="${dAttr}" fill="none" stroke="${stroke}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" ${dev.kind === 'uav' ? 'stroke-dasharray="6 5"' : ''} opacity="0.9"/>`;
       }
       if (primaryUgv?.pos) {
         const up = project(primaryUgv.pos.lat, primaryUgv.pos.lon, width, height);
         for (const dev of activeDevices) {
           if (!dev.pos || dev.key === primaryUgv.key) continue;
           const dp = project(dev.pos.lat, dev.pos.lon, width, height);
-          const uavLinkColors = {CONNECTED: '#1e6b62', DEGRADED: '#b07d24', DISCONNECTED: '#b4534a', TX_ONLY: '#3b5882'};
+          const uavLinkColors = {CONNECTED: okColor, DEGRADED: warnColor, DISCONNECTED: errColor, TX_ONLY: trajUav};
           const color = dev.kind === 'uav'
-            ? (uavLinkColors[dev.linkState] || '#8f9ca6')
-            : dev.linkState === 'CONNECTED' ? (dev.status === 'stale' ? '#b08a4a' : '#2d7a64') : '#8f9ca6';
-          const dashed = (dev.kind === 'uav' ? dev.linkState !== 'CONNECTED' : dev.linkState !== 'CONNECTED') ? 'stroke-dasharray="5 4"' : '';
-          paths += `<line x1="${up.x.toFixed(1)}" y1="${up.y.toFixed(1)}" x2="${dp.x.toFixed(1)}" y2="${dp.y.toFixed(1)}" stroke="${color}" stroke-width="2" ${dashed} opacity="0.85"/>`;
+            ? (uavLinkColors[dev.linkState] || mutedColor)
+            : dev.linkState === 'CONNECTED' ? (dev.status === 'stale' ? warnColor : okColor) : mutedColor;
+          const dashed = dev.linkState !== 'CONNECTED' ? 'stroke-dasharray="5 4"' : '';
+          paths += `<line x1="${up.x.toFixed(1)}" y1="${up.y.toFixed(1)}" x2="${dp.x.toFixed(1)}" y2="${dp.y.toFixed(1)}" stroke="${color}" stroke-width="2" ${dashed} opacity="0.88"/>`;
           const dist = haversineMeters(primaryUgv.pos.lat, primaryUgv.pos.lon, dev.pos.lat, dev.pos.lon);
           if (finite(dist)) {
             const mx = (up.x + dp.x) / 2, my = (up.y + dp.y) / 2;
@@ -617,13 +631,13 @@ export function mountMaps(summary, callbacks = {}) {
               : (finite(dev.rssiDbm) ? ` · ${fmt(dev.rssiDbm, 0)} dBm` : '');
             const txt = formatDistance(dist) + sikLabel;
             const pillW = Math.max(54, Math.round(txt.length * 6.2 + 16));
-            paths += `<g transform="translate(${mx.toFixed(1)},${my.toFixed(1)})"><rect x="${(-pillW / 2).toFixed(1)}" y="-10" width="${pillW}" height="19" rx="6" fill="rgba(255,255,255,0.94)" stroke="#d5e0db"/><text text-anchor="middle" y="3" font-size="10" font-weight="600" fill="#2c4540">${esc(txt)}</text></g>`;
+            paths += `<g transform="translate(${mx.toFixed(1)},${my.toFixed(1)})"><rect x="${(-pillW / 2).toFixed(1)}" y="-10" width="${pillW}" height="19" rx="6" fill="${pillBg}" stroke="${pillStroke}"/><text text-anchor="middle" y="3" font-size="10" font-weight="600" fill="${pillInk}">${esc(txt)}</text></g>`;
           }
         }
       }
       if (primaryUav?.pos && !primaryUgv?.pos) {
         const ap = project(primaryUav.pos.lat, primaryUav.pos.lon, width, height);
-        paths += `<circle cx="${ap.x.toFixed(1)}" cy="${ap.y.toFixed(1)}" r="26" fill="rgba(59,88,130,0.08)" stroke="#3b5882" stroke-dasharray="4 4"/>`;
+        paths += `<circle cx="${ap.x.toFixed(1)}" cy="${ap.y.toFixed(1)}" r="26" fill="rgba(36,88,133,0.1)" stroke="${trajUav}" stroke-dasharray="4 4"/>`;
       }
       svg.innerHTML = paths;
     }

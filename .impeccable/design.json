@@ -1,0 +1,100 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-11-25T18:42:00+07:00",
+  "title": "Design System: SANCHAR",
+  "extensions": {
+    "colorMeta": {
+      "light-canvas": { "role": "neutral", "displayName": "Light Mist Canvas", "canonical": "#f6f6f3", "tonalRamp": ["#151515", "#2e3338", "#4b5563", "#888c92", "#c6c8c1", "#e2e3de", "#f0f0ec", "#f6f6f3"] },
+      "dark-canvas": { "role": "neutral", "displayName": "Dark Carbon Canvas", "canonical": "#121312", "tonalRamp": ["#121312", "#1a1b1c", "#20252a", "#2b2d30", "#41464d", "#747e89", "#b6bfc9", "#edebe5"] },
+      "signal-lime": { "role": "primary", "displayName": "Signal Lime", "canonical": "#c4f542", "tonalRamp": ["#3c5400", "#557600", "#76a206", "#9bd118", "#b3e82b", "#c4f542", "#d8fa7c", "#eef9cf"] },
+      "status-connected-light": { "role": "semantic", "displayName": "Connected Green", "canonical": "#146342", "tonalRamp": ["#0c3c28", "#146342", "#1d8559", "#37a676", "#64c297", "#83d6ab", "#bfe9d3", "#eaf4ee"] }
+    },
+    "typographyMeta": {
+      "brand": { "displayName": "SANCHAR Wordmark", "purpose": "Official lockup only (Montserrat 800/400)." },
+      "display": { "displayName": "Page Headline", "purpose": "Primary workspace headings (Space Grotesk 700)." },
+      "body": { "displayName": "UI & Body", "purpose": "Navigation, controls, tables, and prose (Inter 400-600)." },
+      "mono": { "displayName": "Telemetry Numerals", "purpose": "KPI values, COM ports, baud, coordinates, and CRC-32 (JetBrains Mono)." }
+    },
+    "shadows": [
+      { "name": "surface-subtle", "value": "0 2px 8px rgba(21, 21, 21, 0.05)", "purpose": "Active tab/nav pill separation." },
+      { "name": "floating-layer", "value": "0 14px 34px rgba(21, 21, 21, 0.12)", "purpose": "Mission Planner quick popover, dialogs, and chart tooltips." }
+    ],
+    "motion": [
+      { "name": "ease-standard", "value": "cubic-bezier(0.2, 0, 0, 1)", "purpose": "150ms state transitions for buttons, tabs, and hover states." }
+    ],
+    "breakpoints": [
+      { "name": "xl", "value": "1600px" },
+      { "name": "lg", "value": "1279px" },
+      { "name": "md", "value": "1023px" },
+      { "name": "sm", "value": "767px" },
+      { "name": "xs", "value": "374px" }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Primary Connect / Save action in Light Mist and Dark Carbon.",
+      "html": "<button class=\"ds-btn-primary\">Connect</button>",
+      "css": ".ds-btn-primary { background: #151515; color: #ffffff; border: 1px solid #151515; border-radius: 8px; padding: 8px 13px; font-size: 12px; font-weight: 600; cursor: pointer; transition: background 150ms cubic-bezier(0.2, 0, 0, 1); } .ds-btn-primary:hover { background: #2c2e30; }"
+    },
+    {
+      "name": "Mission Planner Serial Bar",
+      "kind": "custom",
+      "refersTo": "card-surface",
+      "description": "Top-left quick COM connection strip keeping offline session selector accessible.",
+      "html": "<div class=\"ds-mp-bar\"><span class=\"ds-pill\">OFFLINE</span><span class=\"ds-port\">COM31</span><span class=\"ds-baud\">115200</span><button class=\"ds-conn\">Connect</button></div>",
+      "css": ".ds-mp-bar { display: inline-flex; align-items: center; gap: 6px; padding: 4px; background: #ffffff; border: 1px solid #e2e3de; border-radius: 10px; font-size: 11px; } .ds-pill, .ds-baud { padding: 4px 8px; background: #f0f0ec; color: #4b5563; border-radius: 6px; font-family: monospace; } .ds-port { padding: 4px 8px; color: #151515; font-family: monospace; } .ds-conn { background: #151515; color: #fff; border: 0; border-radius: 7px; padding: 5px 11px; font-weight: 600; }"
+    },
+    {
+      "name": "Monitor Sub-Tab",
+      "kind": "nav",
+      "refersTo": "monitor-subtab-active",
+      "description": "In-place contextual lens switcher across Overview, Connectivity, QoS, Telemetry, and Buffer.",
+      "html": "<div class=\"ds-subtabs\"><button class=\"ds-subtab active\">Ringkasan</button><button class=\"ds-subtab\">Kualitas Jaringan</button></div>",
+      "css": ".ds-subtabs { display: inline-flex; gap: 6px; padding: 4px; background: #f0f0ec; border: 1px solid #e2e3de; border-radius: 10px; } .ds-subtab { border: 1px solid transparent; background: transparent; color: #4b5563; padding: 7px 12px; border-radius: 7px; font-size: 12px; } .ds-subtab.active { background: #ffffff; border-color: #e2e3de; color: #151515; font-weight: 600; }"
+    },
+    {
+      "name": "KPI Card",
+      "kind": "card",
+      "refersTo": "card-surface",
+      "description": "Tabular telemetry KPI card with explicit unit and honest scope note.",
+      "html": "<div class=\"ds-kpi\"><div class=\"ds-kpi-lbl\">SiK UGV → UAV PDR</div><div class=\"ds-kpi-val\">100 <span>%</span></div><div class=\"ds-kpi-note\">CONNECTED · PLR 0% · CRC err 0</div></div>",
+      "css": ".ds-kpi { background: #ffffff; border: 1px solid #b7d7c7; border-radius: 11px; padding: 18px 20px; } .ds-kpi-lbl { font-size: 12px; color: #4b5563; } .ds-kpi-val { font-family: monospace; font-size: 28px; font-weight: 600; color: #146342; margin-top: 8px; } .ds-kpi-val span { font-size: 13px; color: #4b5563; } .ds-kpi-note { font-size: 11px; color: #4b5563; margin-top: 6px; }"
+    },
+    {
+      "name": "Swiss Device Emblem",
+      "kind": "chip",
+      "refersTo": "card-surface",
+      "description": "Monochrome 2px outline device markers (circle WSN, rounded-rect UGV, diamond UAV).",
+      "html": "<span class=\"ds-emblem\"><svg viewBox=\"0 0 24 24\" width=\"20\" height=\"20\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\"><circle cx=\"11\" cy=\"13\" r=\"5\"/><circle cx=\"11\" cy=\"13\" r=\"1.8\" fill=\"currentColor\" stroke=\"none\"/><path d=\"M15.5 5.5a5 5 0 0 1 3.5 3.5\"/></svg></span>",
+      "css": ".ds-emblem { display: inline-grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; background: #ffffff; color: #151515; border: 1.5px solid #146342; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "Calm Field Instrumentation",
+    "overview": "SANCHAR combines Swiss-grid precision with the quiet editorial restraint of Anthropic, OpenAI, and thisisask.com (#safeguards). Surfaces remain calm and neutral so field engineers can read live COM serial state, multi-hop wireless topology, and tabular telemetry at a glance without visual noise.\n\nAll brand typography, logo lockups, and iconography follow asset/SANCHAR_VISUAL_IDENTITY.md. Light Mist is the default field-readable workspace, paired with a persistent Dark Carbon toggle for low-light monitoring.",
+    "keyCharacteristics": [
+      "Monochrome-first Swiss hierarchy with 1 px hairline borders and tonal surface separation.",
+      "Dual-theme parity: Warm Mist (#f6f6f3) for daylight clarity and Dark Carbon (#121312) with Signal Lime (#c4f542) reserved strictly for primary action and active selection in dark mode.",
+      "Unified operations chrome: Mission Planner serial bar anchored top-left, offline saved-session selector always active top-right, and contextual monitor sub-tabs in place.",
+      "Single monochrome 2 px outline device glyph family (WSN circle, UGV rounded rectangle, UAV diamond)."
+    ],
+    "rules": [
+      { "name": "The Restraint Accent Rule", "section": "colors", "body": "Signal Lime never appears as low-contrast text on white or across passive status badges; every state color is paired with a text label and geometric icon." },
+      { "name": "The Honest Zero Rule", "section": "typography", "body": "Unavailable or unmeasured telemetry renders as NOT MEASURED or N/A in tabular monospace, never fabricated as 0." },
+      { "name": "The Flat-By-Default Rule", "section": "elevation", "body": "Restrained 1 px hairline borders (--line) define all cards, tables, and rails with zero ambient glow." }
+    ],
+    "dos": [
+      "Do keep #session-select and + Impor data active at all times when UART is offline.",
+      "Do use Throughput consistently across all firmware, UI, charts, and documentation.",
+      "Do preserve sanchar-mark.svg hollow node transparency via <mask> so the mark adapts cleanly to Light and Dark Carbon."
+    ],
+    "donts": [
+      "Don't add colored glows, border-left side-tabs on rounded boxes, pastel icon tiles, or decorative gradients behind telemetry readings.",
+      "Don't use external font/icon CDNs; keep all .woff2 and SVG assets self-hosted under 'self' CSP.",
+      "Don't open UART ports on page load or use the term Goodput."
+    ]
+  }
+}

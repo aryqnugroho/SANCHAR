@@ -1,4 +1,4 @@
-﻿// Presentation-only chart interactions. Source samples and analysis remain unchanged.
+// Presentation-only chart interactions. Source samples and analysis remain unchanged.
 const charts = new Map();
 const hidden = new Map();
 const valid = value => value !== null && value !== undefined && value !== '' && Number.isFinite(Number(value));
@@ -20,6 +20,7 @@ export function installChartInteractions({render, range, details}) {
     tooltip.hidden = true;
     document.body.append(tooltip);
     let selected = null;
+    let lastKeyInspectAt = 0;
     function inspect(svg, time, clientX, clientY) {
         const model = charts.get(svg.dataset.chartId);
         if (!model) return;
@@ -56,7 +57,7 @@ export function installChartInteractions({render, range, details}) {
     }
     document.addEventListener('pointermove', pointerInspect);
     document.addEventListener('pointerdown', () => {tooltip.hidden=true;});
-    document.addEventListener('scroll', () => {tooltip.hidden=true;}, true);
+    document.addEventListener('scroll', () => {if (performance.now() - lastKeyInspectAt > 180) tooltip.hidden=true;}, true);
     function zoom(svg, direction) {
         if (!svg) return;
         const min=Number(svg.dataset.xmin), max=Number(svg.dataset.xmax);
@@ -101,6 +102,7 @@ export function installChartInteractions({render, range, details}) {
             if (!times.length) return;
             const time=selected?.svg===svg?selected.time:min;
             const next=event.key==='Home'?times[0]:event.key==='End'?times.at(-1):event.key==='ArrowRight'?(times.find(t=>t>time)??times.at(-1)):([...times].reverse().find(t=>t<time)??times[0]);
+            lastKeyInspectAt = performance.now();
             const r=svg.getBoundingClientRect();inspect(svg,next,r.left+r.width/2,r.top+20);
         }
         if (event.key==='Enter' && selected?.svg===svg) {event.preventDefault();details({basis:'Nearest recorded sample per visible series; no interpolation',samples:selected.samples});tooltip.hidden=true;}
