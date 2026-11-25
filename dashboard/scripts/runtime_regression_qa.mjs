@@ -106,8 +106,8 @@ try{
   await evaluate("document.querySelector('[data-action=reset-filter]').click()");await pause(900);
   if(!await evaluate("[document.querySelector('#time-from').value,document.querySelector('#time-to').value].every(v=>v==='')"))throw Error('Reset failed');
 
-  await evaluate("__qaUpdate.live={active:false};__emit();document.querySelector('[data-view=live]').click()");
-  await until("!!document.querySelector('#capture-form')");
+  await evaluate("__qaUpdate.live={active:false};__emit();document.querySelector('[data-action=mp-options]').click()");
+  await until("!document.querySelector('#mp-options-popover').hidden && !!document.querySelector('#capture-name')");
   await evaluate("window.__name=document.querySelector('#capture-name');__name.value='Retain capture draft';__name.dispatchEvent(new Event('input',{bubbles:true}));__bump()");
   await pause(900);
   if(!await evaluate("document.querySelector('#capture-name')===__name && __name.value==='Retain capture draft'"))throw Error('Capture form draft reset');

@@ -37,7 +37,7 @@ Unlike cloud IoT dashboards or generic admin panels, SANCHAR operates 100% local
 
 - Primary identity specification: `asset/SANCHAR_VISUAL_IDENTITY.md`.
 - Approved logo masters: `asset/logo.png`, `asset/logo&typogragh.png`, and `asset/logo-geometric-breakdown.png` (monochrome geometric **S** with two circular hollow nodes and two wireless arcs, paired with uppercase **SANCHAR** wordmark and **Wireless Response Network** descriptor).
-- Typography: `Montserrat` (wordmark lockup), `Space Grotesk` (headings), `Inter` (UI/body), `JetBrains Mono` (telemetry values, COM ports, timestamps, CRC).
+- Typography: `Montserrat` (wordmark lockup only), `Inter` (all headings, UI, body, and tabular-nums metrics), `JetBrains Mono` (literal code, IDs, hex, COM ports, baud, coordinates, and formulas).
 - Iconography: cohesive 24px grid monochrome outline family (2 px stroke, rounded caps): circle + dot/arc for WSN nodes, rounded rectangle rover chassis for UGV, diamond + overhead rotor for UAV.
 
 ## Evidence on Hand

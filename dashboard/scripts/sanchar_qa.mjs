@@ -36,7 +36,7 @@ try{
     await call('Emulation.setDeviceMetricsOverride',{width,height:800,deviceScaleFactor:1,mobile:width<768});
     // Wait for the media-query callback before interacting with the drawer.
     await until(width<768?"document.querySelector('#sidebar').inert":"!document.querySelector('#sidebar').inert");
-    for(const view of ['overview','live','sessions','connectivity','qos','telemetry','latest','events','data','compare','methodology']){
+    for(const view of ['overview','sessions','connectivity','qos','telemetry','latest','events','data','compare','methodology']){
       // Open the mobile drawer before activating the actual navigation item.
       if(width<768)await evaluate("document.querySelector('[data-action=menu]').click()");
       await evaluate(`document.querySelector('[data-view=${view}]').click()`);
@@ -44,7 +44,7 @@ try{
       assert(await evaluate(`document.documentElement.scrollWidth <= innerWidth+1`),`Overflow ${view} at ${width}`);
       assert(await evaluate("document.title.startsWith('SANCHAR') && !!document.querySelector('h1')"),`Brand/page ${view}`);
     }
-    checks.push(`11 pages without overflow at ${width}px`);
+    checks.push(`10 pages without overflow at ${width}px`);
   }
   for(const width of [1440,768,360]){
     await call('Emulation.setDeviceMetricsOverride',{width,height:480,deviceScaleFactor:1,mobile:width<768});

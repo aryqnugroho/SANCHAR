@@ -43,10 +43,11 @@ try{
   await evaluate("document.querySelector('[data-action=mobile-filters]').click()");
   if(!await evaluate("document.querySelector('#modal').open && !!document.querySelector('#mobile-node')"))throw Error('Mobile filter sheet failed');
   await evaluate("document.querySelector('#modal').close()");
-  await evaluate("document.querySelector('[data-view=live]').click()");
-  await until("document.querySelector('#capture-form') !== null");
+  await evaluate("document.querySelector('[data-action=mp-options]').click()");
+  await until("!document.querySelector('#mp-options-popover').hidden");
   await evaluate("document.querySelector('#capture-name').value='Do not open UART during QA';document.querySelector('#capture-name').dispatchEvent(new Event('input',{bubbles:true}))");
-  const captureControls=await evaluate("({ports:document.querySelector('#capture-port').options.length,form:!!document.querySelector('#capture-form'),start:document.querySelector('[type=submit]').textContent.trim()})");
+  const captureControls=await evaluate("({ports:document.querySelector('#capture-port').options.length,form:!!document.querySelector('#capture-form'),recordingBrief:!!document.querySelector('#recording-brief'),start:document.querySelector('#capture-form [type=submit]').textContent.trim()})");
+  await evaluate("document.querySelector('[data-action=mp-options-close]').click()");
   await evaluate("document.querySelector('[data-view=sessions]').click()");
   await until("document.querySelector('.session-card') !== null");
   await evaluate("document.querySelector('[data-session]').click()");
@@ -61,11 +62,11 @@ try{
     await pause(100);
     if(!await evaluate("document.querySelector('h1')?.textContent.length > 0"))throw Error('Missing view '+view);
   }
-  await evaluate("document.querySelector('[data-view=live]').click()");
+  await evaluate("document.querySelector('[data-view=overview]').click()");
   await pause(100);
   await evaluate("document.querySelector('#capture-name').value='';document.querySelector('#capture-name').dispatchEvent(new Event('input',{bubbles:true}))");
   const liveShot=await call('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});
-  await writeFile(path.join(output,'live-360.png'),Buffer.from(liveShot.data,'base64'));
+  await writeFile(path.join(output,'overview-360.png'),Buffer.from(liveShot.data,'base64'));
   if(errors.length)throw Error('Browser runtime errors: '+errors.join('\n'));
   const result={viewports:results,captureControls,runtimeErrors:errors,serialOpened:false};
   await writeFile(path.join(output,'browser-results.json'),JSON.stringify(result,null,2));
