@@ -42,6 +42,10 @@ try{
       assert(await evaluate(`document.documentElement.scrollWidth <= innerWidth+1`),`Overflow ${view} at ${width}`);
       assert(await evaluate("document.title.startsWith('SANCHAR') && !!document.querySelector('h1')"),`Brand/page ${view}`);
       if(view==='overview'){
+        if(width<768){
+          const kpisFirst=await evaluate(`document.querySelector('.hero-overview-frame .kpi-grid').getBoundingClientRect().bottom <= document.querySelector('.network-topology').getBoundingClientRect().top`);
+          assert(kpisFirst,`Mobile KPIs precede the network diagram at ${width}px`);
+        }
         assert(await evaluate(`(()=>{
           return [...document.querySelectorAll('.network-node-head')].every(h=>{
             const name=h.querySelector('.network-node-name')?.getBoundingClientRect();
@@ -78,7 +82,8 @@ try{
   await evaluate("document.querySelector('[data-chart-legend]').click()");
   await evaluate("document.querySelector('svg[data-chart-id]').focus()");
   await call('Input.dispatchKeyEvent',{type:'keyDown',key:'ArrowRight',code:'ArrowRight'});
-  assert(await evaluate("!document.querySelector('.chart-tooltip').hidden && document.querySelector('.chart-tooltip').textContent.includes('dBm')"),'Keyboard tooltip');
+  const tooltip=await evaluate("({visible:!document.querySelector('.chart-tooltip').hidden,text:document.querySelector('.chart-tooltip').textContent})");
+  assert(tooltip.visible && (tooltip.text.includes('dBm') || tooltip.text.includes('N/A · gap')),'Keyboard tooltip shows a signal measurement or an explicit gap');
   await call('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter'});
   assert(await evaluate("document.querySelector('#modal').open && document.querySelector('#raw-detail').textContent.includes('uptime_ugv_s')"),'Sample details');
   await evaluate("document.querySelector('#modal').close()");
@@ -112,6 +117,13 @@ try{
   })()`);
   assert(compared,'Two real sessions available');
   await until("document.querySelectorAll('.data-table tbody tr').length>0");
+  assert(await evaluate(`['compare-a','compare-b'].every((id,i)=>{
+    const picker=document.getElementById(id);
+    const other=document.getElementById(i?'compare-a':'compare-b');
+    return [...picker.options].some(option=>option.value===other.value && option.disabled);
+  })`),'A session cannot be selected in both comparison columns');
+  await evaluate("const picker=document.getElementById('compare-b');picker.value='';picker.dispatchEvent(new Event('change',{bubbles:true}))");
+  await until("!document.querySelector('.data-table') && !document.querySelector('#compare-a option:disabled')");
   const exported=await evaluate(`(async()=>{
     const id=new URLSearchParams(location.hash.split('?')[1]).get('session');
     return await Promise.all(['csv','json','html'].map(async format=>{

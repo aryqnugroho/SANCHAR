@@ -54,6 +54,9 @@ const ICONS = {
 function icon(name, className='') { return `<svg class="${className}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${ICONS[name] || ICONS.info}"/></svg>`; }
 function button(label, action, ico, type='') { return `<button class="btn ${type}" data-action="${action}">${ico?icon(ico):''}<span>${label}</span></button>`; }
 function badge(label, color='gray', dot=false) { return `<span class="badge ${color}">${dot?'<span class="dot"></span>':''}${esc(label)}</span>`; }
+function sessionLabel(session) {
+  return [session.name, date(session.captured_at || session.created_at), session.metadata?.device_role || 'UART N/A'].map(esc).join(' · ');
+}
 function sessionBadge(session) { return badge(stateLabels[session.status] || session.status, session.status==='recording'?'teal':(['failed','interrupted','reconnecting'].includes(session.status)?'amber':'gray'), session.status==='recording'); }
 const views = [
   ['Pantau',[['overview','Ringkasan'],['connectivity','Konektivitas & Zona'],['qos','Kualitas Jaringan'],['telemetry','Telemetry Node'],['latest','Latest-State Buffer']]],
@@ -81,7 +84,7 @@ const S = {
   view:titles[location.hash.slice(1).split('?')[0]]?location.hash.slice(1).split('?')[0]:'overview',
   id:initial.get('session'),filters:Object.fromEntries([...initial].filter(([k])=>k!=='session')),
   sessions:[],summary:null,live:{active:false},ports:[],loading:true,error:null,offset:0,records:[],total:0,
-  recordType:'',search:'',docSearch:'',nodeTab:1,compareIds:[],comparisons:[],form:{port:'',name:'',duration:''},job:null,
+  recordType:'',search:'',docSearch:'',nodeTab:1,compareIds:[],comparisons:[],comparisonError:'',form:{port:'',name:'',duration:''},job:null,
   theme:applyTheme(localStorage.getItem(THEME_KEY)),mpOptionsOpen:false,
 };
 S.filterDraft={from:S.filters.from||'',to:S.filters.to||''};
@@ -164,7 +167,7 @@ function renderHeader() {
     : `<span class="mp-status" title="UART offline — arsip pengujian tetap dapat ditinjau"><span class="dot"></span><span>Offline</span></span>`;
   const portOptions = `<option value="">${S.ports.length ? 'Auto COM' : 'Deteksi COM'}</option>${S.ports.map(p=>`<option value="${esc(p.device)}" ${S.form.port===p.device?'selected':''}>${esc(p.device)}${p.description?' · '+esc(p.description):''}</option>`).join('')}`;
   const topnavHtml = mobile ? '' : `<div class="topnav-wrap"><nav class="topnav-bar" aria-label="Navigasi utama"><div class="topnav-group topnav-primary">${PRIMARY_NAV.map(([id,label])=>`<button type="button" class="topnav-item ${S.view===id?'active':''}" data-view="${id}" ${S.view===id?'aria-current="page"':''}><span>${label}</span>${id==='overview'&&active?'<span class="dot nav-dot live-pulse"></span>':''}</button>`).join('')}</div><div class="topnav-group topnav-secondary" aria-label="Sesi, inspeksi, dan referensi">${SECONDARY_NAV.map(([id,label])=>`<button type="button" class="topnav-item ${S.view===id?'active':''}" data-view="${id}" title="${esc(titles[id])}" ${S.view===id?'aria-current="page"':''}><span>${label}</span></button>`).join('')}</div></nav></div>`;
-  patchHTML($('#header'),`<div class="topbar-main"><div class="topbar-left"><button class="icon-button hide-desktop" data-action="menu" aria-label="Buka navigasi" aria-controls="sidebar" aria-expanded="${$('#sidebar').classList.contains('open')}">${icon('menu')}</button><button type="button" class="topbar-brand-btn" data-action="go-home" title="SANCHAR · Ringkasan pengujian">${sancharLogoSvg('topbar-svg')}<span class="topbar-brand-word">SANCHAR</span></button><span class="mp-sep" aria-hidden="true"></span><form id="capture-form" class="mp-serial-bar" role="group" aria-label="Kontrol koneksi serial UART">${statusEl}<span class="mp-sep" aria-hidden="true"></span><select id="capture-port" class="mp-port-select" aria-label="Pilih port COM serial" ${active?'disabled':''}>${portOptions}</select><button type="button" class="icon-button mp-btn-icon" data-action="ports-refresh" aria-label="Muat ulang daftar port COM" title="Refresh port COM" ${active?'disabled':''}>${icon('refresh')}</button><span class="mp-sep mp-baud-sep" aria-hidden="true"></span><span class="mp-baud mono" title="Kecepatan serial tetap 115200 baud">115200</span><button type="button" class="icon-button mp-btn-icon ${S.mpOptionsOpen?'is-active':''} ${hasDraft?'has-draft':''}" data-action="mp-options" aria-label="Opsi cepat nama dan durasi sesi" aria-expanded="${S.mpOptionsOpen}" title="Opsi nama &amp; durasi sesi" ${active?'disabled':''}>${icon('sliders')}</button>${active?`<button type="button" class="btn small danger mp-connect-btn" data-action="stop-capture">${icon('stop')}<span>Disconnect</span></button>`:`<button type="submit" class="btn small primary mp-connect-btn">${icon('play')}<span>Connect</span></button>`}</form></div><div class="topbar-right"><select id="session-select" aria-label="Sesi pengujian aktif"><option value="">${S.sessions.length?'Pilih pengujian tersimpan':'Belum ada pengujian'}</option>${S.sessions.map(s=>`<option value="${s.id}" ${s.id===S.id?'selected':''}>${esc(s.name)}</option>`).join('')}</select>${button('Impor data','import','plus','small')}<button type="button" class="icon-button theme-toggle" data-action="toggle-theme" aria-label="${S.theme==='dark'?'Ganti ke tampilan terang':'Ganti ke tampilan carbon'}" title="${S.theme==='dark'?'Tampilan Terang':'Tampilan Carbon'}">${icon(S.theme==='dark'?'sun':'moon')}</button></div></div>${topnavHtml}`);
+  patchHTML($('#header'),`<div class="topbar-main"><div class="topbar-left"><button class="icon-button hide-desktop" data-action="menu" aria-label="Buka navigasi" aria-controls="sidebar" aria-expanded="${$('#sidebar').classList.contains('open')}">${icon('menu')}</button><button type="button" class="topbar-brand-btn" data-action="go-home" title="SANCHAR · Ringkasan pengujian">${sancharLogoSvg('topbar-svg')}<span class="topbar-brand-word">SANCHAR</span></button><span class="mp-sep" aria-hidden="true"></span><form id="capture-form" class="mp-serial-bar" role="group" aria-label="Kontrol koneksi serial UART">${statusEl}<span class="mp-sep" aria-hidden="true"></span><select id="capture-port" class="mp-port-select" aria-label="Pilih port COM serial" ${active?'disabled':''}>${portOptions}</select><button type="button" class="icon-button mp-btn-icon" data-action="ports-refresh" aria-label="Muat ulang daftar port COM" title="Refresh port COM" ${active?'disabled':''}>${icon('refresh')}</button><span class="mp-sep mp-baud-sep" aria-hidden="true"></span><span class="mp-baud mono" title="Kecepatan serial tetap 115200 baud">115200</span><button type="button" class="icon-button mp-btn-icon ${S.mpOptionsOpen?'is-active':''} ${hasDraft?'has-draft':''}" data-action="mp-options" aria-label="Opsi cepat nama dan durasi sesi" aria-expanded="${S.mpOptionsOpen}" title="Opsi nama &amp; durasi sesi" ${active?'disabled':''}>${icon('sliders')}</button>${active?`<button type="button" class="btn small danger mp-connect-btn" data-action="stop-capture">${icon('stop')}<span>Disconnect</span></button>`:`<button type="submit" class="btn small primary mp-connect-btn">${icon('play')}<span>Connect</span></button>`}</form></div><div class="topbar-right"><select id="session-select" aria-label="Sesi pengujian aktif"><option value="">${S.sessions.length?'Pilih pengujian tersimpan':'Belum ada pengujian'}</option>${S.sessions.map(s=>`<option value="${s.id}" ${s.id===S.id?'selected':''}>${sessionLabel(s)}</option>`).join('')}</select>${button('Impor data','import','plus','small')}<button type="button" class="icon-button theme-toggle" data-action="toggle-theme" aria-label="${S.theme==='dark'?'Ganti ke tampilan terang':'Ganti ke tampilan carbon'}" title="${S.theme==='dark'?'Tampilan Terang':'Tampilan Carbon'}">${icon(S.theme==='dark'?'sun':'moon')}</button></div></div>${topnavHtml}`);
   const banner=$('#live-banner');
   banner.hidden=!S.live.active || S.live.session_id===S.id;
   if (!banner.hidden) banner.innerHTML=`<span class="dot live-pulse"></span><span class="connection-banner-text"><strong>${esc(stateLabels[S.live.status] || 'Live')}</strong>${S.live.device_role?' · '+esc(S.live.device_role):''} · ${num(S.live.records)} record tersimpan · Anda sedang melihat sesi arsip lain.</span>${button('Buka sesi live','open-live-session','arrow','small subtle')}`;
@@ -337,17 +340,12 @@ function realLinkSchematic() {
     </div>
   </div>`;
 }
-function realLinkPanel() {
+function realLinkPanel(kpiBandHtml = '') {
   const a=S.summary,sik=a.sik||{},sikLink=sik.link||{},sikRssi=sik.rssi?.latest||{};
-  const liveTag=a.session.mode==='live'&&S.live.active&&S.live.session_id===a.session.id?badge('LIVE · '+(S.live.device_role||'UART'),'teal',true):badge('Sesi tersimpan','gray');
+  const isLive = a.session.mode === 'live' && S.live.active && S.live.session_id === a.session.id;
+  const liveTag = isLive ?badge('LIVE · '+(S.live.device_role||'UART'),'teal',true):badge('Sesi tersimpan','gray');
   const rssiFoot=sikRssi.valid?`SiK RSSI: UGV ${finite(sikRssi.ugv_rssi_dbm)?num(sikRssi.ugv_rssi_dbm,1)+' dBm':'N/A'} · UAV ${finite(sikRssi.uav_rssi_dbm)?num(sikRssi.uav_rssi_dbm,1)+' dBm':'N/A'}${finite(sikRssi.snr_db)?' · SNR '+num(sikRssi.snr_db,1)+' dB':''}`:'';
-  return `<section class="card page-section"><div class="card-header"><div><h2>Kondisi real link komunikasi</h2><p>Alur data WSN (Wi-Fi UDP) → UGV RAM Buffer → SiK Radio 433 MHz → UAV (RX-Only)</p></div>${liveTag}</div><div class="card-inner">${realLinkSchematic()}</div><div class="card-foot"><span>Pin SiK UART: GPIO17 (TX) / GPIO18 (RX) · 57600 baud · Air 64 kbps (ECC ON, RTSCTS=0)</span><span>${finite(sikLink.last_rx_age_ms)?`Last SiK RX age: ${num(sikLink.last_rx_age_ms)} ms`:rssiFoot}</span></div></section>`;
-}
-function heroOverviewPanel(kpiBandHtml) {
-  const a=S.summary,sik=a.sik||{},sikLink=sik.link||{},sikRssi=sik.rssi?.latest||{};
-  const liveTag=a.session.mode==='live'&&S.live.active&&S.live.session_id===a.session.id?badge('LIVE · '+(S.live.device_role||'UART'),'teal',true):badge('Sesi tersimpan','gray');
-  const rssiFoot=sikRssi.valid?`SiK RSSI: UGV ${finite(sikRssi.ugv_rssi_dbm)?num(sikRssi.ugv_rssi_dbm,1)+' dBm':'N/A'} · UAV ${finite(sikRssi.uav_rssi_dbm)?num(sikRssi.uav_rssi_dbm,1)+' dBm':'N/A'}${finite(sikRssi.snr_db)?' · SNR '+num(sikRssi.snr_db,1)+' dB':''}`:'';
-  return `<section class="card hero-overview-frame"><div class="card-header"><div><h2>Kondisi real link komunikasi</h2><p>Alur data WSN (Wi-Fi UDP) → UGV RAM Buffer → SiK Radio 433 MHz → UAV (RX-Only)</p></div>${liveTag}</div><div class="card-inner">${realLinkSchematic()}</div><div class="card-foot"><span>Pin SiK UART: GPIO17 (TX) / GPIO18 (RX) · 57600 baud · Air 64 kbps (ECC ON, RTSCTS=0)</span><span>${finite(sikLink.last_rx_age_ms)?`Last SiK RX age: ${num(sikLink.last_rx_age_ms)} ms`:rssiFoot}</span></div>${kpiBandHtml}</section>`;
+  return `<section class="card ${kpiBandHtml ? 'hero-overview-frame' : 'page-section'}"><div class="card-header"><div><h2>${isLive ? 'Kondisi link saat perekaman' : 'Kondisi link saat pengujian'}</h2><p>Alur data WSN (Wi-Fi UDP) → UGV RAM Buffer → SiK Radio 433 MHz → UAV (RX-Only)</p></div>${liveTag}</div>${kpiBandHtml}<div class="card-inner">${realLinkSchematic()}</div><div class="card-foot"><span>Pin SiK UART: GPIO17 (TX) / GPIO18 (RX) · 57600 baud · Air 64 kbps (ECC ON, RTSCTS=0)</span><span>${finite(sikLink.last_rx_age_ms)?`Usia RX SiK pada sampel terakhir: ${num(sikLink.last_rx_age_ms)} ms`:rssiFoot}</span></div></section>`;
 }
 function qosDualPanel() {
   const rows=S.summary.qos,sik=S.summary.sik||{},sikOv=sik.overview||{},sikLink=sik.link||{},sikRssi=sik.rssi?.latest||{};
@@ -374,7 +372,7 @@ function recordingSummarySection() {
   }
   const metrics=`<div class="recording-stats"><div class="recording-stat"><div class="value">${num(l.records)}</div><div class="label">record valid</div></div><div class="recording-stat"><div class="value">${num(l.raw_lines)}</div><div class="label">baris serial mentah</div></div><div class="recording-stat"><div class="value">${num(l.disconnections)}</div><div class="label">koneksi terputus</div></div></div>`;
   const rowsLeft=[['Peran terdeteksi',esc(l.device_role||'Menunggu stream')],['Port',`<span class="mono">${esc(l.port||'Menunggu perangkat')} · 115200 baud</span>`],['Data pertama',date(l.first_record_at)],['Data terakhir',date(l.last_record_at)]];
-  const rowsRight=[['Selesai',l.ended_at?date(l.ended_at):'Masih berlangsung'],['Antrean serial',finite(l.serial_pending_bytes)?num(l.serial_pending_bytes)+' byte':'N/A'],['Antrean indeks',num(l.index_pending_records)],['Selisih relatif clock',finite(l.relative_clock_divergence_s)?num(l.relative_clock_divergence_s,3)+' s (bukan OWD)':'N/A']];
+  const rowsRight=[['Status perekaman',esc(stateLabels[l.status] || l.status || 'N/A')],['Waktu selesai',l.ended_at?date(l.ended_at):(active?'Masih berlangsung':'N/A')],['Antrean serial',finite(l.serial_pending_bytes)?num(l.serial_pending_bytes)+' byte':'N/A'],['Antrean indeks',num(l.index_pending_records)],['Selisih relatif clock',finite(l.relative_clock_divergence_s)?num(l.relative_clock_divergence_s,3)+' s (bukan OWD)':'N/A']];
   const pathNote=l.folder?`<div class="recording-path"><strong>Folder data mentah</strong><code>${esc(l.folder)}</code></div>`:'';
   return `<section id="recording-brief" class="card page-section"><div class="card-header"><div><h2>${active?'Perekaman berlangsung':'Rekaman terakhir'} · ${esc(l.name||'Pengujian UGV/UAV')}</h2><p>${esc(l.message||'Arsip serial tersimpan secara lokal (browser dapat ditutup tanpa menghentikan perekaman backend)')}</p></div><div class="recording-head-actions">${badge(active?'LIVE':'Arsip',active?'teal':'gray',active)}${openAction}</div></div><div class="card-inner">${metrics}<div class="recording-meta-grid">${details(rowsLeft)}${details(rowsRight)}</div>${pathNote}</div></section>`;
 }
@@ -383,14 +381,17 @@ function overview() {
   const activeThr=activeThroughputValue(o,sikOv);
   const thrFmt=fmtBitrate(activeThr);
   const sikPdr=sikOv.pdr?.value;
+  const frameMix = [sikOv.hb_frames, sikOv.node_frames].every(finite) && sikOv.total_rx_frames > 0
+    ? `${num(sikOv.hb_frames)} heartbeat · ${num(sikOv.node_frames)} frame data node`
+    : '';
   const sikKpiNote=finite(sikPdr)
-    ? `${esc(sikLink.state)} · PLR ${fmtPct(sikOv.plr?.value,2)} · CRC err ${num(sikOv.crc_errors??0)}`
+    ? [frameMix, esc(sikLink.state), 'PLR '+fmtPct(sikOv.plr?.value,2)].filter(Boolean).join(' · ')
     : `${esc(sikLink.state||'NOT MEASURED')}${sikOv.ugv_tx_frames?` · TX ${num(sikOv.ugv_tx_frames)} frm`:''}${sikRssi.valid&&finite(sikRssi.ugv_rssi_dbm)?` · RSSI ${num(sikRssi.ugv_rssi_dbm,1)} dBm`:''}`;
   const kpiBand=`<div class="grid kpi-grid">${kpi('Paket teramati',num(o.telemetry),'paket',`${o.source_role==='UAV'?'SiK RX di UAV':'UDP di UGV'} · ${num(o.observed_nodes)}/3 node teramati`)}${kpi('WSN → UGV PDR',num(o.pdr.value,2),finite(o.pdr.value)?'%':'',finite(o.pdr.value)?`PLR ${fmtPct(100-o.pdr.value,2)} · ${num(o.unique)}/${num(o.expected)}`:'NOT MEASURED · belum ada udp_rx')}${kpi('Throughput',thrFmt.val,thrFmt.unit,finite(o.throughput?.value)?'Agregat payload unik WSN → UGV':(finite(activeThr)?(sikLink.source==='UGV_RF_ATI7'||sikLink.source==='UGV_TX'?'Laju kirim frame SiK UGV → UAV (TX)':'Frame unik SiK UGV → UAV (RX)'):'NOT MEASURED'))}${kpi('SiK UGV → UAV PDR',num(sikPdr,2),finite(sikPdr)?'%':'',sikKpiNote)}</div>`;
   return heading('Ringkasan pengujian',sourceCaption(),exportActions())
     +mobileMonitorTabs()
     +filters()
-    +heroOverviewPanel(kpiBand)
+    +realLinkPanel(kpiBand)
     +qosDualPanel()
     +`<div class="grid two-columns">${rssiCard()}${sikRssiCard()}</div>`
     +`<div class="page-section">${sikStreamCard(10)}</div>`
@@ -458,10 +459,16 @@ function recordsCard(events=false) {
 }
 function dataView() {return heading('Data Explorer','Periksa record canonical dan telusuri ke file sumber. Raw field yang tidak dikenal tetap tersedia.',exportActions())+filters()+recordsCard();}
 function compareView() {
-  const options = chosen => `<option value="">Pilih sesi</option>${S.sessions.map(s=>`<option value="${s.id}" ${chosen===s.id?'selected':''}>${esc(s.name)}</option>`).join('')}`;
+  const options = (chosen, other) => `<option value="">Pilih sesi</option>${S.sessions.map(s=>`<option value="${s.id}" ${chosen===s.id?'selected':''} ${other===s.id?'disabled':''}>${sessionLabel(s)}</option>`).join('')}`;
   const rows=S.comparisons;
+  const waiting = S.compareIds[0] && S.compareIds[1];
+  const placeholder = !waiting
+    ? empty('Pilih dua pengujian','Pilih dua sesi berbeda untuk membandingkan metriknya.','compare')
+    : S.comparisonError
+      ? notice('Perbandingan gagal dimuat. Pilih kembali sesi untuk mencoba lagi. '+esc(S.comparisonError),'error')
+      : '<p class="card-inner" role="status">Memuat perbandingan…</p>';
   const metrics=[['Waktu data',s=>date(s.session.captured_at)],['Paket teramati',s=>num(s.overview.telemetry)],['Node teramati',s=>num(s.overview.observed_nodes)],['Cakupan observasi',s=>duration(s.overview.duration.value)],['WSN → UGV PDR',s=>fmtPct(s.overview.pdr.value,2)],['Throughput WSN → UGV',s=>fmtBitrateText(s.overview.throughput?.value)],['SiK UGV → UAV status',s=>esc(s.sik?.link?.state||'NOT MEASURED')],['SiK UGV → UAV PDR',s=>fmtPct(s.sik?.overview?.pdr?.value,2)],['SiK Throughput',s=>fmtBitrateText(s.sik?.overview?.throughput?.value)],['Transisi zona',s=>num(s.overview.zone_transitions)],['Queue dropped maks.',s=>num(s.storage.queue_dropped_max)]];
-  return heading('Bandingkan pengujian','Bandingkan ringkasan sesi dengan definisi window yang sama; boot dan sequence tetap terpisah.')+`<div class="compare-pickers"><label>Pengujian pertama<select id="compare-a">${options(S.compareIds[0])}</select></label><label>Pengujian kedua<select id="compare-b">${options(S.compareIds[1])}</select></label></div>`+(rows.length===2?card('Perbandingan sesi','Nilai N/A tetap dipertahankan',`<div class="table-wrap" tabindex="0" role="region" aria-label="Tabel perbandingan sesi"><table class="data-table"><thead><tr><th>Metrik</th>${rows.map(s=>`<th>${esc(s.session.name)}</th>`).join('')}</tr></thead><tbody>${metrics.map(([name,fn])=>`<tr><td class="strong">${name}</td>${rows.map(s=>`<td>${fn(s)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`):`<section class="card">${empty('Pilih dua pengujian','Sesi aktif dan sesi lama dapat dibandingkan tanpa menggabungkan data mentah.','compare')}</section>`);
+  return heading('Bandingkan pengujian','Bandingkan ringkasan sesi dengan definisi window yang sama; boot dan sequence tetap terpisah.')+`<div class="compare-pickers"><label>Pengujian pertama<select id="compare-a">${options(S.compareIds[0],S.compareIds[1])}</select></label><label>Pengujian kedua<select id="compare-b">${options(S.compareIds[1],S.compareIds[0])}</select></label></div>`+(rows.length===2?card('Perbandingan sesi','Nilai N/A tetap dipertahankan',`<div class="table-wrap" tabindex="0" role="region" aria-label="Tabel perbandingan sesi"><table class="data-table"><thead><tr><th>Metrik</th>${rows.map(s=>`<th>${sessionLabel(s.session)}</th>`).join('')}</tr></thead><tbody>${metrics.map(([name,fn])=>`<tr><td class="strong">${name}</td>${rows.map(s=>`<td>${fn(s)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`):`<section class="card">${placeholder}</section>`);
 }
 function methodologyView() {
   const q=S.docSearch.trim().toLowerCase();
@@ -898,7 +905,26 @@ document.addEventListener('change',async event=>{
     else if(id==='node-filter'||id==='run-filter'){S.filters[id==='node-filter'?'node':'run']=value;S.offset=0;await refresh({sessions:false});}
     else if(id==='record-type'){S.recordType=value;S.offset=0;await loadRecords();render();}
     else if(id==='map-provider'){setMapProvider(value);}
-    else if(id==='compare-a'||id==='compare-b'){S.compareIds[id==='compare-a'?0:1]=value;if(S.compareIds[0]&&S.compareIds[1]){S.comparisons=await Promise.all(S.compareIds.map(sid=>api(`/api/sessions/${sid}/analysis`)));render();}}
+    else if(id==='compare-a'||id==='compare-b'){
+      const index = id==='compare-a' ? 0 : 1;
+      const ids = [...S.compareIds];
+      ids[index] = value && value !== ids[1-index] ? value : '';
+      S.compareIds = ids;
+      S.comparisons = [];
+      S.comparisonError = '';
+      render();
+      if (ids[0] && ids[1]) {
+        try {
+          const rows = await Promise.all(ids.map(sid => api(`/api/sessions/${sid}/analysis`)));
+          if (S.compareIds !== ids) return;
+          S.comparisons = rows;
+        } catch (error) {
+          if (S.compareIds !== ids) return;
+          S.comparisonError = error.message;
+        }
+        render();
+      }
+    }
   }catch(error){toast(error.message);}
 });
 document.addEventListener('input',event=>{
