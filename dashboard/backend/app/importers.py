@@ -113,7 +113,7 @@ class ImportService:
         except Exception as error:
             self.set_job(identifier, status="failed", error=str(error))
 
-    def index_directory(self, folder, name=None, paths=None, progress=None):
+    def index_directory(self, folder, name=None, paths=None, progress=None, allow_dismissed=True):
         paths = paths or sorted((p for p in folder.rglob("*") if p.is_file() and p.suffix.lower() in {".csv", ".jsonl", ".json"}), key=lambda p: (p.name == "serial_raw.jsonl", str(p)))
         if not paths:
             raise ValueError("Tidak ditemukan file log yang didukung.")
@@ -127,6 +127,10 @@ class ImportService:
         existing = self.store.fingerprint_exists(fingerprint)
         if existing:
             return existing
+        if not allow_dismissed and self.store.is_dismissed(source_path=str(folder), fingerprint=fingerprint):
+            return None
+        if allow_dismissed:
+            self.store.undismiss_source(source_path=str(folder), fingerprint=fingerprint)
         sid = self.store.create_session(name or folder.name, folder, fingerprint=fingerprint, metadata={"origin": "SOURCE DATA", "adapter_versions": [], "raw_preserved": True})
         count = 0
         adapters = set()
@@ -190,7 +194,11 @@ class ImportService:
             groups += [(p.parent, [p]) for p in sorted(results.rglob("shm_telemetry_*.csv"))]
             groups += [(p.parent, None) for p in sorted(results.rglob("manifest.json")) if p.parent not in seen_dirs]
             for folder, files in groups:
-                sid = self.index_directory(folder, files[0].stem if files else folder.name, paths=files)
+                if self.store.is_dismissed(source_path=str(folder)):
+                    continue
+                sid = self.index_directory(folder, files[0].stem if files else folder.name, paths=files, allow_dismissed=False)
+                if sid is None:
+                    continue
                 ids.append(sid)
                 self.set_job(identifier, files=len(ids))
             self.set_job(identifier, status="completed", session_ids=ids)

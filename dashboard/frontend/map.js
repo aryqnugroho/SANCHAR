@@ -323,6 +323,8 @@ function buildInspector(device, primaryUgv) {
     </div>
     <div class="map-inspector-rows">
       <div><span>Koordinat</span><code class="mono">${pos ? `${Number(pos.lat).toFixed(6)}, ${Number(pos.lon).toFixed(6)}` : 'NOT MEASURED'}</code></div>
+      ${device.kind === 'ugv' && device.raw?.gps_state && device.raw.gps_state !== 'NOT_MEASURED' ? `<div><span>Status GPS UGV</span><span>${esc(device.raw.gps_label || device.raw.gps_state)}</span></div>` : ''}
+      ${device.kind === 'ugv' && finite(device.raw?.gps_rx_bytes) ? `<div><span>UART GPS (${esc(device.raw.gps_baud || 9600)})</span><span class="mono">${fmt(device.raw.gps_rx_bytes, 0)} B · ${fmt(device.raw.gps_nmea_ok ?? 0, 0)} NMEA</span></div>` : ''}
       ${device.kind === 'uav' && (finite(device.raw?.sik_rssi_dbm) || finite(device.raw?.sik_ugv_rssi_dbm)) ? `<div><span>SiK RSSI (UAV / UGV)</span><span class="mono">${finite(device.raw.sik_rssi_dbm) ? fmt(device.raw.sik_rssi_dbm, 1) + ' dBm' : 'N/A'} / ${finite(device.raw.sik_ugv_rssi_dbm) ? fmt(device.raw.sik_ugv_rssi_dbm, 1) + ' dBm' : 'N/A'}</span></div>` : ''}
       ${device.kind === 'uav' && (finite(device.raw?.sik_noise_dbm) || finite(device.raw?.sik_snr_db)) ? `<div><span>SiK Noise / SNR</span><span class="mono">${finite(device.raw.sik_noise_dbm) ? fmt(device.raw.sik_noise_dbm, 1) + ' dBm' : 'N/A'} / ${finite(device.raw.sik_snr_db) ? fmt(device.raw.sik_snr_db, 1) + ' dB' : 'N/A'}</span></div>` : ''}
       ${device.kind === 'uav' && finite(device.raw?.pdr_pct) ? `<div><span>SiK PDR / PLR</span><span class="mono">${fmt(device.raw.pdr_pct, 2)}% / ${fmt(device.raw.plr_pct, 2)}%</span></div>` : ''}
@@ -370,7 +372,7 @@ function renderDock(dock, devices, primaryUgv) {
               <div class="map-device-meta">
                 ${d.pos
                   ? `<span class="mono">${Number(d.pos.lat).toFixed(5)}, ${Number(d.pos.lon).toFixed(5)}</span>${finite(dist) ? ` · ${formatDistance(dist)}` : ''}`
-                  : `<span>${d.gnssPresent ? 'Menunggu GPS Fix' : 'GNSS NOT MEASURED'}</span>`}
+                  : `<span>${d.kind === 'ugv' && d.raw?.gps_label && d.raw.gps_state !== 'NOT_MEASURED' ? esc(d.raw.gps_label) : (d.gnssPresent ? 'Menunggu GPS Fix' : 'GNSS NOT MEASURED')}</span>`}
               </div>
             </div>
             <span class="badge ${d.pos?.sourceKind === 'MEASURED' ? 'teal' : d.pos?.sourceKind === 'USER PROVIDED' ? 'amber' : 'gray'}">

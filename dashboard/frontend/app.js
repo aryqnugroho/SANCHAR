@@ -24,6 +24,7 @@ const NODE = {1:{name:'SHM',color:'#186346',darkColor:'#8fd1a9',bg:'#eef6f2'},2:
 const ZONES = ['NO_NODE','NODE1_ONLY','NODE2_ONLY','NODE1_NODE2','NODE3_ONLY','NODE1_NODE3','NODE2_NODE3','ALL_NODES'];
 const stateLabels = {completed:'Selesai',recording:'Merekam',waiting:'Menunggu perangkat',reconnecting:'Koneksi terputus',interrupted:'Terhenti',failed:'Gagal',stopping:'Menghentikan',draining:'Menyelesaikan indeks'};
 const linkTone = state => ({CONNECTED:'teal',AVAILABLE:'teal',BOTH:'teal',UAV_RX:'teal',TX_SENT:'teal',ACCEPTED:'teal',UGV_RF_ATI7:'teal','3D':'teal','2D':'teal',DGPS:'teal',GPS_FIX:'teal',MATCH:'teal',DEGRADED:'amber',STALE:'amber',TX_ONLY:'amber',UGV_TX:'amber',OUT_OF_ORDER:'amber',NO_FIX:'amber',REVIEW_DIFFERENCE:'amber',DISCONNECTED:'red',CRC_ERROR:'red',FRAMING_ERROR:'red',FRAME_OVERFLOW:'red'})[state] || 'gray';
+const hwTone = state => ({CONNECTED:'teal',FIX:'teal',SEARCHING:'amber',UART_INVALID:'amber',ERROR:'amber',NOT_DETECTED:'red'})[state] || 'gray';
 function fmtBitrate(bps) {
   if (!finite(bps)) return {val:'N/A', unit:''};
   return Number(bps) >= 1000 ? {val:num(Number(bps)/1000, 2), unit:'kbps'} : {val:num(bps, 1), unit:'bit/s'};
@@ -49,6 +50,7 @@ const ICONS = {
   storage:'M5 3h11l4 4v14H4V3z M8 3v7h8V3 M8 21v-7h8v7',play:'M7 3l14 9-14 9V3z',stop:'M5 5h14v14H5z',
   folder:'M3 5h7l2 3h9v12H3V5z',file:'M5 2h9l5 5v15H5z M14 2v6h5 M9 12h6 M9 16h6',search:'M10 3a7 7 0 1 0 0 14 7 7 0 0 0 0-14 M15 15l6 6',
   edit:'M15 4l5 5 M4 20l4-1L21 6l-5-5L3 14l1 6z',link:'M9 15l6-6 M7 17l-2 2a4 4 0 0 1-5-5l5-5a4 4 0 0 1 5 0 M17 7l2-2a4 4 0 0 1 5 5l-5 5a4 4 0 0 1-5 0',
+  trash:'M3 6h18 M8 6V4h8v2 M6 6l1 14h10l1-14 M10 11v6 M14 11v6',
   sliders:'M4 7h16 M4 17h16 M9 4v6 M15 14v6',
   sun:'M12 3v2 M12 19v2 M4.9 4.9l1.4 1.4 M17.7 17.7l1.4 1.4 M3 12h2 M19 12h2 M4.9 19.1l1.4-1.4 M17.7 6.3l1.4-1.4 M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z',
   moon:'M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z',
@@ -284,8 +286,11 @@ function sikStreamCard(limit=12) {
   return card('Aliran data telemetry UGV → UAV',`Daftar frame @SIK terbaru (${frames.length} frame terakhir · sumber ${esc(src)})`,body);
 }
 function storageCard() {
-  const data=S.summary.storage,last=data.latest;
-  return card('Penyimpanan UGV','Status yang dilaporkan melalui serial / relay SiK',`<div class="card-inner"><div class="storage-status"><div><h3>${last?(last.sd_ready?'MicroSD siap':'MicroSD belum siap'):'Status SD belum tersedia'}</h3><p>${esc(last?.storage_mode||'NOT MEASURED')}</p></div>${last?badge(last.sd_ready?'Ready':'Warning',last.sd_ready?'teal':'amber',true):''}</div>${details([['Queue dropped · maks.',num(data.queue_dropped_max)],['Write errors · maks.',num(data.write_errors_max)],['Writer task',last?.sd_writer_task_started===true?'Aktif':last?.sd_writer_task_started===false?'Tidak aktif':'N/A'],['Slot antrean terakhir',num(last?.queue_free_slots)]])}</div>`, '', `<span>${data.reconciliation==='MICROSD SOURCE NOT IMPORTED'?'Ekspor kartu MicroSD belum diimpor':esc(data.reconciliation)}</span>`);
+  const data=S.summary.storage,last=data.latest,sdHw=S.summary.hardware?.microsd;
+  const headingText = sdHw ? sdHw.label : (last ? (last.sd_ready ? 'MicroSD terpasang & siap' : 'MicroSD tidak terpasang / gagal mount') : 'Status SD belum tersedia');
+  const badgeText = sdHw?.state==='CONNECTED' ? 'Terpasang' : sdHw?.state==='ERROR' ? 'Error' : sdHw?.state==='NOT_DETECTED' ? 'Tidak terpasang' : (last ? (last.sd_ready ? 'Ready' : 'Warning') : 'N/A');
+  const badgeTone = sdHw ? hwTone(sdHw.state) : (last?.sd_ready ? 'teal' : 'amber');
+  return card('Penyimpanan UGV','Status yang dilaporkan melalui serial / relay SiK',`<div class="card-inner"><div class="storage-status"><div><h3>${esc(headingText)}</h3><p>${esc(last?.storage_mode||'NOT MEASURED')}</p></div>${(last||sdHw)?badge(badgeText,badgeTone,true):''}</div>${details([['Pin SPI UGV',esc(sdHw?.pins||'CS10 · SCK12 · MISO13 · MOSI11')],['Queue dropped · maks.',num(data.queue_dropped_max)],['Write errors · maks.',num(data.write_errors_max)],['Writer task',last?.sd_writer_task_started===true?'Aktif':last?.sd_writer_task_started===false?'Tidak aktif':'N/A'],['Slot antrean terakhir',num(last?.queue_free_slots)]])}</div>`, '', `<span>${data.reconciliation==='MICROSD SOURCE NOT IMPORTED'?'Ekspor kartu MicroSD belum diimpor':esc(data.reconciliation)}</span>`);
 }
 function qualityCard() {
   const a=S.summary,rows=[];
@@ -331,6 +336,9 @@ function realLinkSchematic() {
   const hop2Tone=linkTone(hop2State);
   const uavNodes=sik.uav_nodes||[];
   const sdOk=a.storage?.latest?.sd_ready;
+  const hw=a.hardware||{};
+  const sdHw=hw.microsd||{state:sdOk===true?'CONNECTED':(sdOk===false?'NOT_DETECTED':'NOT_MEASURED'),short_label:sdOk===true?'Terpasang':(sdOk===false?'Tidak terpasang':'N/A'),detail:''};
+  const gpsHw=hw.ugv_gps||{state:'NOT_MEASURED',short_label:'N/A',detail:''};
   const isLiveSession = a.session.mode === 'live' && S.live.active && S.live.session_id === a.session.id;
   return `<div class="network-topology">
     <div class="link-stage-grid">
@@ -364,7 +372,8 @@ function realLinkSchematic() {
         <div class="hub-head">${deviceLogo('ugv', primaryUgv.id, {size: 28, compact: true, showBadge: false, status: (a.capabilities.telemetry||sikOv.ugv_tx_frames)?'available':'neutral'})}<div><strong>${esc(primaryUgv.label)} · ESP32-S3</strong><span class="hub-sub">SoftAP · 192.168.11.1</span></div></div>
         <div class="hub-stats">
           <div><span>RAM Buffer</span><strong class="numeric">${bufferedCount}/3 node</strong></div>
-          <div><span>MicroSD</span><strong>${sdOk===true?'Ready':sdOk===false?'Warning':'N/A'}</strong></div>
+          <div title="${esc(sdHw.detail||'')}"><span>MicroSD</span><strong class="hw-inline-val"><span class="hw-dot ${hwTone(sdHw.state)}" aria-hidden="true"></span><span>${esc(sdHw.short_label)}</span></strong></div>
+          <div title="${esc(gpsHw.detail||'')}"><span>GPS NEO-M8N</span><strong class="hw-inline-val"><span class="hw-dot ${hwTone(gpsHw.state)}" aria-hidden="true"></span><span>${esc(gpsHw.short_label)}</span></strong></div>
           <div><span>SiK TX</span><strong class="numeric">${sikOv.ugv_tx_frames?num(sikOv.ugv_tx_frames)+' frm':'—'}</strong></div>
         </div>
       </div>
@@ -397,11 +406,23 @@ function realLinkSchematic() {
   </div>`;
 }
 function realLinkPanel(kpiBandHtml = '') {
-  const a=S.summary,sik=a.sik||{},sikLink=sik.link||{},sikRssi=sik.rssi?.latest||{};
+  const a=S.summary,sik=a.sik||{},sikLink=sik.link||{},sikRssi=sik.rssi?.latest||{},hw=a.hardware||{};
+  const sdHw=hw.microsd||{state:'NOT_MEASURED',label:'NOT MEASURED',detail:'Belum ada record sd_status dari UGV.'};
+  const gpsHw=hw.ugv_gps||{state:'NOT_MEASURED',label:'NOT MEASURED',detail:'Belum ada record diagnostik ugv_gps.',source:'NEO-M8N',rx_gpio:16,tx_gpio:15};
   const isLive = a.session.mode === 'live' && S.live.active && S.live.session_id === a.session.id;
   const liveTag = isLive ?badge('LIVE · '+(S.live.device_role||'UART'),'teal',true):badge('Sesi tersimpan','gray');
   const rssiFoot=sikRssi.valid?`SiK RSSI: UGV ${finite(sikRssi.ugv_rssi_dbm)?num(sikRssi.ugv_rssi_dbm,1)+' dBm':'N/A'} · UAV ${finite(sikRssi.uav_rssi_dbm)?num(sikRssi.uav_rssi_dbm,1)+' dBm':'N/A'}${finite(sikRssi.snr_db)?' · SNR '+num(sikRssi.snr_db,1)+' dB':''}`:'';
-  return `<section class="card ${kpiBandHtml ? 'hero-overview-frame' : 'page-section'}"><div class="card-header"><div><h2>${isLive ? 'Kondisi link saat perekaman' : 'Kondisi link saat pengujian'}</h2><p>Alur data WSN (Wi-Fi UDP) → UGV RAM Buffer → SiK Radio 433 MHz → UAV (RX-Only)</p></div>${liveTag}</div><div class="card-inner">${realLinkSchematic()}</div>${kpiBandHtml}<div class="card-foot"><span>Pin SiK UART: GPIO17 (TX) / GPIO18 (RX) · 57600 baud · Air 64 kbps (ECC ON, RTSCTS=0)</span><span>${finite(sikLink.last_rx_age_ms)?`Usia RX SiK pada sampel terakhir: ${num(sikLink.last_rx_age_ms)} ms`:rssiFoot}</span></div></section>`;
+  const hwBar = kpiBandHtml ? `<div class="hw-status-bar" aria-label="Deteksi perangkat keras fisik ESP32-S3 UGV">
+    <div class="hw-status-item">
+      <div class="hw-status-head"><span class="hw-status-label">MicroSD UGV · SPI (GPIO10–13)</span>${badge(sdHw.label,hwTone(sdHw.state),true)}</div>
+      <div class="hw-status-detail">${esc(sdHw.detail)}</div>
+    </div>
+    <div class="hw-status-item">
+      <div class="hw-status-head"><span class="hw-status-label">GPS UGV (${esc(gpsHw.source||'NEO-M8N')}) · UART2 RX${gpsHw.rx_gpio??16}/TX${gpsHw.tx_gpio??15}</span>${badge(gpsHw.label,hwTone(gpsHw.state),true)}</div>
+      <div class="hw-status-detail">${esc(gpsHw.detail)}</div>
+    </div>
+  </div>` : '';
+  return `<section class="card ${kpiBandHtml ? 'hero-overview-frame' : 'page-section'}"><div class="card-header"><div><h2>${isLive ? 'Kondisi link saat perekaman' : 'Kondisi link saat pengujian'}</h2><p>Alur data WSN (Wi-Fi UDP) → UGV RAM Buffer → SiK Radio 433 MHz → UAV (RX-Only)</p></div>${liveTag}</div><div class="card-inner">${realLinkSchematic()}</div>${kpiBandHtml}${hwBar}<div class="card-foot"><span>Pin SiK UART: GPIO17 (TX) / GPIO18 (RX) · 57600 baud · Air 64 kbps (ECC ON, RTSCTS=0)</span><span>${finite(sikLink.last_rx_age_ms)?`Usia RX SiK pada sampel terakhir: ${num(sikLink.last_rx_age_ms)} ms`:rssiFoot}</span></div></section>`;
 }
 function qosDualPanel() {
   const rows=S.summary.qos,sik=S.summary.sik||{},sikOv=sik.overview||{},sikLink=sik.link||{},sikRssi=sik.rssi?.latest||{};
@@ -476,7 +497,11 @@ function qosBrief(showDetail=true) {
   return card('QoS WSN → UGV per node','Window observasi dibandingkan dengan ringkasan firmware',rows.length?`<div class="table-wrap" tabindex="0" role="region" aria-label="Tabel QoS node"><table class="data-table"><thead><tr><th>Node</th><th class="right">Unique / expected</th><th class="right">PDR</th><th class="right">PLR</th><th class="right">Throughput</th><th class="right">Firmware PDR</th></tr></thead><tbody>${rows.map(q=>`<tr><td class="strong"><span class="node-swatch n${q.node_id}" aria-hidden="true"></span> ${esc(q.node_name)}${nodeCounts[q.node_id]>1?`<span class="boot-sub">${esc(String(q.boot_id||'UNKNOWN').slice(0,10))}</span>`:''}</td><td class="right numeric">${num(q.unique)} / ${num(q.expected)}</td><td class="right numeric">${fmtPct(q.pdr.value,2)}</td><td class="right numeric">${fmtPct(q.plr.value,2)}</td><td class="right numeric">${fmtBitrateText(q.throughput?.value)}</td><td class="right numeric">${fmtPct(q.firmware_pdr,2)}</td></tr>`).join('')}</tbody></table></div>`:empty('QoS WSN belum dapat diukur','Tidak ada telemetry udp_rx valid pada sesi/filter ini.','qos'),showDetail?`<button class="btn small subtle" data-view="qos">Detail ${icon('arrow')}</button>`:'', '<span>Perbedaan window impor dan kumulatif firmware dapat menghasilkan PDR berbeda</span>');
 }
 function sessionsView() {
-  return heading('Riwayat pengujian','Setiap sesi menyimpan waktu pengambilan, status rekaman, dan sumber data.',button('Pindai folder results','scan','refresh')+button('Koneksi serial','go-live','play','primary'))+`<div class="session-grid">${S.sessions.map(s=>`<section class="card session-card ${S.id===s.id?'selected':''}"><div class="session-card-top">${badge(s.mode==='live'?'UART CAPTURE':'FILE IMPORT',s.mode==='live'?'teal':'gray')}${sessionBadge(s)}</div><h3>${esc(s.name)}</h3><p class="session-time">${date(s.captured_at)}</p><p class="session-time">Data terakhir: ${s.last_data_at?date(s.last_data_at):'Belum ada record'}</p><div class="session-card-bottom"><span>${num(s.record_count)} record logis</span><button class="btn small" data-session="${s.id}" aria-label="Buka sesi ${esc(s.name)}">Buka sesi ${icon('arrow')}</button></div></section>`).join('')||`<section class="card">${empty('Belum ada sesi tersimpan','Sambungkan port COM di kiri atas header atau impor hasil pengujian.','sessions',button('Mulai monitoring','go-live','play','primary'))}</section>`}</div>`;
+  return heading('Riwayat pengujian','Setiap sesi menyimpan waktu pengambilan, status rekaman, dan sumber data. Anda dapat mengubah nama atau menghapus log yang tidak diperlukan.',button('Pindai folder results','scan','refresh')+button('Koneksi serial','go-live','play','primary'))+`<div class="session-grid">${S.sessions.map(s=>{
+    const isLiveActive=(S.live.active&&S.live.session_id===s.id)||['waiting','recording','reconnecting','stopping','draining'].includes(s.status);
+    const noteHtml=s.metadata?.user_notes?`<p class="session-note">${esc(s.metadata.user_notes)}</p>`:'';
+    return `<section class="card session-card ${S.id===s.id?'selected':''}"><div class="session-card-top">${badge(s.mode==='live'?'UART CAPTURE':'FILE IMPORT',s.mode==='live'?'teal':'gray')}${sessionBadge(s)}</div><h3>${esc(s.name)}</h3><p class="session-time">${date(s.captured_at)}</p><p class="session-time">Data terakhir: ${s.last_data_at?date(s.last_data_at):'Belum ada record'}</p>${noteHtml}<div class="session-card-bottom"><span>${num(s.record_count)} record logis</span><div class="session-card-actions"><button type="button" class="icon-button" data-session-edit="${s.id}" aria-label="Edit nama ${esc(s.name)}" title="Edit nama &amp; catatan">${icon('edit')}</button><button type="button" class="icon-button session-delete-btn" data-session-delete="${s.id}" aria-label="Hapus sesi ${esc(s.name)}" title="${isLiveActive?'Hentikan perekaman live sebelum menghapus':'Hapus log pengujian'}" ${isLiveActive?'disabled':''}>${icon('trash')}</button><button type="button" class="btn small" data-session="${s.id}" aria-label="Buka sesi ${esc(s.name)}">Buka sesi ${icon('arrow')}</button></div></div></section>`;
+  }).join('')||`<section class="card">${empty('Belum ada sesi tersimpan','Sambungkan port COM di kiri atas header atau impor hasil pengujian.','sessions',button('Mulai monitoring','go-live','play','primary'))}</section>`}</div>`;
 }
 function connectivityView() {
   const c=S.summary.connectivity;
@@ -1050,17 +1075,32 @@ async function uploadFiles(files) {
 }
 function exportMenu() {if(!S.id)return toast('Pilih pengujian terlebih dahulu.');modal('Ekspor pengujian','<p>Ekspor menggunakan sesi dan filter aktif. File sumber dipertahankan. Laporan HTML dapat dicetak atau disimpan sebagai PDF melalui browser.</p><div class="import-options"><button class="import-option" data-action="csv-export">'+icon('data')+'<strong>Tabel CSV</strong><span>Seluruh record sesuai filter</span></button><button class="import-option" data-action="json-export">'+icon('file')+'<strong>Ringkasan JSON</strong><span>Metrik, metadata, dan metodologi</span></button><button class="import-option" data-action="html-export">'+icon('methodology')+'<strong>Laporan HTML / PDF</strong><span>Buka laporan lalu Cetak / Simpan PDF</span></button><button class="import-option" data-action="edit-session">'+icon('edit')+'<strong>Metadata pengujian</strong><span>Nama dan catatan pengguna</span></button></div>');}
 
+function openEditSessionModal(s) {
+  if(!s)return toast('Sesi tidak ditemukan.');
+  modal('Edit nama & catatan pengujian',`<p>Perubahan nama dan catatan ini diberi label USER PROVIDED pada metadata dashboard tanpa mengubah isi file log mentah.</p><label>Nama pengujian<input id="session-name" maxlength="120" value="${esc(s.name)}"></label><label>Catatan eksperimen<textarea id="session-notes">${esc(s.metadata?.user_notes||'')}</textarea></label>`,button('Batal','modal-close')+`<button type="button" class="btn primary" data-action="save-session" data-session-id="${esc(s.id)}">${icon('check')}<span>Simpan perubahan</span></button>`);
+  $('#session-name')?.focus();
+}
+function openDeleteSessionModal(s) {
+  if(!s)return toast('Sesi tidak ditemukan.');
+  const diskOpt = s.can_delete_files
+    ? `<label class="checkbox-row"><input id="delete-session-files" type="checkbox"><span>Hapus permanen folder file log di disk juga</span></label><p class="small muted">Jika dicentang, folder <code>${esc(s.source_path||'')}</code> akan dihapus permanen. Jika dibiarkan tidak dicentang, file asli tetap aman di disk dan tidak akan muncul lagi saat pemindaian otomatis.</p>`
+    : `<p class="small muted">Hanya entri dari riwayat dashboard yang dihapus. File sumber di <code>${esc(s.source_path||'disk')}</code> tetap dipertahankan dan tidak akan diimpor ulang oleh pemindaian otomatis.</p>`;
+  modal('Hapus log pengujian',`<p>Anda akan menghapus sesi <strong>${esc(s.name)}</strong> (${num(s.record_count)} record logis) dari daftar Riwayat Pengujian.</p>${diskOpt}`,button('Batal','modal-close')+`<button type="button" class="btn danger" data-action="confirm-delete-session" data-session-id="${esc(s.id)}">${icon('trash')}<span>Hapus pengujian</span></button>`);
+}
+
 document.addEventListener('click',async event=>{
   const popover=$('#mp-options-popover');
   if(S.mpOptionsOpen && popover && !event.target.closest('#mp-options-popover,[data-action="mp-options"]')){
     S.mpOptionsOpen=false;renderMpPopover();renderHeader();
   }
-  const target=event.target.closest('[data-action],[data-view],[data-monitor-tab],[data-session],[data-record-index],[data-node-tab],[data-node-detail],[data-jump-node],[data-snapshot],[data-doc-jump],[data-map-focus],[data-map-pick],[data-map-pick-cancel],[data-map-fit],[data-map-pin-delete],[data-pin-clear-row],[data-pin-preset]');
+  const target=event.target.closest('[data-action],[data-view],[data-monitor-tab],[data-session],[data-session-edit],[data-session-delete],[data-record-index],[data-node-tab],[data-node-detail],[data-jump-node],[data-snapshot],[data-doc-jump],[data-map-focus],[data-map-pick],[data-map-pick-cancel],[data-map-fit],[data-map-pin-delete],[data-pin-clear-row],[data-pin-preset]');
   if(!target||target.disabled)return;
   try{
     if(target.dataset.view){S.mpOptionsOpen=false;renderMpPopover();return navigate(target.dataset.view);}
     if(target.dataset.monitorTab){S.mpOptionsOpen=false;renderMpPopover();return navigate(target.dataset.monitorTab);}
     if(target.dataset.session){S.id=target.dataset.session;resetFilters();S.recordType='';S.search='';S.summary=null;S.loading=true;S.offset=0;S.view='overview';render();return refresh();}
+    if(target.dataset.sessionEdit)return openEditSessionModal(S.sessions.find(s=>s.id===target.dataset.sessionEdit));
+    if(target.dataset.sessionDelete)return openDeleteSessionModal(S.sessions.find(s=>s.id===target.dataset.sessionDelete));
     if(target.dataset.recordIndex!==undefined)return rawModal('Record sumber',S.records[Number(target.dataset.recordIndex)]);
     if(target.dataset.nodeTab){S.nodeTab=Number(target.dataset.nodeTab);delete S.filters.node;return refresh({sessions:false});}
     if(target.dataset.jumpNode){$('#modal').open&&$('#modal').close();S.nodeTab=Number(target.dataset.jumpNode);delete S.filters.node;navigate('telemetry');return refresh({sessions:false});}
@@ -1172,8 +1212,27 @@ document.addEventListener('click',async event=>{
       case 'export':exportMenu();break;
       case 'csv-export':case 'json-export':case 'html-export':{if(!S.id)return toast('Pilih pengujian terlebih dahulu.');const format=target.dataset.action.split('-')[0];window.open(`/api/sessions/${S.id}/export?${params({format})}`,'_blank','noopener');$('#modal').close();break;}
       case 'chart-export':{const svg=target.closest('.card').querySelector('svg.chart');if(!svg)return toast('Belum ada grafik valid untuk diekspor.');const copy=svg.cloneNode(true);copy.querySelector('[data-brush]')?.remove();copy.querySelector('.chart-selection')?.remove();const blob=new Blob([new XMLSerializer().serializeToString(copy)],{type:'image/svg+xml'});const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=`sanchar-${S.id?.slice(0,8)}-${Date.now()}.svg`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);break;}
-      case 'edit-session':{const s=S.summary?.session;if(!s)return;modal('Metadata pengujian',`<p>Metadata ini diberi label USER PROVIDED dan tidak mengubah file sumber.</p><label>Nama pengujian<input id="session-name" maxlength="120" value="${esc(s.name)}"></label><label>Catatan eksperimen<textarea id="session-notes">${esc(s.metadata.user_notes||'')}</textarea></label>`,button('Simpan metadata','save-session','check','primary'));break;}
-      case 'save-session':await api(`/api/sessions/${S.id}`,{method:'PATCH',body:JSON.stringify({name:$('#session-name').value,notes:$('#session-notes').value})});$('#modal').close();await refresh();toast('Metadata pengujian disimpan.');break;
+      case 'edit-session':openEditSessionModal(S.summary?.session);break;
+      case 'save-session':{
+        const sid=target.dataset.sessionId||S.id;
+        const newName=($('#session-name')?.value||'').trim();
+        if(!newName)return toast('Nama pengujian tidak boleh kosong.');
+        await api(`/api/sessions/${sid}`,{method:'PATCH',body:JSON.stringify({name:newName,notes:$('#session-notes')?.value||''})});
+        $('#modal').close();await refresh();toast('Nama dan catatan pengujian disimpan.');break;
+      }
+      case 'confirm-delete-session':{
+        const sid=target.dataset.sessionId;
+        if(!sid)return;
+        target.disabled=true;
+        const deleteFiles=Boolean($('#delete-session-files')?.checked);
+        const res=await api(`/api/sessions/${sid}`,{method:'DELETE',body:JSON.stringify({delete_files:deleteFiles})});
+        $('#modal').close();
+        if(S.compareIds.includes(sid)){S.compareIds=S.compareIds.map(id=>id===sid?'':id);S.comparisons=[];}
+        if(S.id===sid){S.id=null;S.summary=null;resetFilters();S.offset=0;S.records=[];}
+        await refresh();
+        toast(res.files_deleted?'Sesi dan folder file log telah dihapus.':(res.note||'Sesi dihapus dari riwayat pengujian.'));
+        break;
+      }
       case 'map-pin-modal':{if(!S.summary)return toast('Pilih pengujian terlebih dahulu.');modal('Pin Referensi Lokasi (USER PROVIDED)',buildPinModalHtml(S.summary,target.dataset.pinKey||null),button('Tutup','modal-close')+button('Simpan pin peta','save-map-pins','check','primary'));break;}
       case 'save-map-pins':{
         const pins={};

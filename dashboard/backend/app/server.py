@@ -6,6 +6,7 @@ import json
 import math
 import mimetypes
 import re
+import shutil
 import threading
 import time
 import urllib.error
@@ -101,6 +102,27 @@ def _sanitize_map_pins(raw):
     return cleaned
 
 
+class ConflictError(RuntimeError):
+    """Raised when a session cannot be deleted while live capture is active."""
+
+
+def is_deletable_session_dir(settings, source_path):
+    """Allow permanent disk deletion only for strict subdirectories of managed capture/import roots."""
+    if not source_path:
+        return False
+    raw_path = Path(source_path)
+    if raw_path.is_symlink():
+        return False
+    try:
+        target = raw_path.resolve()
+    except OSError:
+        return False
+    if not target.is_dir():
+        return False
+    roots = (settings.results.resolve(), (settings.data / "imports").resolve())
+    return any(target != root and target.is_relative_to(root) for root in roots)
+
+
 class Application:
     def __init__(self, settings=None):
         self.settings = settings or Settings.local()
@@ -126,6 +148,30 @@ class Application:
             while len(self.cache) > 12:
                 self.cache.popitem(last=False)
         return result
+
+    def delete_session(self, sid, delete_files=False):
+        session = self.store.session(sid)
+        live = self.capture.status()
+        if (live.get("active") and live.get("session_id") == sid) or session.get("status") in {"waiting", "recording", "reconnecting", "stopping", "draining"}:
+            raise ConflictError("Hentikan perekaman live terlebih dahulu sebelum menghapus sesi ini.")
+        source_path = session.get("source_path")
+        can_del = is_deletable_session_dir(self.settings, source_path) and self.store.source_path_refcount(source_path, exclude_session_id=sid) == 0
+        self.store.delete_index(sid)
+        with self.cache_lock:
+            for key in [k for k in self.cache if k[0] == sid]:
+                del self.cache[key]
+        files_deleted = False
+        note = None
+        if delete_files:
+            if can_del:
+                shutil.rmtree(Path(source_path).resolve())
+                files_deleted = True
+            else:
+                self.store.dismiss_source(source_path, session.get("fingerprint"))
+                note = "Folder sumber berada di luar direktori sesi terkelola atau masih dipakai sesi lain; hanya riwayat yang dihapus."
+        else:
+            self.store.dismiss_source(source_path, session.get("fingerprint"))
+        return {"deleted": True, "id": sid, "files_deleted": files_deleted, "note": note}
 
     def close(self):
         self.stopped.set()
@@ -267,7 +313,11 @@ def make_handler(application):
                 if self.command == "GET" and path == "/api/events":
                     return self.events()
                 if path == "/api/sessions" and self.command == "GET":
-                    return self.respond(app.store.sessions())
+                    sessions = app.store.sessions()
+                    for item in sessions:
+                        sp = item.get("source_path")
+                        item["can_delete_files"] = is_deletable_session_dir(app.settings, sp) and app.store.source_path_refcount(sp, exclude_session_id=item["id"]) == 0
+                    return self.respond(sessions)
                 if path == "/api/serial/ports" and self.command == "GET":
                     return self.respond(app.capture.ports())
                 if path == "/api/live" and self.command == "GET":
@@ -302,7 +352,13 @@ def make_handler(application):
                     session = app.store.session(sid)
                     if self.command == "PATCH" and operation is None:
                         data = self.body_json()
-                        name = str(data.get("name") or session["name"])[:120]
+                        if "name" in data:
+                            raw_name = str(data.get("name") or "").strip()
+                            if not raw_name:
+                                raise ValueError("Nama pengujian tidak boleh kosong.")
+                            name = raw_name[:120]
+                        else:
+                            name = session["name"]
                         metadata = dict(session["metadata"])
                         if "notes" in data:
                             metadata["user_notes"] = str(data.get("notes") or "")[:5000]
@@ -311,6 +367,13 @@ def make_handler(application):
                             metadata["map_pins"] = _sanitize_map_pins(data.get("map_pins"))
                         app.store.update_session(sid, name=name, metadata=metadata)
                         return self.respond(app.store.session(sid))
+                    if self.command == "DELETE" and operation is None:
+                        delete_files = query.get("delete_files", "").lower() in {"1", "true", "yes"}
+                        if int(self.headers.get("Content-Length", 0)) > 0:
+                            body = self.body_json()
+                            if "delete_files" in body:
+                                delete_files = bool(body.get("delete_files"))
+                        return self.respond(app.delete_session(sid, delete_files=delete_files))
                     if self.command == "GET":
                         if operation == "records":
                             offset = max(0, int(query.get("offset", 0)))
@@ -338,6 +401,8 @@ def make_handler(application):
                 if target.suffix == ".js":
                     kind = "text/javascript"
                 return self.respond(target.read_bytes(), content_type=kind + ("; charset=utf-8" if kind.startswith("text/") else ""))
+            except ConflictError as error:
+                self.respond({"error": str(error)}, 409)
             except (KeyError, FileNotFoundError) as error:
                 self.respond({"error": str(error)}, 404)
             except (ValueError, FileExistsError, zipfile_error()) as error:
@@ -389,7 +454,7 @@ def make_handler(application):
                 writer.writerow({key: csv_safe(json.dumps(record, ensure_ascii=False) if key == "raw_json" else record.get(key)) for key in fields})
             return self.respond("\ufeff" + output.getvalue(), content_type="text/csv; charset=utf-8", headers={"Content-Disposition": f'attachment; filename="ugv-{sid[:8]}.csv"'})
 
-        do_GET = do_HEAD = do_POST = do_PUT = do_PATCH = dispatch
+        do_GET = do_HEAD = do_POST = do_PUT = do_PATCH = do_DELETE = dispatch
 
     return Handler
 

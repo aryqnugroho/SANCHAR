@@ -231,3 +231,130 @@ class SpatialAndMapTest(unittest.TestCase):
             app.close()
             server.shutdown()
             server.server_close()
+
+    def test_hardware_detection_states_for_microsd_and_ugv_gps(self):
+        sid_not_detected = self._import_jsonl([
+            {"record_type": "sd_status", "ugv_id": "UGV-01", "ugv_boot_id": "B1", "rx_uptime_ms": 1000, "sd_ready": False, "storage_mode": "FULL_LOG", "sd_queue_dropped": 5, "sd_write_errors": 0},
+            {"record_type": "ugv_gps", "ugv_id": "UGV-01", "ugv_boot_id": "B1", "rx_uptime_ms": 1200, "gps_ready": True, "gps_baud": 9600, "gps_rx_gpio": 16, "gps_tx_gpio": 15, "fix_valid": False, "fix_type": "NO_FIX", "gps_rx_bytes": 0, "gps_nmea_ok": 0, "gps_checksum_err": 0, "position_source": "NEO-M8N"},
+        ], "hw_not_detected")
+        s1 = summarize(self.store, sid_not_detected)
+        self.assertEqual(s1["hardware"]["microsd"]["state"], "NOT_DETECTED")
+        self.assertFalse(s1["hardware"]["microsd"]["detected"])
+        self.assertEqual(s1["hardware"]["ugv_gps"]["state"], "NOT_DETECTED")
+        self.assertFalse(s1["hardware"]["ugv_gps"]["detected"])
+        self.assertEqual(s1["spatial"]["ugvs"][0]["gps_state"], "NOT_DETECTED")
+
+        sid_searching = self._import_jsonl([
+            {"record_type": "sd_status", "ugv_id": "UGV-01", "ugv_boot_id": "B2", "rx_uptime_ms": 1000, "sd_ready": True, "storage_mode": "FULL_LOG", "sd_queue_dropped": 0, "sd_write_errors": 0},
+            {"record_type": "ugv_gps", "ugv_id": "UGV-01", "ugv_boot_id": "B2", "rx_uptime_ms": 1200, "gps_ready": True, "gps_baud": 9600, "gps_rx_gpio": 16, "gps_tx_gpio": 15, "fix_valid": False, "fix_type": "NO_FIX", "gps_rx_bytes": 512, "gps_nmea_ok": 8, "gps_checksum_err": 0, "position_source": "NEO-M8N"},
+        ], "hw_searching")
+        s2 = summarize(self.store, sid_searching)
+        self.assertEqual(s2["hardware"]["microsd"]["state"], "CONNECTED")
+        self.assertTrue(s2["hardware"]["microsd"]["detected"])
+        self.assertEqual(s2["hardware"]["ugv_gps"]["state"], "SEARCHING")
+        self.assertTrue(s2["hardware"]["ugv_gps"]["detected"])
+
+        sid_invalid_uart = self._import_jsonl([
+            {"record_type": "ugv_gps", "ugv_id": "UGV-01", "ugv_boot_id": "B3", "rx_uptime_ms": 1200, "gps_ready": True, "gps_baud": 9600, "fix_valid": False, "gps_rx_bytes": 240, "gps_nmea_ok": 0, "gps_checksum_err": 4},
+        ], "hw_invalid_uart")
+        s3 = summarize(self.store, sid_invalid_uart)
+        self.assertEqual(s3["hardware"]["microsd"]["state"], "NOT_MEASURED")
+        self.assertEqual(s3["hardware"]["ugv_gps"]["state"], "UART_INVALID")
+
+        sid_fix = self._import_jsonl([
+            {"record_type": "ugv_gps", "ugv_id": "UGV-01", "ugv_boot_id": "B4", "rx_uptime_ms": 2000, "gps_ready": True, "gps_baud": 9600, "fix_valid": True, "fix_type": "3D", "latitude_deg": -7.2766, "longitude_deg": 112.7947, "satellites_used": 9, "gps_rx_bytes": 1800, "gps_nmea_ok": 24},
+        ], "hw_fix")
+        s4 = summarize(self.store, sid_fix)
+        self.assertEqual(s4["hardware"]["ugv_gps"]["state"], "FIX")
+        self.assertTrue(s4["hardware"]["ugv_gps"]["detected"])
+        self.assertIn("3D", s4["hardware"]["ugv_gps"]["label"])
+
+    def test_session_rename_and_safe_delete_with_dismissal_and_managed_files(self):
+        managed_dir = self.settings.results / "run_managed_01"
+        managed_dir.mkdir(parents=True, exist_ok=True)
+        (managed_dir / "telemetry.csv").write_text("record_type,node_id,boot_id,ugv_boot_id,status,seq,packet_bytes,rx_uptime_ms\n", encoding="utf-8")
+        (managed_dir / "serial_raw.jsonl").write_text(
+            json.dumps({"line": 'TELEMETRY_JSON:{"record_type":"udp_rx","node_id":1,"boot_id":"b1","ugv_boot_id":"U1","status":"ACCEPTED","seq":1,"packet_bytes":64,"rx_uptime_ms":1000}'}) + "\n",
+            encoding="utf-8",
+        )
+        sid_managed = self.imports.index_directory(managed_dir, "Sesi Managed")
+
+        external_dir = self.root / "external_logs"
+        external_dir.mkdir(parents=True, exist_ok=True)
+        (external_dir / "telemetry_0001.jsonl").write_text(
+            json.dumps({"record_type": "udp_rx", "node_id": 2, "boot_id": "b2", "ugv_boot_id": "U2", "status": "ACCEPTED", "seq": 1, "packet_bytes": 64, "rx_uptime_ms": 1000}) + "\n",
+            encoding="utf-8",
+        )
+        sid_external = self.imports.index_directory(external_dir, "Sesi External")
+
+        app = Application(self.settings)
+        sid_live = app.store.create_session("Sesi Live", self.settings.results / "run_live_01", mode="live", status="recording")
+        server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app))
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            base = f"http://127.0.0.1:{server.server_port}"
+            with urllib.request.urlopen(f"{base}/api/sessions") as resp:
+                listed = {s["id"]: s for s in json.loads(resp.read().decode())}
+                self.assertTrue(listed[sid_managed]["can_delete_files"])
+                self.assertFalse(listed[sid_external]["can_delete_files"])
+
+            # Rename valid and reject blank name.
+            req_rename = urllib.request.Request(f"{base}/api/sessions/{sid_external}", data=json.dumps({"name": "Uji Lapangan PENS"}).encode(), method="PATCH", headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(req_rename) as resp:
+                self.assertEqual(json.loads(resp.read().decode())["name"], "Uji Lapangan PENS")
+
+            req_blank = urllib.request.Request(f"{base}/api/sessions/{sid_external}", data=json.dumps({"name": "   "}).encode(), method="PATCH", headers={"Content-Type": "application/json"})
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(req_blank)
+            self.assertEqual(ctx.exception.code, 400)
+            ctx.exception.close()
+
+            # Deleting active recording must return 409.
+            req_live_del = urllib.request.Request(f"{base}/api/sessions/{sid_live}", method="DELETE")
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(req_live_del)
+            self.assertEqual(ctx.exception.code, 409)
+            ctx.exception.close()
+
+            # Delete external session (even with delete_files=true) keeps external_dir intact & dismisses re-scan.
+            req_ext_del = urllib.request.Request(f"{base}/api/sessions/{sid_external}", data=json.dumps({"delete_files": True}).encode(), method="DELETE", headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(req_ext_del) as resp:
+                res = json.loads(resp.read().decode())
+                self.assertTrue(res["deleted"])
+                self.assertFalse(res["files_deleted"])
+            self.assertTrue(external_dir.exists())
+
+            # Delete managed session index-only first -> preserved on disk and ignored on scan().
+            req_idx_del = urllib.request.Request(f"{base}/api/sessions/{sid_managed}", method="DELETE")
+            with urllib.request.urlopen(req_idx_del) as resp:
+                res = json.loads(resp.read().decode())
+                self.assertTrue(res["deleted"])
+                self.assertFalse(res["files_deleted"])
+            self.assertTrue(managed_dir.exists())
+            req_scan = urllib.request.Request(f"{base}/api/repository/scan", data=b"{}", method="POST", headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(req_scan) as resp:
+                scan_job = json.loads(resp.read().decode())
+            import time
+            for _ in range(30):
+                with urllib.request.urlopen(f"{base}/api/jobs/{scan_job['id']}") as resp:
+                    status = json.loads(resp.read().decode())["status"]
+                    if status in {"completed", "failed"}:
+                        self.assertEqual(status, "completed")
+                        break
+                time.sleep(0.05)
+            self.assertFalse(any(s["id"] == sid_managed for s in app.store.sessions()))
+            self.assertFalse(any(s["source_path"] == str(managed_dir) for s in app.store.sessions()))
+
+            # Re-importing explicitly clears dismissal; deleting with delete_files=true removes managed folder.
+            sid_reimported = app.imports.index_directory(managed_dir, "Sesi Managed Ulang")
+            req_disk_del = urllib.request.Request(f"{base}/api/sessions/{sid_reimported}", data=json.dumps({"delete_files": True}).encode(), method="DELETE", headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(req_disk_del) as resp:
+                res = json.loads(resp.read().decode())
+                self.assertTrue(res["deleted"])
+                self.assertTrue(res["files_deleted"])
+            self.assertFalse(managed_dir.exists())
+        finally:
+            app.close()
+            server.shutdown()
+            server.server_close()

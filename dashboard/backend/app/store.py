@@ -43,6 +43,12 @@ class Store:
                     id INTEGER PRIMARY KEY, session_id TEXT REFERENCES sessions(id) ON DELETE CASCADE,
                     severity TEXT, source_file TEXT, row_index INTEGER, message TEXT
                 );
+                CREATE TABLE IF NOT EXISTS dismissed_sources (
+                    id INTEGER PRIMARY KEY,
+                    source_path TEXT UNIQUE,
+                    fingerprint TEXT,
+                    dismissed_at TEXT
+                );
                 CREATE INDEX IF NOT EXISTS idx_records_time ON records(session_id,ugv_boot,rx_ms);
                 CREATE INDEX IF NOT EXISTS idx_records_type ON records(session_id,record_type,node_id);
                 CREATE INDEX IF NOT EXISTS idx_provenance_record ON provenance(record_id);
@@ -192,3 +198,49 @@ class Store:
     def delete_index(self, session_id):
         with self.connect() as db:
             db.execute("DELETE FROM sessions WHERE id=?", (session_id,))
+
+    def dismiss_source(self, source_path, fingerprint=None):
+        if not source_path:
+            return
+        with self.connect() as db:
+            db.execute(
+                "INSERT OR REPLACE INTO dismissed_sources(source_path,fingerprint,dismissed_at) VALUES(?,?,?)",
+                (str(source_path), fingerprint, local_timestamp()),
+            )
+
+    def is_dismissed(self, source_path=None, fingerprint=None):
+        clauses, args = [], []
+        if source_path:
+            clauses.append("source_path=?")
+            args.append(str(source_path))
+        if fingerprint:
+            clauses.append("fingerprint=?")
+            args.append(fingerprint)
+        if not clauses:
+            return False
+        with self.connect() as db:
+            row = db.execute(f"SELECT 1 FROM dismissed_sources WHERE {' OR '.join(clauses)} LIMIT 1", args).fetchone()
+        return row is not None
+
+    def undismiss_source(self, source_path=None, fingerprint=None):
+        clauses, args = [], []
+        if source_path:
+            clauses.append("source_path=?")
+            args.append(str(source_path))
+        if fingerprint:
+            clauses.append("fingerprint=?")
+            args.append(fingerprint)
+        if not clauses:
+            return
+        with self.connect() as db:
+            db.execute(f"DELETE FROM dismissed_sources WHERE {' OR '.join(clauses)}", args)
+
+    def source_path_refcount(self, source_path, exclude_session_id=None):
+        if not source_path:
+            return 0
+        with self.connect() as db:
+            if exclude_session_id:
+                row = db.execute("SELECT COUNT(*) FROM sessions WHERE source_path=? AND id<>?", (str(source_path), exclude_session_id)).fetchone()
+            else:
+                row = db.execute("SELECT COUNT(*) FROM sessions WHERE source_path=?", (str(source_path),)).fetchone()
+        return int(row[0]) if row else 0
