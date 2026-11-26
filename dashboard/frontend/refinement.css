@@ -402,7 +402,10 @@
   .map-device-info { flex: 1; min-width: 0; }
   .map-device-title { font-size: 12px; font-weight: 600; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: flex; align-items: center; gap: 6px; }
   .map-device-meta { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
-  .map-quick-pin { width: 30px; height: 30px; min-height: 30px; font-weight: 600; font-size: 14px; }
+  .map-row-actions { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
+  .map-quick-pin, .map-quick-delete { width: 30px; height: 30px; min-height: 30px; font-weight: 600; font-size: 14px; }
+  .map-quick-delete { color: var(--muted); }
+  .map-quick-delete:hover, .map-quick-delete:focus-visible { color: var(--danger); background: var(--danger-soft); border-color: var(--danger-border); }
   .map-legend { margin-top: auto; border-top: 1px solid var(--line); padding: 10px 14px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; font-size: 11px; color: var(--muted); }
   .map-legend > span { display: inline-flex; align-items: center; gap: 6px; }
   .leg-swatch { display: inline-block; width: 16px; height: 0; border-top: 2.5px solid var(--ink); }
@@ -415,9 +418,12 @@
   .pin-form-grid { display: grid; gap: 10px; }
   .pin-form-row { border: 1px solid var(--line); border-radius: var(--radius); padding: 12px; background: var(--surface-subtle); }
   .pin-form-row.is-focused { border-color: var(--olive); }
-  .pin-form-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+  .pin-form-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+  .pin-form-title { display: flex; align-items: center; gap: 10px; min-width: 0; }
   .pin-form-head strong { display: block; font-size: 12px; color: var(--ink); }
   .pin-form-head span { display: block; font-size: 11px; color: var(--muted); }
+  .pin-row-clear { flex-shrink: 0; }
+  .pin-row-clear:hover, .pin-row-clear:focus-visible { color: var(--danger); background: var(--danger-soft); border-color: var(--danger-border); }
   .pin-form-inputs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
   .pin-form-inputs label { margin-bottom: 0; }
   .pin-form-inputs input { min-height: 34px; padding: 6px 9px; font-size: 12px; width: 100%; }

@@ -187,7 +187,11 @@ function renderHeader() {
   const statusEl = active
     ? `<span class="mp-status is-live" title="${esc(S.live.message || 'Tersambung')}"><span class="dot live-pulse"></span><span>${esc(S.live.device_role || 'LIVE')}</span><span class="mp-count numeric">${num(S.live.records)}</span></span>`
     : `<span class="mp-status" title="UART offline — arsip pengujian tetap dapat ditinjau"><span class="dot"></span><span>Offline</span></span>`;
-  const portOptions = `<option value="">${S.ports.length ? 'Auto COM' : '0 port COM (tekan R)'}</option>${S.ports.map(p=>`<option value="${esc(p.device)}" ${S.form.port===p.device?'selected':''}>${esc(p.device)}${p.description?' · '+esc(p.description):''}</option>`).join('')}`;
+  const activePort = active ? (S.live.port || '') : S.form.port;
+  const activeExtraOption = active && activePort && !S.ports.some(p => p.device === activePort)
+    ? `<option value="${esc(activePort)}" selected>${esc(activePort)} · Aktif</option>`
+    : '';
+  const portOptions = `${activeExtraOption}<option value="">${S.ports.length ? 'Auto COM' : '0 port COM (tekan R)'}</option>${S.ports.map(p=>`<option value="${esc(p.device)}" ${activePort===p.device?'selected':''}>${esc(p.device)}${p.description?' · '+esc(p.description):''}</option>`).join('')}`;
   const topnavHtml = mobile ? '' : `<div class="topnav-wrap"><nav class="topnav-bar" aria-label="Navigasi utama"><div class="topnav-group topnav-primary">${PRIMARY_NAV.map(([id,label])=>`<button type="button" class="topnav-item ${S.view===id?'active':''}" data-view="${id}" ${S.view===id?'aria-current="page"':''}><span>${label}</span>${id==='overview'&&active?'<span class="dot nav-dot live-pulse"></span>':''}</button>`).join('')}</div><div class="topnav-group topnav-secondary" aria-label="Sesi, inspeksi, dan referensi">${SECONDARY_NAV.map(([id,label])=>`<button type="button" class="topnav-item ${S.view===id?'active':''}" data-view="${id}" title="${esc(titles[id])}" ${S.view===id?'aria-current="page"':''}><span>${label}</span></button>`).join('')}</div><span class="topnav-indicator" aria-hidden="true"></span></nav></div>`;
   const disconnectBtn = `<button type="button" class="btn small danger mp-connect-btn ${S.disconnectArmed?'is-armed':''}" data-action="stop-capture" aria-label="${S.disconnectArmed?'Konfirmasi hentikan perekaman serial UART':'Putuskan serial UART'}">${icon('stop')}<span>${S.disconnectArmed?'Konfirmasi putus?':'Disconnect'}</span></button>`;
   const connectBtn = `<button type="submit" class="btn small primary mp-connect-btn" aria-label="Hubungkan serial UART">${icon('play')}<span>Connect</span></button>`;
@@ -373,7 +377,7 @@ function realLinkSchematic() {
           <div class="link-sik-metrics numeric">
             <span>PDR ${finite(sikOv.pdr?.value)?fmtPct(sikOv.pdr.value,1):'N/A'}</span>
             <span>PLR ${finite(sikOv.plr?.value)?fmtPct(sikOv.plr.value,1):'N/A'}</span>
-            <span>${finite(sikOv.throughput?.value)?fmtBitrateText(sikOv.throughput.value):(finite(sikOv.ugv_tx_throughput_bps)?fmtBitrateText(sikOv.ugv_tx_throughput_bps)+' TX':'Throughput N/A')}</span>
+            <span>${sikOv.total_rx_frames > 0 && finite(sikOv.throughput?.value)?fmtBitrateText(sikOv.throughput.value):(finite(sikOv.ugv_tx_throughput_bps)?fmtBitrateText(sikOv.ugv_tx_throughput_bps)+' TX':(finite(sikOv.throughput?.value)?fmtBitrateText(sikOv.throughput.value):'Throughput N/A'))}</span>
             <span>${(sik.rssi?.latest?.valid)?`RSSI ${finite(sik.rssi.latest.ugv_rssi_dbm)?num(sik.rssi.latest.ugv_rssi_dbm,0):'—'}/${finite(sik.rssi.latest.uav_rssi_dbm)?num(sik.rssi.latest.uav_rssi_dbm,0):'—'} dBm`:`CRC err ${num(sikOv.crc_errors??0)}`}</span>
           </div>
           <button type="button" class="link-bridge-jump" data-monitor-tab="qos">QoS SiK ${icon('arrow')}</button>
@@ -407,7 +411,7 @@ function qosDualPanel() {
     ['Status link SiK',badge(sikLink.state||'NOT MEASURED',linkTone(sikLink.state),sikLink.state==='CONNECTED')],
     ['Frame unik / expected',sikOv.expected?`${num(sikOv.unique_rx)} / ${num(sikOv.expected)} (${num(sikOv.node_frames)} node · ${num(sikOv.hb_frames)} hb)`:'N/A'],
     ['PDR / PLR SiK',finite(sikOv.pdr?.value)?`${fmtPct(sikOv.pdr.value,2)} / ${fmtPct(sikOv.plr.value,2)}`:'NOT MEASURED'],
-    ['Throughput SiK',fmtBitrateText(sikOv.throughput?.value)],
+    ['Throughput SiK',sikOv.total_rx_frames > 0 ? fmtBitrateText(sikOv.throughput?.value) : (finite(sikOv.ugv_tx_throughput_bps) ? `${fmtBitrateText(sikOv.ugv_tx_throughput_bps)} (UGV TX)` : fmtBitrateText(sikOv.throughput?.value))],
     ['SiK RSSI (UGV / UAV)',sikRssi.valid?`${finite(sikRssi.ugv_rssi_dbm)?num(sikRssi.ugv_rssi_dbm,1)+' dBm':'N/A'} / ${finite(sikRssi.uav_rssi_dbm)?num(sikRssi.uav_rssi_dbm,1)+' dBm':'N/A'}`:'N/A'],
     ['Noise / SNR SiK',finite(sikRssi.noise_dbm)||finite(sikRssi.snr_db)?`${finite(sikRssi.noise_dbm)?num(sikRssi.noise_dbm,1)+' dBm':'N/A'} / ${finite(sikRssi.snr_db)?num(sikRssi.snr_db,1)+' dB':'N/A'}`:'N/A'],
     ['IAT mean / Jitter',finite(sikOv.iat_mean_ms)?`${num(sikOv.iat_mean_ms,1)} ms / ${fmtUnit(sikOv.iat_jitter_mean_ms,1,'ms')}`:'N/A'],
@@ -918,7 +922,7 @@ function render() {
   else if(!S.summary)content=heading('Workspace pengujian','Sambungkan UART di kiri atas header atau buka hasil pengujian yang telah direkam.')+`<section class="card">${empty('Belum ada pengujian untuk ditampilkan','Sambungkan port COM di header, impor file log, atau pindai hasil pengujian di results/.','overview',button('Pilih port COM','go-live','play','primary')+button('Pindai results/','scan','refresh'))}</section>`+recordingSummarySection();
   else content=({overview,connectivity:connectivityView,qos:qosView,telemetry:telemetryView,latest:latestView,events:eventsView,data:dataView}[S.view]||overview)();
   if(!chartDrag)patchHTML($('#main'),content);
-  if(!chartDrag&&S.view==='overview'&&S.summary){mountMaps(S.summary,{onSavePin:saveSinglePin});}
+  if(!chartDrag&&S.view==='overview'&&S.summary){mountMaps(S.summary,{onSavePin:saveSinglePin,onDeletePin:deleteSinglePin});}
   if(!chartDrag&&S.view==='methodology'){requestAnimationFrame(syncDocsScrollSpy);}
   if(id){const restore=document.getElementById(id);if(restore&&!restore.disabled){restore.focus({preventScroll:true});try{restore.setSelectionRange(start,end);}catch{}}}
 }
@@ -932,6 +936,13 @@ async function saveSinglePin(key, pin) {
   const existing={...(S.summary?.spatial?.manual_pins||{})};
   existing[key]={...pin,source:'USER PROVIDED'};
   await saveMapPins(existing,`Pin ${key} diperbarui di peta (USER PROVIDED).`);
+}
+async function deleteSinglePin(key) {
+  if(!S.id||!key)return;
+  const existing={...(S.summary?.spatial?.manual_pins||{})};
+  if(!(key in existing))return;
+  delete existing[key];
+  await saveMapPins(existing,`Pin manual ${key} dihapus.`);
 }
 async function loadRecords() {
   if(!S.id||!['data','events'].includes(S.view))return;
@@ -1044,7 +1055,7 @@ document.addEventListener('click',async event=>{
   if(S.mpOptionsOpen && popover && !event.target.closest('#mp-options-popover,[data-action="mp-options"]')){
     S.mpOptionsOpen=false;renderMpPopover();renderHeader();
   }
-  const target=event.target.closest('[data-action],[data-view],[data-monitor-tab],[data-session],[data-record-index],[data-node-tab],[data-node-detail],[data-jump-node],[data-snapshot],[data-doc-jump],[data-map-focus],[data-map-pick],[data-map-pick-cancel],[data-map-fit],[data-pin-preset]');
+  const target=event.target.closest('[data-action],[data-view],[data-monitor-tab],[data-session],[data-record-index],[data-node-tab],[data-node-detail],[data-jump-node],[data-snapshot],[data-doc-jump],[data-map-focus],[data-map-pick],[data-map-pick-cancel],[data-map-fit],[data-map-pin-delete],[data-pin-clear-row],[data-pin-preset]');
   if(!target||target.disabled)return;
   try{
     if(target.dataset.view){S.mpOptionsOpen=false;renderMpPopover();return navigate(target.dataset.view);}
@@ -1072,6 +1083,17 @@ document.addEventListener('click',async event=>{
     if(target.dataset.mapPick){$('#modal').open&&$('#modal').close();startPickOnMap(target.dataset.mapPick);toast('Klik lokasi di peta untuk menandai perangkat.');return;}
     if(target.dataset.mapPickCancel)return cancelPickOnMap();
     if(target.dataset.mapFit&&!target.closest('#sanchar-map-stage'))return fitMapToSession();
+    if(target.dataset.mapPinDelete)return deleteSinglePin(target.dataset.mapPinDelete);
+    if(target.dataset.pinClearRow){
+      const key=target.dataset.pinClearRow;
+      const row=document.querySelector(`[data-pin-row="${CSS.escape(key)}"]`);
+      if(row){
+        const latEl=row.querySelector('[data-pin-lat]'),lonEl=row.querySelector('[data-pin-lon]'),noteEl=row.querySelector('[data-pin-note]');
+        if(latEl)latEl.value='';if(lonEl)lonEl.value='';if(noteEl)noteEl.value='';
+        toast(`Isian pin ${key} dikosongkan. Klik Simpan pin peta untuk menerapkan.`);
+      }
+      return;
+    }
     if(target.dataset.pinPreset){
       const demo={ugv_1:[-6.914744,107.609810,'Pos Basecamp UGV 1'],node_1:[-6.914410,107.610280,'Struktur Gedung (SHM)'],node_2:[-6.915120,107.610360,'Area Lereng (Stability)'],node_3:[-6.915050,107.609210,'Sektor Reruntuhan (Victim)'],uav_1:[-6.914180,107.609550,'Hover Patrol UAV 1']};
       document.querySelectorAll('[data-pin-row]').forEach(row=>{

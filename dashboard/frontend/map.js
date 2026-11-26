@@ -1,5 +1,6 @@
 // Interactive Web Mercator Cluster Map (Node 1/2/3 · UGV · UAV) with local tile proxy + Offline Grid fallback.
 import {deviceLogo, deviceMeta} from './icons.js';
+import {patchHTML} from './ui.js';
 
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const finite = v => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
@@ -64,6 +65,7 @@ const M = {
   zoom: DEFAULT_CENTER.zoom,
   userMoved: false,
   selectedKey: null,
+  renderedInspectorKey: null,
   pickTarget: null,
   offlineTilesSeen: false,
   summary: null,
@@ -85,7 +87,7 @@ function resolveDevices(summary) {
       : (pin ? {lat: pin.lat, lon: pin.lon, note: pin.note, sourceKind: 'USER PROVIDED', sourceLabel: 'PIN MANUAL'} : null);
     list.push({
       key, kind: 'ugv', id: ugv.id, label: ugv.label, subtitle: 'Gateway Kluster · SoftAP',
-      pos, trajectory: ugv.trajectory || [], status: ugv.has_gnss ? 'available' : 'neutral',
+      pos, hasManualPin: Boolean(pin), trajectory: ugv.trajectory || [], status: ugv.has_gnss ? 'available' : 'neutral',
       gnssPresent: ugv.gnss_present, linkState: 'AP HOST', raw: ugv,
     });
   }
@@ -98,7 +100,7 @@ function resolveDevices(summary) {
       : (pin ? {lat: pin.lat, lon: pin.lon, note: pin.note, sourceKind: 'USER PROVIDED', sourceLabel: 'PIN MANUAL'} : null);
     list.push({
       key, kind: 'uav', id: uav.id, label: uav.label, subtitle: 'Aerial Relay · SiK Radio 433 MHz RX',
-      pos, trajectory: uav.trajectory || [],
+      pos, hasManualPin: Boolean(pin), trajectory: uav.trajectory || [],
       status: uav.link_state === 'CONNECTED' ? 'available' : uav.link_state === 'DEGRADED' ? 'stale' : uav.link_state === 'DISCONNECTED' ? 'disconnected' : (uav.has_gnss ? 'available' : 'neutral'),
       gnssPresent: uav.gnss_present, linkState: uav.link_state || 'NOT MEASURED', distanceToUgvM: uav.distance_to_ugv_m, raw: uav,
     });
@@ -115,7 +117,7 @@ function resolveDevices(summary) {
       : (node.link_state === 'DISCONNECTED' ? 'disconnected' : 'neutral');
     list.push({
       key, kind: 'node', id: node.node_id, label: `${meta.code} · ${node.node_name}`, subtitle: meta.title,
-      pos, trajectory: [], status, gnssPresent: node.gnss_present,
+      pos, hasManualPin: Boolean(pin), trajectory: [], status, gnssPresent: node.gnss_present,
       linkState: node.link_state, dataState: node.data_state, rssiDbm: node.rssi_valid ? node.rssi_dbm : null,
       distanceToUgvM: node.distance_to_ugv_m, nodeState: stateByNode[node.node_id], raw: node,
     });
@@ -303,7 +305,7 @@ function buildInspector(device, primaryUgv) {
     ? haversineMeters(pos.lat, pos.lon, primaryUgv.pos.lat, primaryUgv.pos.lon)
     : device.distanceToUgvM;
   const feats = formatMetricSummary(device.nodeState);
-  return `<div class="map-inspector" role="dialog" aria-label="Detail ${esc(device.label)}">
+  return `<div class="map-inspector" id="map-inspector-${esc(device.key)}" role="dialog" aria-label="Detail ${esc(device.label)}">
     <div class="map-inspector-head">
       <div class="map-inspector-title">
         ${deviceLogo(device.kind, device.id, {size: 34, compact: true, status: device.status, manual: pos?.sourceKind === 'USER PROVIDED'})}
@@ -336,6 +338,7 @@ function buildInspector(device, primaryUgv) {
     <div class="map-inspector-actions">
       <button class="btn small" data-map-pick="${esc(device.key)}">Pilih titik di peta</button>
       <button class="btn small" data-action="map-pin-modal" data-pin-key="${esc(device.key)}">Edit koordinat</button>
+      ${device.hasManualPin ? `<button class="btn small danger" data-map-pin-delete="${esc(device.key)}" aria-label="Hapus pin manual ${esc(device.label)}">Hapus pin</button>` : ''}
     </div>
   </div>`;
 }
@@ -348,7 +351,7 @@ function renderDock(dock, devices, primaryUgv) {
         <button class="btn small" data-map-pick-cancel="true">Batal</button>
       </div>`
     : '';
-  dock.innerHTML = `${pickBanner}
+  patchHTML(dock, `${pickBanner}
     <div class="map-dock-head">
       <strong>Perangkat Cluster (${devices.filter(d => d.pos).length}/${devices.length} terpetakan)</strong>
       <button class="btn small subtle" data-map-fit="true">Pusatkan</button>
@@ -359,7 +362,7 @@ function renderDock(dock, devices, primaryUgv) {
           ? haversineMeters(d.pos.lat, d.pos.lon, primaryUgv.pos.lat, primaryUgv.pos.lon)
           : d.distanceToUgvM;
         const active = M.selectedKey === d.key;
-        return `<div class="map-device-row ${active ? 'is-selected' : ''}">
+        return `<div class="map-device-row ${active ? 'is-selected' : ''}" id="map-dock-${esc(d.key)}">
           <button class="map-device-btn" data-map-focus="${esc(d.key)}">
             ${deviceLogo(d.kind, d.id, {size: 36, compact: true, status: d.status, manual: d.pos?.sourceKind === 'USER PROVIDED'})}
             <div class="map-device-info">
@@ -374,7 +377,10 @@ function renderDock(dock, devices, primaryUgv) {
               ${d.pos ? (d.pos.sourceKind === 'MEASURED' ? 'GPS' : 'PIN') : 'N/A'}
             </span>
           </button>
-          <button class="icon-button map-quick-pin" title="Tandai ${esc(d.label)} di peta" aria-label="Tandai ${esc(d.label)} di peta" data-map-pick="${esc(d.key)}">+</button>
+          <div class="map-row-actions">
+            <button class="icon-button map-quick-pin" title="Tandai ${esc(d.label)} di peta" aria-label="Tandai ${esc(d.label)} di peta" data-map-pick="${esc(d.key)}">+</button>
+            ${d.hasManualPin ? `<button class="icon-button map-quick-delete" title="Hapus pin ${esc(d.label)}" aria-label="Hapus pin ${esc(d.label)}" data-map-pin-delete="${esc(d.key)}">&times;</button>` : ''}
+          </div>
         </div>`;
       }).join('')}
     </div>
@@ -383,7 +389,7 @@ function renderDock(dock, devices, primaryUgv) {
       <span><i class="leg-swatch dashed-blue"></i> Lintasan UAV</span>
       <span><i class="leg-swatch link"></i> Tautan Node–UGV</span>
       <span><i class="leg-swatch pin"></i> Pin USER PROVIDED</span>
-    </div>`;
+    </div>`);
 }
 
 function initStage(stage) {
@@ -507,6 +513,7 @@ export function mountMaps(summary, callbacks = {}) {
     M.sessionId = sid;
     M.userMoved = false;
     M.selectedKey = null;
+    M.renderedInspectorKey = null;
     M.pickTarget = null;
     M.offlineTilesSeen = false;
     fitToDevices(devices, stage.clientWidth || 720, stage.clientHeight || 400);
@@ -642,19 +649,19 @@ export function mountMaps(summary, callbacks = {}) {
       svg.innerHTML = paths;
     }
 
-    // Draw interactive device markers.
+    // Draw interactive device markers in-place to avoid destroying click/hover state during live updates.
     const markersLayer = stage.querySelector('.map-markers');
     if (markersLayer) {
-      markersLayer.innerHTML = activeDevices.filter(d => d.pos).map(d => {
+      patchHTML(markersLayer, activeDevices.filter(d => d.pos).map(d => {
         const pt = project(d.pos.lat, d.pos.lon, width, height);
         const manual = d.pos.sourceKind === 'USER PROVIDED';
         const selected = M.selectedKey === d.key;
         const shortName = d.kind === 'node' ? `${deviceMeta('node', d.id).code} ${deviceMeta('node', d.id).name}` : d.label;
-        return `<button class="map-marker ${selected ? 'is-selected' : ''} ${manual ? 'is-manual' : ''}" data-map-select="${esc(d.key)}" style="left:${pt.x.toFixed(1)}px;top:${pt.y.toFixed(1)}px" aria-label="${esc(d.label)}: ${esc(d.pos.sourceLabel)}">
+        return `<button id="map-marker-${esc(d.key)}" class="map-marker ${selected ? 'is-selected' : ''} ${manual ? 'is-manual' : ''}" data-map-select="${esc(d.key)}" style="left:${pt.x.toFixed(1)}px;top:${pt.y.toFixed(1)}px" aria-label="${esc(d.label)}: ${esc(d.pos.sourceLabel)}">
           ${deviceLogo(d.kind, d.id, {size: 40, compact: true, headingDeg: d.pos.course_deg, status: d.status, manual})}
           <span class="map-marker-tag">${esc(shortName)}${manual ? ' · PIN' : ''}</span>
         </button>`;
-      }).join('');
+      }).join(''));
     }
 
     // Update scale bar, coordinates, and empty GNSS hint.
@@ -684,7 +691,20 @@ export function mountMaps(summary, callbacks = {}) {
     const slot = stage.querySelector('.map-inspector-slot');
     if (slot) {
       const sel = activeDevices.find(d => d.key === M.selectedKey);
-      slot.innerHTML = sel ? buildInspector(sel, primaryUgv) : '';
+      if (!sel) {
+        if (M.renderedInspectorKey !== null || slot.childNodes.length) {
+          slot.innerHTML = '';
+          M.renderedInspectorKey = null;
+        }
+      } else {
+        const html = buildInspector(sel, primaryUgv);
+        if (M.renderedInspectorKey !== sel.key || !slot.querySelector('.map-inspector')) {
+          slot.innerHTML = html;
+          M.renderedInspectorKey = sel.key;
+        } else {
+          patchHTML(slot, html);
+        }
+      }
     }
 
     renderDock(dock, activeDevices, primaryUgv);
@@ -746,8 +766,11 @@ export function buildPinModalHtml(summary, focusKey = null) {
         const cur = pins[d.key] || {};
         return `<div class="pin-form-row ${focusKey === d.key ? 'is-focused' : ''}" data-pin-row="${esc(d.key)}">
           <div class="pin-form-head">
-            ${deviceLogo(d.kind, d.id, {size: 30, compact: true, status: d.status})}
-            <div><strong>${esc(d.label)}</strong><span>${d.pos?.sourceKind === 'MEASURED' ? 'GPS aktif (override opsional)' : 'Belum ada fix GPS'}</span></div>
+            <div class="pin-form-title">
+              ${deviceLogo(d.kind, d.id, {size: 30, compact: true, status: d.status})}
+              <div><strong>${esc(d.label)}</strong><span>${d.pos?.sourceKind === 'MEASURED' ? 'GPS aktif (override opsional)' : 'Belum ada fix GPS'}</span></div>
+            </div>
+            <button type="button" class="btn small subtle pin-row-clear" data-pin-clear-row="${esc(d.key)}" aria-label="Hapus pin ${esc(d.label)}">Hapus pin</button>
           </div>
           <div class="pin-form-inputs">
             <label>Latitude<input type="number" step="0.000001" min="-90" max="90" data-pin-lat="${esc(d.key)}" placeholder="-6.914744" value="${cur.lat ?? ''}"></label>
