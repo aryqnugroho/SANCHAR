@@ -558,19 +558,21 @@ SiKForwarderState sikState;
 namespace GpsConfig {
 
     constexpr uint32_t UART_BAUD = 9600;
-    constexpr int RX_PIN = 16;   // ESP32-S3 GPIO16 <- NEO-M8N TX
-    constexpr int TX_PIN = 15;   // ESP32-S3 GPIO15 -> NEO-M8N RX
+    constexpr int RX_PIN = 16;   // ESP32-S3 GPIO16 <- GNSS TX
+    constexpr int TX_PIN = 15;   // ESP32-S3 GPIO15 -> GNSS RX
     constexpr size_t RX_BUFFER_BYTES = 1024;
     constexpr uint32_t FIX_TIMEOUT_MS = 5000;
     constexpr size_t MAX_BYTES_PER_POLL = 128;
     constexpr uint32_t EMIT_INTERVAL_FIX_MS = 1000;
     constexpr uint32_t EMIT_INTERVAL_NOFIX_MS = 2000;
-    const char* POSITION_SOURCE = "NEO-M8N";
+    const char* POSITION_SOURCE = "AUTO";
 }
 
 GnssNmeaParser ugvGnssParser(GpsConfig::FIX_TIMEOUT_MS);
 bool ugvGpsReady = false;
 uint32_t lastUgvGpsEmitMs = 0;
+uint32_t ugvGpsProbeMs = 0;
+bool ugvGpsProbeRetried = false;
 
 
 enum class SDRecordType : uint8_t {
@@ -4501,6 +4503,9 @@ void setupUgvGnss() {
 
     ugvGpsReady = true;
     lastUgvGpsEmitMs = millis();
+    ugvGpsProbeMs = lastUgvGpsEmitMs;
+    ugvGpsProbeRetried = false;
+    GnssNmeaParser::sendUbxMonVerPoll(Serial2);
 
     Serial.println();
     Serial.println("===== UGV GNSS RECEIVER (UART2) =====");
@@ -4552,6 +4557,7 @@ void emitUgvGnssRecord(uint32_t nowMs) {
     record["gps_rx_bytes"] = snap.rxBytes;
     record["gps_nmea_ok"] = snap.sentencesOk;
     record["gps_checksum_err"] = snap.checksumErrors;
+    record["gps_module_exact"] = snap.exactModuleDetected;
     if (snap.hasFixAge) {
         record["gps_fix_age_ms"] = snap.fixAgeMs;
     } else {
@@ -4570,6 +4576,12 @@ void runUgvGnss() {
     pollUgvGnss();
 
     const uint32_t nowMs = millis();
+    if (!ugvGpsProbeRetried &&
+        !ugvGnssParser.hasExactModule() &&
+        static_cast<uint32_t>(nowMs - ugvGpsProbeMs) >= 2500UL) {
+        GnssNmeaParser::sendUbxMonVerPoll(Serial2);
+        ugvGpsProbeRetried = true;
+    }
     const GnssSnapshot snap = ugvGnssParser.snapshot(nowMs);
     const uint32_t intervalMs = snap.fixValid
         ? GpsConfig::EMIT_INTERVAL_FIX_MS
@@ -4588,8 +4600,10 @@ void printUgvGnssDiag() {
 
     Serial.println("[GPS_DIAG] BEGIN UGV");
     Serial.printf(
-        "[GPS_DIAG] source=%s uart2_baud=%lu rx_gpio=%d tx_gpio=%d ready=%s\n",
+        "[GPS_DIAG] source=%s detected=%s exact=%s uart2_baud=%lu rx_gpio=%d tx_gpio=%d ready=%s\n",
         GpsConfig::POSITION_SOURCE,
+        snap.detectedModule[0] != '\0' ? snap.detectedModule : "NONE",
+        snap.exactModuleDetected ? "true" : "false",
         static_cast<unsigned long>(GpsConfig::UART_BAUD),
         GpsConfig::RX_PIN,
         GpsConfig::TX_PIN,
@@ -4770,7 +4784,7 @@ void setup() {
     );
 
     Serial.println(
-        "GPS NEO-M8N UART2: 9600 baud (RX=GPIO16, TX=GPIO15)"
+        "GPS UART2 (Auto-Detect): 9600 baud (RX=GPIO16, TX=GPIO15)"
     );
 
     Serial.println("========================================");

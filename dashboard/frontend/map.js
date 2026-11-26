@@ -264,24 +264,24 @@ export function renderMapPanel(summary) {
   const measuredCount = placed.filter(d => d.pos.sourceKind === 'MEASURED').length;
   const manualCount = placed.filter(d => d.pos.sourceKind === 'USER PROVIDED').length;
   const gnssBadge = measuredCount > 0
-    ? `<span class="badge teal"><span class="dot"></span>${measuredCount} GNSS FIX</span>`
+    ? `<span class="badge teal"><span class="dot"></span>${measuredCount} GPS Fix</span>`
     : manualCount > 0
-      ? `<span class="badge amber">${manualCount} PIN MANUAL (USER PROVIDED)</span>`
-      : `<span class="badge gray">GNSS: NOT MEASURED</span>`;
+      ? `<span class="badge amber">${manualCount} Manual Pins</span>`
+      : `<span class="badge gray">No GPS Fix</span>`;
   const provMeta = MAP_PROVIDERS.find(p => p.id === M.provider) || MAP_PROVIDERS[0];
 
   return `<section class="card map-card" aria-label="Peta lokasi cluster">
     <div class="card-header">
       <div>
-        <h2>Peta Lokasi Cluster (Node · UGV · UAV)</h2>
-        <p>Pemantauan spasial perangkat lapangan. Data GPS terukur diprioritaskan; pin manual diberi label <code>USER PROVIDED</code>.</p>
+        <h2>Cluster Map (Node · UGV · UAV)</h2>
+        <p>Measured GPS prioritized; manual pins labeled <code>USER PROVIDED</code>.</p>
       </div>
       <div class="map-header-actions">
         ${gnssBadge}
         <select id="map-provider" class="map-provider-select" aria-label="Pilih sumber peta">
           ${MAP_PROVIDERS.map(p => `<option value="${p.id}" ${M.provider === p.id ? 'selected' : ''}>${esc(p.label)}</option>`).join('')}
         </select>
-        <button class="btn small" data-action="map-pin-modal">Atur Pin Manual</button>
+        <button class="btn small" data-action="map-pin-modal">Manage Pins</button>
       </div>
     </div>
     <div class="map-layout">
@@ -291,56 +291,70 @@ export function renderMapPanel(summary) {
       <aside class="map-sidebar" id="sanchar-map-dock" aria-label="Daftar posisi perangkat"></aside>
     </div>
     <div class="card-foot">
-      <span>Sumber tile: ${esc(provMeta.attr)}</span>
-      <span>Node 1 SHM · Node 2 STABILITY · Node 3 VICTIM · UGV · UAV</span>
+      <span>Tiles: ${esc(provMeta.attr)}</span>
+      <span>N1 SHM · N2 STABILITY · N3 VICTIM · UGV · UAV</span>
     </div>
   </section>`;
 }
 
+function deviceShortSubtitle(device) {
+  if (device.kind === 'ugv') return 'UGV Gateway · SoftAP';
+  if (device.kind === 'uav') return 'UAV Relay · SiK RX';
+  return ({1: 'Structural Health', 2: 'Slope Stability', 3: 'Acoustic / Victim'})[Number(device.id)] || 'WSN Sensor';
+}
+
 function buildInspector(device, primaryUgv) {
   if (!device) return '';
-  const meta = deviceMeta(device.kind, device.id);
   const pos = device.pos;
   const dist = pos && primaryUgv?.pos && device.key !== primaryUgv.key
     ? haversineMeters(pos.lat, pos.lon, primaryUgv.pos.lat, primaryUgv.pos.lon)
     : device.distanceToUgvM;
   const feats = formatMetricSummary(device.nodeState);
+  const linkToneClass = device.linkState === 'CONNECTED' || device.linkState === 'AP HOST' ? 'teal' : device.linkState === 'DISCONNECTED' ? 'red' : 'gray';
+  const sourceText = pos?.sourceKind === 'MEASURED' ? 'GPS Fix' : pos?.sourceKind === 'USER PROVIDED' ? 'Manual Pin' : 'No Fix';
+  const sourceClass = pos?.sourceKind === 'MEASURED' ? 'is-gps' : pos?.sourceKind === 'USER PROVIDED' ? 'is-pin' : '';
+  const rssiVal = finite(device.rssiDbm) ? `${fmt(device.rssiDbm, 0)} dBm` : (device.kind === 'uav' && finite(device.raw?.sik_rssi_dbm) ? `${fmt(device.raw.sik_rssi_dbm, 0)} dBm` : '');
+  const ugvGpsText = device.raw?.gps_source && device.raw?.gps_detected
+    ? `${device.raw.gps_source} · ${device.raw.gps_label || device.raw.gps_state}`
+    : (device.raw?.gps_label || device.raw?.gps_state);
   return `<div class="map-inspector" id="map-inspector-${esc(device.key)}" role="dialog" aria-label="Detail ${esc(device.label)}">
     <div class="map-inspector-head">
       <div class="map-inspector-title">
-        ${deviceLogo(device.kind, device.id, {size: 34, compact: true, status: device.status, manual: pos?.sourceKind === 'USER PROVIDED'})}
+        ${deviceLogo(device.kind, device.id, {size: 28, compact: true, status: device.status, manual: pos?.sourceKind === 'USER PROVIDED'})}
         <div>
           <strong>${esc(device.label)}</strong>
-          <span>${esc(device.subtitle)}</span>
+          <span>${esc(deviceShortSubtitle(device))}</span>
         </div>
       </div>
       <button class="icon-button map-inspector-close" data-map-inspect-close="true" aria-label="Tutup detail perangkat">&times;</button>
     </div>
-    <div class="map-inspector-badges">
-      <span class="badge ${pos?.sourceKind === 'MEASURED' ? 'teal' : pos?.sourceKind === 'USER PROVIDED' ? 'amber' : 'gray'}">${esc(pos?.sourceLabel || 'NOT MEASURED')}</span>
-      ${device.linkState ? `<span class="badge ${device.linkState === 'CONNECTED' || device.linkState === 'AP HOST' ? 'teal' : device.linkState === 'DISCONNECTED' ? 'red' : 'gray'}">${esc(device.linkState)}</span>` : ''}
-      ${finite(device.rssiDbm) ? `<span class="badge blue">${fmt(device.rssiDbm, 0)} dBm</span>` : (device.kind === 'uav' && finite(device.raw?.sik_rssi_dbm) ? `<span class="badge blue">${fmt(device.raw.sik_rssi_dbm, 0)} dBm</span>` : '')}
+    <div class="map-inspector-status">
+      <div class="map-inspector-status-left">
+        ${device.linkState ? `<span class="badge ${linkToneClass}"><span class="dot"></span>${esc(device.linkState)}</span>` : ''}
+        <span class="map-inspector-src ${sourceClass}">${esc(sourceText)}</span>
+      </div>
+      ${rssiVal ? `<span class="map-inspector-rssi mono">${esc(rssiVal)}</span>` : ''}
     </div>
     <div class="map-inspector-rows">
-      <div><span>Koordinat</span><code class="mono">${pos ? `${Number(pos.lat).toFixed(6)}, ${Number(pos.lon).toFixed(6)}` : 'NOT MEASURED'}</code></div>
-      ${device.kind === 'ugv' && device.raw?.gps_state && device.raw.gps_state !== 'NOT_MEASURED' ? `<div><span>Status GPS UGV</span><span>${esc(device.raw.gps_label || device.raw.gps_state)}</span></div>` : ''}
-      ${device.kind === 'ugv' && finite(device.raw?.gps_rx_bytes) ? `<div><span>UART GPS (${esc(device.raw.gps_baud || 9600)})</span><span class="mono">${fmt(device.raw.gps_rx_bytes, 0)} B · ${fmt(device.raw.gps_nmea_ok ?? 0, 0)} NMEA</span></div>` : ''}
-      ${device.kind === 'uav' && (finite(device.raw?.sik_rssi_dbm) || finite(device.raw?.sik_ugv_rssi_dbm)) ? `<div><span>SiK RSSI (UAV / UGV)</span><span class="mono">${finite(device.raw.sik_rssi_dbm) ? fmt(device.raw.sik_rssi_dbm, 1) + ' dBm' : 'N/A'} / ${finite(device.raw.sik_ugv_rssi_dbm) ? fmt(device.raw.sik_ugv_rssi_dbm, 1) + ' dBm' : 'N/A'}</span></div>` : ''}
-      ${device.kind === 'uav' && (finite(device.raw?.sik_noise_dbm) || finite(device.raw?.sik_snr_db)) ? `<div><span>SiK Noise / SNR</span><span class="mono">${finite(device.raw.sik_noise_dbm) ? fmt(device.raw.sik_noise_dbm, 1) + ' dBm' : 'N/A'} / ${finite(device.raw.sik_snr_db) ? fmt(device.raw.sik_snr_db, 1) + ' dB' : 'N/A'}</span></div>` : ''}
+      <div><span>Coords</span><code class="mono">${pos ? `${Number(pos.lat).toFixed(6)}, ${Number(pos.lon).toFixed(6)}` : 'NOT MEASURED'}</code></div>
+      ${device.kind === 'ugv' && device.raw?.gps_state && device.raw.gps_state !== 'NOT_MEASURED' ? `<div><span>GPS</span><span>${esc(ugvGpsText)}</span></div>` : ''}
+      ${device.kind === 'ugv' && finite(device.raw?.gps_rx_bytes) ? `<div><span>UART (${esc(device.raw.gps_baud || 9600)})</span><span class="mono">${fmt(device.raw.gps_rx_bytes, 0)} B · ${fmt(device.raw.gps_nmea_ok ?? 0, 0)} NMEA</span></div>` : ''}
+      ${device.kind === 'uav' && (finite(device.raw?.sik_rssi_dbm) || finite(device.raw?.sik_ugv_rssi_dbm)) ? `<div><span>SiK RSSI</span><span class="mono">${finite(device.raw.sik_rssi_dbm) ? fmt(device.raw.sik_rssi_dbm, 1) : 'N/A'} / ${finite(device.raw.sik_ugv_rssi_dbm) ? fmt(device.raw.sik_ugv_rssi_dbm, 1) : 'N/A'} dBm</span></div>` : ''}
+      ${device.kind === 'uav' && (finite(device.raw?.sik_noise_dbm) || finite(device.raw?.sik_snr_db)) ? `<div><span>Noise / SNR</span><span class="mono">${finite(device.raw.sik_noise_dbm) ? fmt(device.raw.sik_noise_dbm, 1) : 'N/A'} dBm / ${finite(device.raw.sik_snr_db) ? fmt(device.raw.sik_snr_db, 1) : 'N/A'} dB</span></div>` : ''}
       ${device.kind === 'uav' && finite(device.raw?.pdr_pct) ? `<div><span>SiK PDR / PLR</span><span class="mono">${fmt(device.raw.pdr_pct, 2)}% / ${fmt(device.raw.plr_pct, 2)}%</span></div>` : ''}
-      ${device.kind === 'uav' && finite(device.raw?.throughput_bps) ? `<div><span>SiK Throughput</span><span class="mono">${fmt(device.raw.throughput_bps, 1)} bit/s</span></div>` : ''}
-      ${device.kind === 'uav' && finite(device.raw?.crc_errors) ? `<div><span>CRC Errors</span><span class="mono">${fmt(device.raw.crc_errors, 0)}</span></div>` : ''}
-      ${finite(pos?.alt_m) ? `<div><span>Ketinggian</span><span>${fmt(pos.alt_m, 1)} m</span></div>` : ''}
-      ${finite(pos?.satellites_used) ? `<div><span>Satelit / HDOP</span><span>${fmt(pos.satellites_used, 0)} sat · ${fmt(pos.hdop, 2)}</span></div>` : ''}
-      ${finite(pos?.speed_m_s) ? `<div><span>Kecepatan / Arah</span><span>${fmt(pos.speed_m_s, 2)} m/s · ${fmt(pos.course_deg, 0)}°</span></div>` : ''}
-      ${finite(dist) ? `<div><span>Jarak ke ${esc(primaryUgv?.label || 'UGV')}</span><strong>${formatDistance(dist)}${pos?.sourceKind === 'USER PROVIDED' || primaryUgv?.pos?.sourceKind === 'USER PROVIDED' ? ' (pin)' : ''}</strong></div>` : ''}
+      ${device.kind === 'uav' && finite(device.raw?.throughput_bps) ? `<div><span>Throughput</span><span class="mono">${fmt(device.raw.throughput_bps, 1)} bit/s</span></div>` : ''}
+      ${device.kind === 'uav' && finite(device.raw?.crc_errors) ? `<div><span>CRC Err</span><span class="mono">${fmt(device.raw.crc_errors, 0)}</span></div>` : ''}
+      ${finite(pos?.alt_m) ? `<div><span>Altitude</span><span class="mono">${fmt(pos.alt_m, 1)} m</span></div>` : ''}
+      ${finite(pos?.satellites_used) ? `<div><span>Sats / HDOP</span><span class="mono">${fmt(pos.satellites_used, 0)} sat · ${fmt(pos.hdop, 2)}</span></div>` : ''}
+      ${finite(pos?.speed_m_s) ? `<div><span>Speed / Course</span><span class="mono">${fmt(pos.speed_m_s, 2)} m/s · ${fmt(pos.course_deg, 0)}°</span></div>` : ''}
+      ${finite(dist) ? `<div><span>To ${esc(primaryUgv?.label || 'UGV')}</span><strong class="mono">${formatDistance(dist)}</strong></div>` : ''}
       ${feats.map(([k, v]) => `<div><span>${esc(k)}</span><code class="mono">${esc(v)}</code></div>`).join('')}
-      ${pos?.note ? `<div><span>Catatan pin</span><span>${esc(pos.note)}</span></div>` : ''}
+      ${pos?.note && pos.note !== 'Dipilih dari peta' ? `<div><span>Note</span><span>${esc(pos.note)}</span></div>` : ''}
     </div>
-    <div class="map-inspector-actions">
-      <button class="btn small" data-map-pick="${esc(device.key)}">Pilih titik di peta</button>
-      <button class="btn small" data-action="map-pin-modal" data-pin-key="${esc(device.key)}">Edit koordinat</button>
-      ${device.hasManualPin ? `<button class="btn small danger" data-map-pin-delete="${esc(device.key)}" aria-label="Hapus pin manual ${esc(device.label)}">Hapus pin</button>` : ''}
+    <div class="map-inspector-actions ${device.hasManualPin ? 'has-delete' : ''}">
+      <button class="btn small" data-map-pick="${esc(device.key)}">${device.hasManualPin ? 'Move Pin' : 'Set Pin'}</button>
+      <button class="btn small" data-action="map-pin-modal" data-pin-key="${esc(device.key)}">Edit</button>
+      ${device.hasManualPin ? `<button class="icon-button map-inspector-del" data-map-pin-delete="${esc(device.key)}" title="Hapus pin ${esc(device.label)}" aria-label="Hapus pin ${esc(device.label)}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18 M8 6V4h8v2 M6 6l1 14h10l1-14 M10 11v6 M14 11v6"/></svg></button>` : ''}
     </div>
   </div>`;
 }
@@ -372,7 +386,7 @@ function renderDock(dock, devices, primaryUgv) {
               <div class="map-device-meta">
                 ${d.pos
                   ? `<span class="mono">${Number(d.pos.lat).toFixed(5)}, ${Number(d.pos.lon).toFixed(5)}</span>${finite(dist) ? ` · ${formatDistance(dist)}` : ''}`
-                  : `<span>${d.kind === 'ugv' && d.raw?.gps_label && d.raw.gps_state !== 'NOT_MEASURED' ? esc(d.raw.gps_label) : (d.gnssPresent ? 'Menunggu GPS Fix' : 'GNSS NOT MEASURED')}</span>`}
+                  : `<span>${d.kind === 'ugv' && d.raw?.gps_label && d.raw.gps_state !== 'NOT_MEASURED' ? esc(d.raw.gps_source && d.raw.gps_detected ? `${d.raw.gps_source} · ${d.raw.gps_label}` : d.raw.gps_label) : (d.gnssPresent ? 'Searching GPS Fix' : 'GNSS NOT MEASURED')}</span>`}
               </div>
             </div>
             <span class="badge ${d.pos?.sourceKind === 'MEASURED' ? 'teal' : d.pos?.sourceKind === 'USER PROVIDED' ? 'amber' : 'gray'}">

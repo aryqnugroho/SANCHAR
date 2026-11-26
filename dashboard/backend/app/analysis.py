@@ -687,6 +687,13 @@ def thin(points, limit=600):
     return [points[i] for i in sorted(selected)]
 
 
+def _clean_gps_source(raw):
+    text = str(raw or "").strip()
+    if not text or text.upper() in {"AUTO", "NONE", "UNKNOWN"}:
+        return None
+    return text
+
+
 def summarize_hardware(records, storage, spatial):
     latest_sd = storage[-1] if storage else None
     queue_dropped_max = max((number(r.get("sd_queue_dropped")) for r in storage if number(r.get("sd_queue_dropped")) is not None), default=None)
@@ -694,13 +701,13 @@ def summarize_hardware(records, storage, spatial):
     if latest_sd is None:
         microsd = {
             "state": "NOT_MEASURED", "detected": None, "label": "NOT MEASURED", "short_label": "N/A",
-            "detail": "Belum ada record sd_status dari UGV.",
+            "detail": "No sd_status record",
             "sd_ready": None, "storage_mode": None, "queue_dropped_max": None, "write_errors_max": None,
             "pins": "CS10 / SCK12 / MISO13 / MOSI11",
         }
     elif latest_sd.get("sd_ready") is True and (write_errors_max or 0) == 0:
         microsd = {
-            "state": "CONNECTED", "detected": True, "label": "Terpasang · Siap", "short_label": "Terpasang",
+            "state": "CONNECTED", "detected": True, "label": "Mounted", "short_label": "Mounted",
             "detail": f"{latest_sd.get('storage_mode') or 'FULL_LOG'} · SPI GPIO10–13",
             "sd_ready": True, "storage_mode": latest_sd.get("storage_mode"),
             "queue_dropped_max": queue_dropped_max, "write_errors_max": write_errors_max,
@@ -708,16 +715,16 @@ def summarize_hardware(records, storage, spatial):
         }
     elif latest_sd.get("sd_ready") is True:
         microsd = {
-            "state": "ERROR", "detected": True, "label": "Terpasang · Error tulis", "short_label": "Error tulis",
-            "detail": f"Write errors maks. {int(write_errors_max)}",
+            "state": "ERROR", "detected": True, "label": "Write Error", "short_label": "Write Err",
+            "detail": f"{int(write_errors_max)} write errors · SPI GPIO10–13",
             "sd_ready": True, "storage_mode": latest_sd.get("storage_mode"),
             "queue_dropped_max": queue_dropped_max, "write_errors_max": write_errors_max,
             "pins": "CS10 / SCK12 / MISO13 / MOSI11",
         }
     else:
         microsd = {
-            "state": "NOT_DETECTED", "detected": False, "label": "Tidak terpasang / gagal mount", "short_label": "Tidak terpasang",
-            "detail": "Kartu belum terdeteksi atau gagal mount SPI (CS10/SCK12/MISO13/MOSI11)",
+            "state": "NOT_DETECTED", "detected": False, "label": "Not Detected", "short_label": "Not Detected",
+            "detail": "Mount failed · check SD card / SPI GPIO10–13",
             "sd_ready": False, "storage_mode": latest_sd.get("storage_mode"),
             "queue_dropped_max": queue_dropped_max, "write_errors_max": write_errors_max,
             "pins": "CS10 / SCK12 / MISO13 / MOSI11",
@@ -742,54 +749,55 @@ def summarize_hardware(records, storage, spatial):
     baud = latest_gps.get("gps_baud") if latest_gps else None
     rx_gpio = latest_gps.get("gps_rx_gpio") if latest_gps else None
     tx_gpio = latest_gps.get("gps_tx_gpio") if latest_gps else None
-    source = (latest_gps.get("position_source") if latest_gps else None) or ugv_gnss.get("position_source") or "NEO-M8N"
+    raw_source = _clean_gps_source((latest_gps.get("position_source") if latest_gps else None) or ugv_gnss.get("position_source"))
 
     if latest_gps is None and not ugv_spatial.get("has_gnss"):
         ugv_gps = {
             "state": "NOT_MEASURED", "detected": None, "label": "NOT MEASURED", "short_label": "N/A",
-            "detail": "Belum ada record diagnostik ugv_gps pada sesi ini.",
-            "source": source, "baud": baud, "rx_gpio": rx_gpio, "tx_gpio": tx_gpio,
+            "detail": "No ugv_gps record",
+            "source": None, "baud": baud, "rx_gpio": rx_gpio, "tx_gpio": tx_gpio,
             "rx_bytes": None, "nmea_ok": None, "checksum_err": None,
             "fix_valid": None, "fix_type": None, "satellites_used": None,
         }
     elif (latest_gps and latest_gps.get("fix_valid") is True) or ugv_spatial.get("has_gnss"):
         fix_type = (latest_gps or {}).get("fix_type") or ugv_gnss.get("fix_type") or "GPS_FIX"
         sats = (latest_gps or {}).get("satellites_used") if (latest_gps and latest_gps.get("satellites_used") is not None) else ugv_gnss.get("satellites_used")
-        sat_text = f" · {int(sats)} sat" if sats is not None else ""
-        uart_text = f"UART {rx_bytes} B · {nmea_ok} NMEA" if rx_bytes is not None and nmea_ok is not None else "GNSS aktif"
+        src_prefix = f"{raw_source} · " if raw_source else ""
+        uart_text = f"{src_prefix}{rx_bytes} B · {nmea_ok} NMEA" if rx_bytes is not None and nmea_ok is not None else (f"{raw_source} · GNSS active" if raw_source else "GNSS active")
         ugv_gps = {
             "state": "FIX", "detected": True,
-            "label": f"Terpasang · {fix_type}{f' ({int(sats)} sat)' if sats is not None else ''}",
-            "short_label": f"Fix {fix_type}",
-            "detail": f"{uart_text}{sat_text}",
-            "source": source, "baud": baud, "rx_gpio": rx_gpio, "tx_gpio": tx_gpio,
+            "label": f"{fix_type} Fix{f' ({int(sats)} sat)' if sats is not None else ''}",
+            "short_label": f"{fix_type} Fix",
+            "detail": uart_text,
+            "source": raw_source, "baud": baud, "rx_gpio": rx_gpio, "tx_gpio": tx_gpio,
             "rx_bytes": rx_bytes, "nmea_ok": nmea_ok, "checksum_err": checksum_err,
             "fix_valid": True, "fix_type": fix_type, "satellites_used": sats,
         }
     elif rx_bytes is not None and rx_bytes > 0 and (nmea_ok or 0) > 0:
+        src_prefix = f"{raw_source} · " if raw_source else ""
         ugv_gps = {
             "state": "SEARCHING", "detected": True,
-            "label": "Terpasang · Mencari satelit", "short_label": "Mencari Fix",
-            "detail": f"UART RX {rx_bytes} B · {nmea_ok} NMEA valid · menunggu lock luar ruangan",
-            "source": source, "baud": baud, "rx_gpio": rx_gpio, "tx_gpio": tx_gpio,
+            "label": "Searching Fix", "short_label": "Searching",
+            "detail": f"{src_prefix}{rx_bytes} B · {nmea_ok} NMEA",
+            "source": raw_source, "baud": baud, "rx_gpio": rx_gpio, "tx_gpio": tx_gpio,
             "rx_bytes": rx_bytes, "nmea_ok": nmea_ok, "checksum_err": checksum_err,
             "fix_valid": False, "fix_type": latest_gps.get("fix_type") or "NO_FIX", "satellites_used": latest_gps.get("satellites_used"),
         }
     elif rx_bytes is not None and rx_bytes > 0:
         ugv_gps = {
             "state": "UART_INVALID", "detected": True,
-            "label": "Terhubung · NMEA tidak valid", "short_label": "Baud/NMEA Err",
-            "detail": f"UART RX {rx_bytes} B · 0 NMEA valid (cek baud rate {baud or 9600} / format NMEA)",
-            "source": source, "baud": baud, "rx_gpio": rx_gpio, "tx_gpio": tx_gpio,
+            "label": "UART Invalid", "short_label": "Baud Err",
+            "detail": f"{rx_bytes} B RX · 0 NMEA ({baud or 9600} baud)",
+            "source": raw_source, "baud": baud, "rx_gpio": rx_gpio, "tx_gpio": tx_gpio,
             "rx_bytes": rx_bytes, "nmea_ok": nmea_ok or 0, "checksum_err": checksum_err,
             "fix_valid": False, "fix_type": latest_gps.get("fix_type") or "NO_FIX", "satellites_used": latest_gps.get("satellites_used"),
         }
     else:
         ugv_gps = {
             "state": "NOT_DETECTED", "detected": False,
-            "label": "Tidak terdeteksi (0 B UART)", "short_label": "Tidak terpasang",
-            "detail": f"UART2 RX{rx_gpio if rx_gpio is not None else 16}/TX{tx_gpio if tx_gpio is not None else 15} {baud or 9600} baud menerima 0 B — cek daya 5V, GND, dan silang TX/RX",
-            "source": source, "baud": baud, "rx_gpio": rx_gpio, "tx_gpio": tx_gpio,
+            "label": "Not Detected", "short_label": "Not Detected",
+            "detail": f"0 B · UART2 RX{rx_gpio if rx_gpio is not None else 16}/TX{tx_gpio if tx_gpio is not None else 15}",
+            "source": None, "baud": baud, "rx_gpio": rx_gpio, "tx_gpio": tx_gpio,
             "rx_bytes": rx_bytes if rx_bytes is not None else 0, "nmea_ok": nmea_ok or 0, "checksum_err": checksum_err or 0,
             "fix_valid": False, "fix_type": latest_gps.get("fix_type") or "NO_FIX", "satellites_used": latest_gps.get("satellites_used"),
         }
@@ -1005,6 +1013,7 @@ def summarize(store, sid, filters=None):
         ug["gps_state"] = hardware["ugv_gps"]["state"]
         ug["gps_detected"] = hardware["ugv_gps"]["detected"]
         ug["gps_label"] = hardware["ugv_gps"]["label"]
+        ug["gps_source"] = hardware["ugv_gps"]["source"]
         ug["gps_rx_bytes"] = hardware["ugv_gps"]["rx_bytes"]
         ug["gps_nmea_ok"] = hardware["ugv_gps"]["nmea_ok"]
         ug["gps_baud"] = hardware["ugv_gps"]["baud"]

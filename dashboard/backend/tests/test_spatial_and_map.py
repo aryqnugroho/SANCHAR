@@ -235,24 +235,26 @@ class SpatialAndMapTest(unittest.TestCase):
     def test_hardware_detection_states_for_microsd_and_ugv_gps(self):
         sid_not_detected = self._import_jsonl([
             {"record_type": "sd_status", "ugv_id": "UGV-01", "ugv_boot_id": "B1", "rx_uptime_ms": 1000, "sd_ready": False, "storage_mode": "FULL_LOG", "sd_queue_dropped": 5, "sd_write_errors": 0},
-            {"record_type": "ugv_gps", "ugv_id": "UGV-01", "ugv_boot_id": "B1", "rx_uptime_ms": 1200, "gps_ready": True, "gps_baud": 9600, "gps_rx_gpio": 16, "gps_tx_gpio": 15, "fix_valid": False, "fix_type": "NO_FIX", "gps_rx_bytes": 0, "gps_nmea_ok": 0, "gps_checksum_err": 0, "position_source": "NEO-M8N"},
+            {"record_type": "ugv_gps", "ugv_id": "UGV-01", "ugv_boot_id": "B1", "rx_uptime_ms": 1200, "gps_ready": True, "gps_baud": 9600, "gps_rx_gpio": 16, "gps_tx_gpio": 15, "fix_valid": False, "fix_type": "NO_FIX", "gps_rx_bytes": 0, "gps_nmea_ok": 0, "gps_checksum_err": 0, "position_source": "AUTO"},
         ], "hw_not_detected")
         s1 = summarize(self.store, sid_not_detected)
         self.assertEqual(s1["hardware"]["microsd"]["state"], "NOT_DETECTED")
         self.assertFalse(s1["hardware"]["microsd"]["detected"])
         self.assertEqual(s1["hardware"]["ugv_gps"]["state"], "NOT_DETECTED")
         self.assertFalse(s1["hardware"]["ugv_gps"]["detected"])
+        self.assertIsNone(s1["hardware"]["ugv_gps"]["source"])
         self.assertEqual(s1["spatial"]["ugvs"][0]["gps_state"], "NOT_DETECTED")
 
         sid_searching = self._import_jsonl([
             {"record_type": "sd_status", "ugv_id": "UGV-01", "ugv_boot_id": "B2", "rx_uptime_ms": 1000, "sd_ready": True, "storage_mode": "FULL_LOG", "sd_queue_dropped": 0, "sd_write_errors": 0},
-            {"record_type": "ugv_gps", "ugv_id": "UGV-01", "ugv_boot_id": "B2", "rx_uptime_ms": 1200, "gps_ready": True, "gps_baud": 9600, "gps_rx_gpio": 16, "gps_tx_gpio": 15, "fix_valid": False, "fix_type": "NO_FIX", "gps_rx_bytes": 512, "gps_nmea_ok": 8, "gps_checksum_err": 0, "position_source": "NEO-M8N"},
+            {"record_type": "ugv_gps", "ugv_id": "UGV-01", "ugv_boot_id": "B2", "rx_uptime_ms": 1200, "gps_ready": True, "gps_baud": 9600, "gps_rx_gpio": 16, "gps_tx_gpio": 15, "fix_valid": False, "fix_type": "NO_FIX", "gps_rx_bytes": 512, "gps_nmea_ok": 8, "gps_checksum_err": 0, "position_source": "NEO-6M"},
         ], "hw_searching")
         s2 = summarize(self.store, sid_searching)
         self.assertEqual(s2["hardware"]["microsd"]["state"], "CONNECTED")
         self.assertTrue(s2["hardware"]["microsd"]["detected"])
         self.assertEqual(s2["hardware"]["ugv_gps"]["state"], "SEARCHING")
         self.assertTrue(s2["hardware"]["ugv_gps"]["detected"])
+        self.assertEqual(s2["hardware"]["ugv_gps"]["source"], "NEO-6M")
 
         sid_invalid_uart = self._import_jsonl([
             {"record_type": "ugv_gps", "ugv_id": "UGV-01", "ugv_boot_id": "B3", "rx_uptime_ms": 1200, "gps_ready": True, "gps_baud": 9600, "fix_valid": False, "gps_rx_bytes": 240, "gps_nmea_ok": 0, "gps_checksum_err": 4},
@@ -262,12 +264,20 @@ class SpatialAndMapTest(unittest.TestCase):
         self.assertEqual(s3["hardware"]["ugv_gps"]["state"], "UART_INVALID")
 
         sid_fix = self._import_jsonl([
-            {"record_type": "ugv_gps", "ugv_id": "UGV-01", "ugv_boot_id": "B4", "rx_uptime_ms": 2000, "gps_ready": True, "gps_baud": 9600, "fix_valid": True, "fix_type": "3D", "latitude_deg": -7.2766, "longitude_deg": 112.7947, "satellites_used": 9, "gps_rx_bytes": 1800, "gps_nmea_ok": 24},
+            {"record_type": "ugv_gps", "ugv_id": "UGV-01", "ugv_boot_id": "B4", "rx_uptime_ms": 2000, "gps_ready": True, "gps_baud": 9600, "fix_valid": True, "fix_type": "3D", "latitude_deg": -7.2766, "longitude_deg": 112.7947, "satellites_used": 9, "gps_rx_bytes": 1800, "gps_nmea_ok": 24, "position_source": "NEO-M8N"},
         ], "hw_fix")
         s4 = summarize(self.store, sid_fix)
         self.assertEqual(s4["hardware"]["ugv_gps"]["state"], "FIX")
         self.assertTrue(s4["hardware"]["ugv_gps"]["detected"])
+        self.assertEqual(s4["hardware"]["ugv_gps"]["source"], "NEO-M8N")
         self.assertIn("3D", s4["hardware"]["ugv_gps"]["label"])
+
+        sid_multignss = self._import_jsonl([
+            {"record_type": "ugv_gps", "ugv_id": "UGV-01", "ugv_boot_id": "B5", "rx_uptime_ms": 2200, "gps_ready": True, "gps_baud": 9600, "fix_valid": False, "fix_type": "NO_FIX", "gps_rx_bytes": 640, "gps_nmea_ok": 10, "position_source": "Multi-GNSS"},
+        ], "hw_multignss")
+        s5 = summarize(self.store, sid_multignss)
+        self.assertEqual(s5["hardware"]["ugv_gps"]["state"], "SEARCHING")
+        self.assertEqual(s5["hardware"]["ugv_gps"]["source"], "Multi-GNSS")
 
     def test_session_rename_and_safe_delete_with_dismissal_and_managed_files(self):
         managed_dir = self.settings.results / "run_managed_01"

@@ -34,6 +34,8 @@ struct GnssSnapshot {
     uint64_t rxBytes = 0;
     uint32_t sentencesOk = 0;
     uint32_t checksumErrors = 0;
+    char detectedModule[24] = {0};
+    bool exactModuleDetected = false;
 };
 
 /**
@@ -47,10 +49,20 @@ public:
         : fixTimeoutMs_(fixTimeoutMs) {}
 
     /**
+     * Send a non-blocking UBX-MON-VER poll frame so u-blox modules (NEO-6M, NEO-7M, NEO-M8N, etc.)
+     * report their exact hardware/ROM model string without altering module configuration.
+     */
+    static void sendUbxMonVerPoll(Stream& port) {
+        static const uint8_t kPoll[8] = {0xB5, 0x62, 0x0A, 0x04, 0x00, 0x00, 0x0E, 0x34};
+        port.write(kPoll, sizeof(kPoll));
+    }
+
+    /**
      * Feed a single byte from the GNSS UART stream at monotonic timestamp `nowMs`.
      */
     void feed(char ch, uint32_t nowMs) {
         rxBytes_++;
+        feedUbxByte(static_cast<uint8_t>(ch));
 
         if (ch == '\r') {
             return;
@@ -100,6 +112,12 @@ public:
         out.rxBytes = rxBytes_;
         out.sentencesOk = sentencesOk_;
         out.checksumErrors = checksumErrors_;
+        out.exactModuleDetected = exactModuleDetected_;
+        const char* mod = detectedModule();
+        if (mod[0] != '\0') {
+            strncpy(out.detectedModule, mod, sizeof(out.detectedModule) - 1U);
+            out.detectedModule[sizeof(out.detectedModule) - 1U] = '\0';
+        }
 
         const bool streamFresh =
             hasSentence_ &&
@@ -173,7 +191,7 @@ public:
     static void writeJsonFields(
         JsonObject target,
         const GnssSnapshot& s,
-        const char* positionSource
+        const char* positionSource = nullptr
     ) {
         target["fix_valid"] = s.fixValid;
         target["fix_type"] = s.fixType;
@@ -218,7 +236,30 @@ public:
             target["position_timestamp"] = nullptr;
         }
 
-        target["position_source"] = (positionSource != nullptr) ? positionSource : "";
+        if (s.detectedModule[0] != '\0') {
+            target["position_source"] = s.detectedModule;
+        } else if (positionSource != nullptr && positionSource[0] != '\0' && strcmp(positionSource, "AUTO") != 0) {
+            target["position_source"] = positionSource;
+        } else {
+            target["position_source"] = nullptr;
+        }
+    }
+
+    bool hasExactModule() const {
+        return exactModuleDetected_;
+    }
+
+    const char* detectedModule() const {
+        if (exactModule_[0] != '\0') {
+            return exactModule_;
+        }
+        if (seenMultiGnssTalker_) {
+            return "Multi-GNSS";
+        }
+        if (seenGpTalker_) {
+            return "GPS NMEA";
+        }
+        return "";
     }
 
     const char* lastRawSentence() const {
@@ -274,6 +315,124 @@ private:
     float courseDeg_ = 0.0f;
     bool timestampValid_ = false;
     char positionTimestamp_[24] = {0};
+
+    char exactModule_[24] = {0};
+    bool exactModuleDetected_ = false;
+    bool seenMultiGnssTalker_ = false;
+    bool seenGpTalker_ = false;
+
+    uint8_t ubxState_ = 0;
+    uint16_t ubxPayloadLen_ = 0;
+    uint16_t ubxPayloadIdx_ = 0;
+    char ubxTextBuf_[160] = {0};
+    size_t ubxTextLen_ = 0;
+
+    static bool containsIgnoreCase(const char* hay, const char* needle) {
+        if (hay == nullptr || needle == nullptr || needle[0] == '\0') {
+            return false;
+        }
+        const size_t nLen = strlen(needle);
+        for (size_t i = 0U; hay[i] != '\0'; i++) {
+            size_t j = 0U;
+            while (j < nLen && hay[i + j] != '\0' &&
+                   tolower(static_cast<unsigned char>(hay[i + j])) ==
+                   tolower(static_cast<unsigned char>(needle[j]))) {
+                j++;
+            }
+            if (j == nLen) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    void setExactModule(const char* name, bool exact = true) {
+        if (name == nullptr || name[0] == '\0') {
+            return;
+        }
+        if (exactModuleDetected_ && !exact) {
+            return;
+        }
+        strncpy(exactModule_, name, sizeof(exactModule_) - 1U);
+        exactModule_[sizeof(exactModule_) - 1U] = '\0';
+        if (exact) {
+            exactModuleDetected_ = true;
+        }
+    }
+
+    void detectModuleFromText(const char* text) {
+        if (text == nullptr || text[0] == '\0') {
+            return;
+        }
+        if (containsIgnoreCase(text, "NEO-M8N") || containsIgnoreCase(text, "UBX-M8030") || containsIgnoreCase(text, "M8030")) {
+            setExactModule("NEO-M8N", true);
+        } else if (containsIgnoreCase(text, "NEO-M8") || containsIgnoreCase(text, "UBX-M8")) {
+            setExactModule("NEO-M8", true);
+        } else if (containsIgnoreCase(text, "NEO-M9") || containsIgnoreCase(text, "UBX-M9")) {
+            setExactModule("NEO-M9N", true);
+        } else if (containsIgnoreCase(text, "NEO-M10") || containsIgnoreCase(text, "UBX-M10")) {
+            setExactModule("NEO-M10", true);
+        } else if (containsIgnoreCase(text, "NEO-7M") || containsIgnoreCase(text, "NEO-7N") || containsIgnoreCase(text, "UBX-G70")) {
+            setExactModule("NEO-7M", true);
+        } else if (containsIgnoreCase(text, "NEO-6M") || containsIgnoreCase(text, "UBX-G60") || containsIgnoreCase(text, "G60xx") || containsIgnoreCase(text, "ROM CORE 7.03")) {
+            setExactModule("NEO-6M", true);
+        } else if (containsIgnoreCase(text, "ATGM336")) {
+            setExactModule("ATGM336H", true);
+        } else if (containsIgnoreCase(text, "u-blox")) {
+            setExactModule("u-blox GNSS", false);
+        }
+    }
+
+    void feedUbxByte(uint8_t b) {
+        switch (ubxState_) {
+            case 0:
+                if (b == 0xB5U) ubxState_ = 1;
+                break;
+            case 1:
+                ubxState_ = (b == 0x62U) ? 2 : (b == 0xB5U ? 1 : 0);
+                break;
+            case 2:
+                ubxState_ = (b == 0x0AU) ? 3 : 0;
+                break;
+            case 3:
+                ubxState_ = (b == 0x04U) ? 4 : 0;
+                break;
+            case 4:
+                ubxPayloadLen_ = b;
+                ubxState_ = 5;
+                break;
+            case 5:
+                ubxPayloadLen_ |= static_cast<uint16_t>(b) << 8;
+                ubxPayloadIdx_ = 0U;
+                ubxTextLen_ = 0U;
+                if (ubxPayloadLen_ == 0U || ubxPayloadLen_ > 512U) {
+                    ubxState_ = 0;
+                } else {
+                    ubxState_ = 6;
+                }
+                break;
+            case 6:
+                if (ubxTextLen_ < sizeof(ubxTextBuf_) - 1U) {
+                    ubxTextBuf_[ubxTextLen_++] = (b >= 32U && b <= 126U) ? static_cast<char>(b) : ' ';
+                }
+                ubxPayloadIdx_++;
+                if (ubxPayloadIdx_ >= ubxPayloadLen_) {
+                    ubxTextBuf_[ubxTextLen_] = '\0';
+                    detectModuleFromText(ubxTextBuf_);
+                    ubxState_ = 0;
+                }
+                break;
+            default:
+                ubxState_ = 0;
+                break;
+        }
+    }
+
+    void parseTxt(char* fields[], size_t count) {
+        if (count >= 5U && fields[4] != nullptr) {
+            detectModuleFromText(fields[4]);
+        }
+    }
 
     static int hexDigit(char c) {
         if (c >= '0' && c <= '9') {
@@ -514,6 +673,13 @@ private:
             return;
         }
 
+        const char talker = fields[0][1];
+        if (talker == 'N' || talker == 'L' || talker == 'A' || talker == 'B') {
+            seenMultiGnssTalker_ = true;
+        } else if (talker == 'P') {
+            seenGpTalker_ = true;
+        }
+
         const char* type = fields[0] + 2;
         if (strcmp(type, "GGA") == 0) {
             parseGga(fields, fieldCount, nowMs);
@@ -521,6 +687,8 @@ private:
             parseRmc(fields, fieldCount, nowMs);
         } else if (strcmp(type, "GSA") == 0) {
             parseGsa(fields, fieldCount, nowMs);
+        } else if (strcmp(type, "TXT") == 0) {
+            parseTxt(fields, fieldCount);
         }
     }
 

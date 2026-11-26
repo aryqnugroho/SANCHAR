@@ -262,7 +262,7 @@ function chartCard(title,subtitle,series,options={}) {return card(title,subtitle
 function rssiCard() {
   const series=[];
   for(const [id,node] of Object.entries(NODE)){if(S.filters.node&&String(S.filters.node)!==id)continue;const source=S.summary.rssi[id],stroke=seriesStroke(id);series.push({name:node.name,color:stroke,points:source.raw});if(source.ema.some(p=>finite(p[1])))series.push({name:node.name+' EMA',color:stroke,points:source.ema,dashed:true});}
-  return chartCard('Kekuatan sinyal Wi-Fi (Hop 1)','RSSI sisi SoftAP UGV · raw dan EMA α = 0,25',series,{unit:'dBm',min:-110,max:-20});
+  return chartCard('Wi-Fi RSSI (Hop 1)','SoftAP UGV · raw & EMA α = 0,25',series,{unit:'dBm',min:-110,max:-20});
 }
 function sikRssiCard() {
   const sr=S.summary?.sik?.rssi||{},lat=sr.latest||{},ser=sr.series||{};
@@ -272,12 +272,12 @@ function sikRssiCard() {
     {name:'Noise Floor',color:sikStroke('noise'),points:ser.noise||[],dashed:true},
   ];
   const strip=`<div class="sik-rssi-strip">
-    <div><span>Status RF</span><strong>${badge(lat.rf_state||'NOT MEASURED',linkTone(lat.rf_state),lat.rf_state==='CONNECTED')}</strong></div>
+    <div><span>RF State</span><strong>${badge(lat.rf_state||'NOT MEASURED',linkTone(lat.rf_state),lat.rf_state==='CONNECTED')}</strong></div>
     <div><span>UGV RSSI</span><strong class="numeric">${finite(lat.ugv_rssi_dbm)?num(lat.ugv_rssi_dbm,1)+' dBm':'N/A'}</strong></div>
     <div><span>UAV RSSI</span><strong class="numeric">${finite(lat.uav_rssi_dbm)?num(lat.uav_rssi_dbm,1)+' dBm':'N/A'}</strong></div>
     <div><span>Noise / SNR</span><strong class="numeric">${finite(lat.noise_dbm)?num(lat.noise_dbm,1)+' dBm':'N/A'} / ${finite(lat.snr_db)?num(lat.snr_db,1)+' dB':'N/A'}</strong></div>
   </div>`;
-  return card('Kualitas sinyal SiK 433 MHz (Hop 2)','RSSI sisi UGV & UAV, Noise Floor, dan SNR dari polling ATI7 / relay UAV',`<div class="card-inner">${strip}${lineChart(series,{unit:'dBm',min:-125,max:10})}</div>`,'<button class="icon-button" data-action="chart-export" aria-label="Unduh grafik SVG" title="Unduh grafik SVG">'+icon('download')+'</button>').replace('<section class="card">','<section class="card chart-card">');
+  return card('SiK 433 MHz RSSI (Hop 2)','UGV & UAV RSSI, Noise Floor & SNR (ATI7 / relay)',`<div class="card-inner">${strip}${lineChart(series,{unit:'dBm',min:-125,max:10})}</div>`,'<button class="icon-button" data-action="chart-export" aria-label="Unduh grafik SVG" title="Unduh grafik SVG">'+icon('download')+'</button>').replace('<section class="card">','<section class="card chart-card">');
 }
 function sikStreamCard(limit=12) {
   const frames=(S.summary?.sik?.recent_frames||[]).slice(0,limit);
@@ -287,9 +287,9 @@ function sikStreamCard(limit=12) {
 }
 function storageCard() {
   const data=S.summary.storage,last=data.latest,sdHw=S.summary.hardware?.microsd;
-  const headingText = sdHw ? sdHw.label : (last ? (last.sd_ready ? 'MicroSD terpasang & siap' : 'MicroSD tidak terpasang / gagal mount') : 'Status SD belum tersedia');
-  const badgeText = sdHw?.state==='CONNECTED' ? 'Terpasang' : sdHw?.state==='ERROR' ? 'Error' : sdHw?.state==='NOT_DETECTED' ? 'Tidak terpasang' : (last ? (last.sd_ready ? 'Ready' : 'Warning') : 'N/A');
-  const badgeTone = sdHw ? hwTone(sdHw.state) : (last?.sd_ready ? 'teal' : 'amber');
+  const headingText = sdHw ? `MicroSD · ${sdHw.label}` : (last ? (last.sd_ready ? 'MicroSD · Mounted' : 'MicroSD · Not Detected') : 'SD Status N/A');
+  const badgeText = sdHw?.label || (last ? (last.sd_ready ? 'Mounted' : 'Not Detected') : 'N/A');
+  const badgeTone = sdHw ? hwTone(sdHw.state) : (last?.sd_ready ? 'teal' : 'red');
   return card('Penyimpanan UGV','Status yang dilaporkan melalui serial / relay SiK',`<div class="card-inner"><div class="storage-status"><div><h3>${esc(headingText)}</h3><p>${esc(last?.storage_mode||'NOT MEASURED')}</p></div>${(last||sdHw)?badge(badgeText,badgeTone,true):''}</div>${details([['Pin SPI UGV',esc(sdHw?.pins||'CS10 · SCK12 · MISO13 · MOSI11')],['Queue dropped · maks.',num(data.queue_dropped_max)],['Write errors · maks.',num(data.write_errors_max)],['Writer task',last?.sd_writer_task_started===true?'Aktif':last?.sd_writer_task_started===false?'Tidak aktif':'N/A'],['Slot antrean terakhir',num(last?.queue_free_slots)]])}</div>`, '', `<span>${data.reconciliation==='MICROSD SOURCE NOT IMPORTED'?'Ekspor kartu MicroSD belum diimpor':esc(data.reconciliation)}</span>`);
 }
 function qualityCard() {
@@ -337,8 +337,8 @@ function realLinkSchematic() {
   const uavNodes=sik.uav_nodes||[];
   const sdOk=a.storage?.latest?.sd_ready;
   const hw=a.hardware||{};
-  const sdHw=hw.microsd||{state:sdOk===true?'CONNECTED':(sdOk===false?'NOT_DETECTED':'NOT_MEASURED'),short_label:sdOk===true?'Terpasang':(sdOk===false?'Tidak terpasang':'N/A'),detail:''};
-  const gpsHw=hw.ugv_gps||{state:'NOT_MEASURED',short_label:'N/A',detail:''};
+  const sdHw=hw.microsd||{state:sdOk===true?'CONNECTED':(sdOk===false?'NOT_DETECTED':'NOT_MEASURED'),short_label:sdOk===true?'Mounted':(sdOk===false?'Not Detected':'N/A'),detail:''};
+  const gpsHw=hw.ugv_gps||{state:'NOT_MEASURED',short_label:'N/A',source:null,detail:''};
   const isLiveSession = a.session.mode === 'live' && S.live.active && S.live.session_id === a.session.id;
   return `<div class="network-topology">
     <div class="link-stage-grid">
@@ -371,9 +371,9 @@ function realLinkSchematic() {
         <div class="link-stage-label">Gateway &amp; Buffer</div>
         <div class="hub-head">${deviceLogo('ugv', primaryUgv.id, {size: 28, compact: true, showBadge: false, status: (a.capabilities.telemetry||sikOv.ugv_tx_frames)?'available':'neutral'})}<div><strong>${esc(primaryUgv.label)} · ESP32-S3</strong><span class="hub-sub">SoftAP · 192.168.11.1</span></div></div>
         <div class="hub-stats">
-          <div><span>RAM Buffer</span><strong class="numeric">${bufferedCount}/3 node</strong></div>
+          <div><span>Buffer</span><strong class="numeric">${bufferedCount}/3</strong></div>
           <div title="${esc(sdHw.detail||'')}"><span>MicroSD</span><strong class="hw-inline-val"><span class="hw-dot ${hwTone(sdHw.state)}" aria-hidden="true"></span><span>${esc(sdHw.short_label)}</span></strong></div>
-          <div title="${esc(gpsHw.detail||'')}"><span>GPS NEO-M8N</span><strong class="hw-inline-val"><span class="hw-dot ${hwTone(gpsHw.state)}" aria-hidden="true"></span><span>${esc(gpsHw.short_label)}</span></strong></div>
+          <div title="${esc(gpsHw.detail||'')}"><span>${gpsHw.source?`GPS · ${esc(gpsHw.source)}`:'GPS'}</span><strong class="hw-inline-val"><span class="hw-dot ${hwTone(gpsHw.state)}" aria-hidden="true"></span><span>${esc(gpsHw.short_label)}</span></strong></div>
           <div><span>SiK TX</span><strong class="numeric">${sikOv.ugv_tx_frames?num(sikOv.ugv_tx_frames)+' frm':'—'}</strong></div>
         </div>
       </div>
@@ -407,39 +407,40 @@ function realLinkSchematic() {
 }
 function realLinkPanel(kpiBandHtml = '') {
   const a=S.summary,sik=a.sik||{},sikLink=sik.link||{},sikRssi=sik.rssi?.latest||{},hw=a.hardware||{};
-  const sdHw=hw.microsd||{state:'NOT_MEASURED',label:'NOT MEASURED',detail:'Belum ada record sd_status dari UGV.'};
-  const gpsHw=hw.ugv_gps||{state:'NOT_MEASURED',label:'NOT MEASURED',detail:'Belum ada record diagnostik ugv_gps.',source:'NEO-M8N',rx_gpio:16,tx_gpio:15};
+  const sdHw=hw.microsd||{state:'NOT_MEASURED',label:'NOT MEASURED',detail:'No sd_status record'};
+  const gpsHw=hw.ugv_gps||{state:'NOT_MEASURED',label:'NOT MEASURED',detail:'No ugv_gps record',source:null,rx_gpio:16,tx_gpio:15};
   const isLive = a.session.mode === 'live' && S.live.active && S.live.session_id === a.session.id;
   const liveTag = isLive ?badge('LIVE · '+(S.live.device_role||'UART'),'teal',true):badge('Sesi tersimpan','gray');
   const rssiFoot=sikRssi.valid?`SiK RSSI: UGV ${finite(sikRssi.ugv_rssi_dbm)?num(sikRssi.ugv_rssi_dbm,1)+' dBm':'N/A'} · UAV ${finite(sikRssi.uav_rssi_dbm)?num(sikRssi.uav_rssi_dbm,1)+' dBm':'N/A'}${finite(sikRssi.snr_db)?' · SNR '+num(sikRssi.snr_db,1)+' dB':''}`:'';
+  const gpsTitle = gpsHw.source ? `GPS · ${esc(gpsHw.source)}` : 'GPS Module';
   const hwBar = kpiBandHtml ? `<div class="hw-status-bar" aria-label="Deteksi perangkat keras fisik ESP32-S3 UGV">
     <div class="hw-status-item">
-      <div class="hw-status-head"><span class="hw-status-label">MicroSD UGV · SPI (GPIO10–13)</span>${badge(sdHw.label,hwTone(sdHw.state),true)}</div>
+      <div class="hw-status-head"><span class="hw-status-label">MicroSD · SPI GPIO10–13</span>${badge(sdHw.label,hwTone(sdHw.state),true)}</div>
       <div class="hw-status-detail">${esc(sdHw.detail)}</div>
     </div>
     <div class="hw-status-item">
-      <div class="hw-status-head"><span class="hw-status-label">GPS UGV (${esc(gpsHw.source||'NEO-M8N')}) · UART2 RX${gpsHw.rx_gpio??16}/TX${gpsHw.tx_gpio??15}</span>${badge(gpsHw.label,hwTone(gpsHw.state),true)}</div>
+      <div class="hw-status-head"><span class="hw-status-label">${gpsTitle} · UART2 RX${gpsHw.rx_gpio??16}/TX${gpsHw.tx_gpio??15}</span>${badge(gpsHw.label,hwTone(gpsHw.state),true)}</div>
       <div class="hw-status-detail">${esc(gpsHw.detail)}</div>
     </div>
   </div>` : '';
-  return `<section class="card ${kpiBandHtml ? 'hero-overview-frame' : 'page-section'}"><div class="card-header"><div><h2>${isLive ? 'Kondisi link saat perekaman' : 'Kondisi link saat pengujian'}</h2><p>Alur data WSN (Wi-Fi UDP) → UGV RAM Buffer → SiK Radio 433 MHz → UAV (RX-Only)</p></div>${liveTag}</div><div class="card-inner">${realLinkSchematic()}</div>${kpiBandHtml}${hwBar}<div class="card-foot"><span>Pin SiK UART: GPIO17 (TX) / GPIO18 (RX) · 57600 baud · Air 64 kbps (ECC ON, RTSCTS=0)</span><span>${finite(sikLink.last_rx_age_ms)?`Usia RX SiK pada sampel terakhir: ${num(sikLink.last_rx_age_ms)} ms`:rssiFoot}</span></div></section>`;
+  return `<section class="card ${kpiBandHtml ? 'hero-overview-frame' : 'page-section'}"><div class="card-header"><div><h2>${isLive ? 'Live Link Topology' : 'Link Topology'}</h2><p>WSN (Wi-Fi UDP) → UGV Buffer → SiK 433 MHz → UAV (RX-Only)</p></div>${liveTag}</div><div class="card-inner">${realLinkSchematic()}</div>${kpiBandHtml}${hwBar}<div class="card-foot"><span>SiK 433 MHz · NetID 80 · 64 kbps ECC · UART GPIO17/18</span><span>${finite(sikLink.last_rx_age_ms)?`Last SiK RX: ${num(sikLink.last_rx_age_ms)} ms`:rssiFoot}</span></div></section>`;
 }
 function qosDualPanel() {
   const rows=S.summary.qos,sik=S.summary.sik||{},sikOv=sik.overview||{},sikLink=sik.link||{},sikRssi=sik.rssi?.latest||{};
   const nodeCounts = rows.reduce((acc, q) => { acc[q.node_id] = (acc[q.node_id] || 0) + 1; return acc; }, {});
-  const wsnCard=card('QoS Hop 1 · WSN → UGV','Metrik per node pada observation window aktif',rows.length?`<div class="table-wrap" tabindex="0" role="region" aria-label="Tabel QoS WSN ke UGV"><table class="data-table"><thead><tr><th>Node</th><th class="right">Unique / Exp</th><th class="right">PDR</th><th class="right">PLR</th><th class="right">Throughput</th><th class="right">IAT</th></tr></thead><tbody>${rows.map(q=>`<tr><td class="strong"><span class="node-swatch n${q.node_id}" aria-hidden="true"></span> ${esc(q.node_name)}${nodeCounts[q.node_id]>1?`<span class="boot-sub">${esc(String(q.boot_id||'UNKNOWN').slice(0,10))}</span>`:''}</td><td class="right numeric">${num(q.unique)} / ${num(q.expected)}</td><td class="right numeric">${fmtPct(q.pdr.value,2)}</td><td class="right numeric">${fmtPct(q.plr.value,2)}</td><td class="right numeric">${fmtBitrateText(q.throughput?.value)}</td><td class="right numeric">${fmtUnit(q.iat?.mean,1,'ms')}</td></tr>`).join('')}</tbody></table></div>`:empty('QoS WSN belum tersedia','Belum ada record udp_rx langsung dari UGV pada sesi ini.','qos'),`<button class="btn small subtle" data-view="qos">Analisis QoS ${icon('arrow')}</button>`);
+  const wsnCard=card('QoS Hop 1 · WSN → UGV','Per-node active window',rows.length?`<div class="table-wrap" tabindex="0" role="region" aria-label="Tabel QoS WSN ke UGV"><table class="data-table"><thead><tr><th>Node</th><th class="right">Unique / Exp</th><th class="right">PDR</th><th class="right">PLR</th><th class="right">Throughput</th><th class="right">IAT</th></tr></thead><tbody>${rows.map(q=>`<tr><td class="strong"><span class="node-swatch n${q.node_id}" aria-hidden="true"></span> ${esc(q.node_name)}${nodeCounts[q.node_id]>1?`<span class="boot-sub">${esc(String(q.boot_id||'UNKNOWN').slice(0,10))}</span>`:''}</td><td class="right numeric">${num(q.unique)} / ${num(q.expected)}</td><td class="right numeric">${fmtPct(q.pdr.value,2)}</td><td class="right numeric">${fmtPct(q.plr.value,2)}</td><td class="right numeric">${fmtBitrateText(q.throughput?.value)}</td><td class="right numeric">${fmtUnit(q.iat?.mean,1,'ms')}</td></tr>`).join('')}</tbody></table></div>`:empty('QoS WSN belum tersedia','Belum ada record udp_rx langsung dari UGV pada sesi ini.','qos'),`<button class="btn small subtle" data-view="qos">Analisis QoS ${icon('arrow')}</button>`);
   const sikRows=[
-    ['Status link SiK',badge(sikLink.state||'NOT MEASURED',linkTone(sikLink.state),sikLink.state==='CONNECTED')],
-    ['Frame unik / expected',sikOv.expected?`${num(sikOv.unique_rx)} / ${num(sikOv.expected)} (${num(sikOv.node_frames)} node · ${num(sikOv.hb_frames)} hb)`:'N/A'],
-    ['PDR / PLR SiK',finite(sikOv.pdr?.value)?`${fmtPct(sikOv.pdr.value,2)} / ${fmtPct(sikOv.plr.value,2)}`:'NOT MEASURED'],
-    ['Throughput SiK',sikOv.total_rx_frames > 0 ? fmtBitrateText(sikOv.throughput?.value) : (finite(sikOv.ugv_tx_throughput_bps) ? `${fmtBitrateText(sikOv.ugv_tx_throughput_bps)} (UGV TX)` : fmtBitrateText(sikOv.throughput?.value))],
-    ['SiK RSSI (UGV / UAV)',sikRssi.valid?`${finite(sikRssi.ugv_rssi_dbm)?num(sikRssi.ugv_rssi_dbm,1)+' dBm':'N/A'} / ${finite(sikRssi.uav_rssi_dbm)?num(sikRssi.uav_rssi_dbm,1)+' dBm':'N/A'}`:'N/A'],
-    ['Noise / SNR SiK',finite(sikRssi.noise_dbm)||finite(sikRssi.snr_db)?`${finite(sikRssi.noise_dbm)?num(sikRssi.noise_dbm,1)+' dBm':'N/A'} / ${finite(sikRssi.snr_db)?num(sikRssi.snr_db,1)+' dB':'N/A'}`:'N/A'],
-    ['IAT mean / Jitter',finite(sikOv.iat_mean_ms)?`${num(sikOv.iat_mean_ms,1)} ms / ${fmtUnit(sikOv.iat_jitter_mean_ms,1,'ms')}`:'N/A'],
-    ['CRC / Framing / JSON Err',`${num(sikOv.crc_errors??0)} / ${num(sikOv.framing_errors??0)} / ${num(sikOv.json_errors??0)}`],
-    ['UGV TX / Deferred',sikOv.ugv_tx_frames?`${num(sikOv.ugv_tx_frames)} terkirim · ${num(sikOv.ugv_tx_deferred)} ditunda`:'N/A (tidak merekam port UGV)'],
+    ['Link State',badge(sikLink.state||'NOT MEASURED',linkTone(sikLink.state),sikLink.state==='CONNECTED')],
+    ['Frames (Unique/Exp)',sikOv.expected?`${num(sikOv.unique_rx)} / ${num(sikOv.expected)} (${num(sikOv.node_frames)} node · ${num(sikOv.hb_frames)} hb)`:'N/A'],
+    ['PDR / PLR',finite(sikOv.pdr?.value)?`${fmtPct(sikOv.pdr.value,2)} / ${fmtPct(sikOv.plr.value,2)}`:'NOT MEASURED'],
+    ['Throughput',sikOv.total_rx_frames > 0 ? fmtBitrateText(sikOv.throughput?.value) : (finite(sikOv.ugv_tx_throughput_bps) ? `${fmtBitrateText(sikOv.ugv_tx_throughput_bps)} (UGV TX)` : fmtBitrateText(sikOv.throughput?.value))],
+    ['RSSI (UGV / UAV)',sikRssi.valid?`${finite(sikRssi.ugv_rssi_dbm)?num(sikRssi.ugv_rssi_dbm,1)+' dBm':'N/A'} / ${finite(sikRssi.uav_rssi_dbm)?num(sikRssi.uav_rssi_dbm,1)+' dBm':'N/A'}`:'N/A'],
+    ['CRC / Frame Err',`${num(sikOv.crc_errors??0)} / ${num(sikOv.framing_errors??0)}`],
   ];
-  const sikCard=card('QoS Hop 2 · UGV → UAV (SiK Radio)','Link Holybro 433 MHz · NetID 80 · 64 kbps ECC',`<div class="card-inner">${details(sikRows)}</div>`,`<button class="btn small subtle" data-view="qos">Detail SiK ${icon('arrow')}</button>`,'<span>OWD: NOT MEASURED (UTC belum tersinkronisasi)</span>');
+  if (sikOv.ugv_tx_frames) {
+    sikRows.push(['UGV TX',`${num(sikOv.ugv_tx_frames)} sent · ${num(sikOv.ugv_tx_deferred)} deferred`]);
+  }
+  const sikCard=card('QoS Hop 2 · UGV → UAV','SiK 433 MHz · NetID 80 · 64 kbps ECC',`<div class="card-inner">${details(sikRows)}</div>`,`<button class="btn small subtle" data-view="qos">Detail SiK ${icon('arrow')}</button>`,'<span>OWD: NOT MEASURED (UTC unsynced)</span>');
   return `<div class="grid two-columns qos-highlight-grid">${wsnCard}${sikCard}</div>`;
 }
 function recordingSummarySection() {
@@ -471,18 +472,15 @@ function overview() {
   const sikTone = finite(sikPdr) ? (sikPdr >= 95 ? 'teal' : sikPdr >= 80 ? 'amber' : 'red') : linkTone(sikLink.state);
   const thrTone = finite(activeThr) ? 'teal' : 'gray';
   const pktTone = o.telemetry > 0 ? 'teal' : 'gray';
-  const kpiBand=`<div class="grid kpi-grid">${kpi('Paket teramati',num(o.telemetry),'paket',`${o.source_role==='UAV'?'SiK RX di UAV':'UDP di UGV'} · ${num(o.observed_nodes)}/3 node teramati`,pktTone)}${kpi('WSN → UGV PDR',num(o.pdr.value,2),finite(o.pdr.value)?'%':'',finite(o.pdr.value)?`PLR ${fmtPct(100-o.pdr.value,2)} · ${num(o.unique)}/${num(o.expected)}`:'NOT MEASURED · belum ada udp_rx',pdrTone)}${kpi('Throughput',thrFmt.val,thrFmt.unit,finite(o.throughput?.value)?'Agregat payload unik WSN → UGV':(finite(activeThr)?(sikLink.source==='UGV_RF_ATI7'||sikLink.source==='UGV_TX'?'Laju kirim frame SiK UGV → UAV (TX)':'Frame unik SiK UGV → UAV (RX)'):'NOT MEASURED'),thrTone)}${kpi('SiK UGV → UAV PDR',num(sikPdr,2),finite(sikPdr)?'%':'',sikKpiNote,sikTone)}</div>`;
+  const kpiBand=`<div class="grid kpi-grid">${kpi('Paket teramati',num(o.telemetry),'pkt',`${o.source_role==='UAV'?'SiK RX':'UDP RX'} · ${num(o.observed_nodes)}/3 nodes`,pktTone)}${kpi('WSN PDR',num(o.pdr.value,2),finite(o.pdr.value)?'%':'',finite(o.pdr.value)?`PLR ${fmtPct(100-o.pdr.value,2)} · ${num(o.unique)}/${num(o.expected)}`:'NOT MEASURED · no udp_rx',pdrTone)}${kpi('Throughput',thrFmt.val,thrFmt.unit,finite(o.throughput?.value)?'WSN → UGV unique payload':(finite(activeThr)?(sikLink.source==='UGV_RF_ATI7'||sikLink.source==='UGV_TX'?'SiK TX rate (UGV → UAV)':'SiK RX unique rate'):'NOT MEASURED'),thrTone)}${kpi('SiK PDR',num(sikPdr,2),finite(sikPdr)?'%':'',sikKpiNote,sikTone)}</div>`;
   return heading('Ringkasan pengujian',sourceCaption(),exportActions())
     +mobileMonitorTabs()
     +filters()
     +realLinkPanel(kpiBand)
     +qosDualPanel()
     +`<div class="grid two-columns">${rssiCard()}${sikRssiCard()}</div>`
-    +`<div class="page-section">${sikStreamCard(10)}</div>`
     +renderMapPanel(a)
-    +`<div class="grid bottom-grid">${zoneBrief()}${storageCard()}</div>`
-    +recordingSummarySection()
-    +`<div class="grid two-columns">${qualityCard()}${card('Profil SiK Radio aktif','Konfigurasi S0–S15 pada UGV dan UAV',`<div class="card-inner">${details([['Frekuensi & Kanal','433.050–434.800 MHz · 20 ch (79,55 kHz/ch)'],['NetID / TX Power','NetID 80 · 20 dBm (100 mW)'],['Serial / Air Speed','57600 baud · 64 kbps · ECC ON'],['Framing & Pacing','MAVLINK=0 · RTSCTS=0 · Chunk 120 B / 65 ms']])}</div>`)}</div>`;
+    +recordingSummarySection();
 }
 function activeThroughputValue(o,sikOv) {
   return finite(o?.throughput?.value) ? o.throughput.value : (finite(sikOv?.throughput?.value) ? sikOv.throughput.value : sikOv?.ugv_tx_throughput_bps);
