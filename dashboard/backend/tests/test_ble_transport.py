@@ -8,6 +8,7 @@ import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
+from dashboard.backend.app.analysis import summarize
 from dashboard.backend.app.capture import CaptureService
 from dashboard.backend.app.config import Settings
 from dashboard.backend.app.server import Application, make_handler
@@ -206,6 +207,59 @@ class BleTransportTest(unittest.TestCase):
         self.assertTrue(saw_reconnecting)
         self.assertGreaterEqual(stopped["disconnections"], 1)
         self.assertGreaterEqual(calls, 2)
+
+    def test_ble_large_telemetry_json_computes_wsn_pdr(self):
+        lines = []
+        for seq in range(1, 4):
+            payload = {
+                "record_type": "udp_rx",
+                "rx_uptime_ms": 1000 + seq * 1000,
+                "src_ip": "192.168.11.11",
+                "src_port": 4210,
+                "packet_bytes": 648,
+                "status": "ACCEPTED",
+                "node_id": 1,
+                "node_name": "SHM",
+                "expected_src_port": 4210,
+                "session_index": seq,
+                "first_seq": 1,
+                "expected_rx_window": seq,
+                "seq": seq,
+                "boot_id": "n1_boot",
+                "ugv_boot_id": "ugv_ble_large",
+                "node_uptime_ms": 900 + seq * 1000,
+                "rssi": -82,
+                "valid_packet": True,
+                "payload_json": json.dumps({"padding": "A" * 1350, "rms": 0.12}),
+            }
+            encoded = ("TELEMETRY_JSON:" + json.dumps(payload, separators=(",", ":")) + "\n").encode("utf-8")
+            self.assertGreater(len(encoded), 1700)
+            lines.append(encoded)
+
+        blob = b"".join(lines)
+        chunks = [blob[i:i + 240] for i in range(0, len(blob), 240)]
+        stream = FakeBleChunkStream(chunks)
+        service = CaptureService(self.store, ble_factory=lambda _addr: stream)
+        service.start(port="80:B5:4E:D0:B9:BD", name="Uji Telemetry BLE >1700B", transport="ble")
+
+        saw_ble_recording_msg = False
+        deadline = time.time() + 5.0
+        while time.time() < deadline:
+            st = service.status()
+            if "Merekam BLE" in (st.get("message") or ""):
+                saw_ble_recording_msg = True
+            if st["records"] >= 3:
+                break
+            time.sleep(0.05)
+
+        stopped = service.stop()
+        self.assertEqual(stopped["records"], 3)
+        self.assertEqual(stopped["device_role"], "UGV")
+        self.assertTrue(saw_ble_recording_msg)
+
+        summary = summarize(self.store, stopped["session_id"])
+        self.assertEqual(summary["overview"]["telemetry"], 3)
+        self.assertEqual(summary["overview"]["pdr"]["value"], 100.0)
 
 
 if __name__ == "__main__":

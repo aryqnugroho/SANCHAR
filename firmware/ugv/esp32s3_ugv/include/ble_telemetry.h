@@ -21,11 +21,11 @@ public:
     static constexpr const char* NUS_RX_UUID      = "6E400002-B5A3-F393-E0A9-E50E24DCCA9E";
     static constexpr const char* NUS_TX_UUID      = "6E400003-B5A3-F393-E0A9-E50E24DCCA9E";
 
-    static constexpr size_t STREAM_BUFFER_BYTES = 16384;
-    static constexpr size_t MAX_LINE_BYTES      = 1280;
+    static constexpr size_t STREAM_BUFFER_BYTES = 32768;
+    static constexpr size_t MAX_LINE_BYTES      = 4096;
     static constexpr size_t CMD_MAX_BYTES       = 48;
     static constexpr size_t CMD_QUEUE_LEN       = 8;
-    static constexpr uint32_t NOTIFY_PACE_MS    = 12;
+    static constexpr uint32_t NOTIFY_PACE_MS    = 8;
 
     bool begin(const char* deviceName) {
         if (ready_) {
@@ -103,11 +103,6 @@ public:
             return;
         }
 
-        uint8_t lineBuf[MAX_LINE_BYTES];
-        memcpy(lineBuf, prefix, prefixLen);
-        memcpy(lineBuf + prefixLen, json, jsonLen);
-        lineBuf[prefixLen + jsonLen] = '\n';
-
         if (xSemaphoreTake(enqueueMutex_, 0) != pdTRUE) {
             droppedLines_++;
             return;
@@ -117,7 +112,11 @@ public:
             droppedLines_++;
             return;
         }
-        const size_t sent = xStreamBufferSend(txStream_, lineBuf, totalLen, 0);
+        const char newline = '\n';
+        const size_t sent =
+            xStreamBufferSend(txStream_, prefix, prefixLen, 0) +
+            xStreamBufferSend(txStream_, json, jsonLen, 0) +
+            xStreamBufferSend(txStream_, &newline, 1, 0);
         xSemaphoreGive(enqueueMutex_);
         if (sent == totalLen) {
             enqueuedLines_++;
@@ -164,6 +163,9 @@ public:
     uint32_t enqueuedLines() const { return enqueuedLines_.load(); }
     uint32_t droppedLines() const { return droppedLines_.load(); }
     uint32_t txBytesSent() const { return txBytesSent_.load(); }
+    uint16_t peerMtu() const {
+        return (server_ != nullptr && clientConnected_.load()) ? server_->getPeerMTU(connId_) : 0;
+    }
 
 private:
     class ServerCallbacks : public BLEServerCallbacks {

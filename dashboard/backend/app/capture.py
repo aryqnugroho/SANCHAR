@@ -440,7 +440,8 @@ class CaptureService:
                     self.current["index_pending_records"] = self.current["records_received"] - self.current["records"]
                 if self.current["status"] in {"waiting", "reconnecting"}:
                     role_label = "UAV · SiK RX" if self.current.get("device_role") == "UAV" else "UGV"
-                    self.set_status("recording", f"Merekam UART ({role_label}); raw disimpan sebelum pengolahan indeks.")
+                    mode_label = "BLE" if self.current.get("transport") == "ble" else "UART"
+                    self.set_status("recording", f"Merekam {mode_label} ({role_label}); raw disimpan sebelum pengolahan indeks.")
                 rx, run = record.get("rx_uptime_ms"), record.get("ugv_boot_id") or record.get("uav_boot_id")
                 if isinstance(rx, (int, float)) and not isinstance(rx, bool):
                     if clock_origin is None or run != clock_origin[0] or rx < clock_origin[3]:

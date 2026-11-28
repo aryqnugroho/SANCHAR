@@ -5188,11 +5188,12 @@ void printUgvGnssDiag() {
 
 void printBleStatusDiag() {
     Serial.printf(
-        "[BLE_DIAG] name=%s ready=%d enabled=%d connected=%d enqueued=%lu dropped=%lu tx_bytes=%lu\n",
+        "[BLE_DIAG] name=%s ready=%d enabled=%d connected=%d mtu=%u enqueued=%lu dropped=%lu tx_bytes=%lu\n",
         ugvBleTelemetry.deviceName(),
         ugvBleTelemetry.isReady() ? 1 : 0,
         ugvBleTelemetry.isEnabled() ? 1 : 0,
         ugvBleTelemetry.isClientConnected() ? 1 : 0,
+        static_cast<unsigned>(ugvBleTelemetry.peerMtu()),
         static_cast<unsigned long>(ugvBleTelemetry.enqueuedLines()),
         static_cast<unsigned long>(ugvBleTelemetry.droppedLines()),
         static_cast<unsigned long>(ugvBleTelemetry.txBytesSent())
