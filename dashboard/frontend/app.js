@@ -52,6 +52,7 @@ const ICONS = {
   edit:'M15 4l5 5 M4 20l4-1L21 6l-5-5L3 14l1 6z',link:'M9 15l6-6 M7 17l-2 2a4 4 0 0 1-5-5l5-5a4 4 0 0 1 5 0 M17 7l2-2a4 4 0 0 1 5 5l-5 5a4 4 0 0 1-5 0',
   trash:'M3 6h18 M8 6V4h8v2 M6 6l1 14h10l1-14 M10 11v6 M14 11v6',
   sliders:'M4 7h16 M4 17h16 M9 4v6 M15 14v6',
+  bluetooth:'M7 7l10 10-5 4V3l5 4L7 17',
   sun:'M12 3v2 M12 19v2 M4.9 4.9l1.4 1.4 M17.7 17.7l1.4 1.4 M3 12h2 M19 12h2 M4.9 19.1l1.4-1.4 M17.7 6.3l1.4-1.4 M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z',
   moon:'M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z',
 };
@@ -94,8 +95,8 @@ const initial = new URLSearchParams(location.hash.split('?')[1] || '');
 const S = {
   view:titles[location.hash.slice(1).split('?')[0]]?location.hash.slice(1).split('?')[0]:'overview',
   id:initial.get('session'),filters:Object.fromEntries([...initial].filter(([k])=>k!=='session')),
-  sessions:[],summary:null,live:{active:false},ports:[],loading:true,error:null,offset:0,records:[],total:0,
-  recordType:'',search:'',docSearch:'',nodeTab:1,compareIds:[],comparisons:[],comparisonError:'',form:{port:'',name:'',duration:''},job:null,
+  sessions:[],summary:null,live:{active:false},ports:[],bleDevices:[],bleScanning:false,transport:'serial',loading:true,error:null,offset:0,records:[],total:0,
+  recordType:'',search:'',docSearch:'',nodeTab:1,compareIds:[],comparisons:[],comparisonError:'',form:{port:'',blePort:'',name:'',duration:''},job:null,
   theme:applyTheme(localStorage.getItem(THEME_KEY)),mpOptionsOpen:false,disconnectArmed:false,portsRefreshing:false,connectError:'',activeDocId:'doc-concepts',
 };
 S.filterDraft={from:S.filters.from||'',to:S.filters.to||''};
@@ -155,7 +156,11 @@ function renderSidebar() {
 function renderMpPopover() {
   const pop = $('#mp-options-popover');
   if (!pop) return;
-  patchHTML(pop, `<div class="mp-pop-head"><strong>Pengaturan sesi serial</strong><button type="button" class="icon-button mp-pop-close" data-action="mp-options-close" aria-label="Tutup pengaturan cepat">${icon('close')}</button></div><div class="mp-pop-body"><label>Nama pengujian<input id="capture-name" form="capture-form" placeholder="Contoh: Uji jarak SiK 100m" value="${esc(S.form.name)}" maxlength="120"></label><label>Durasi (detik, opsional)<input id="capture-duration" form="capture-form" type="number" min="1" max="604800" placeholder="Sampai dihentikan" value="${esc(S.form.duration)}"></label><p class="mp-pop-hint">Otomatis mengenali UGV (ESP32-S3) atau UAV-01 (SiK RX) pada <code>115200</code> baud.</p></div><div class="mp-pop-foot"><button type="button" class="btn small subtle" data-action="mp-options-reset">Reset</button><button type="button" class="btn small primary" data-action="mp-options-close">Selesai</button></div>`);
+  const isBle = (S.live.active ? (S.live.transport || 'serial') : S.transport) === 'ble';
+  const popHint = isBle
+    ? 'Terhubung nirkabel langsung ke UGV (<code>SANCHAR-UGV-01</code>) via BLE Nordic UART Service tanpa mengganggu Wi-Fi laptop maupun SoftAP.'
+    : 'Otomatis mengenali UGV (ESP32-S3) atau UAV-01 (SiK RX) pada <code>115200</code> baud.';
+  patchHTML(pop, `<div class="mp-pop-head"><strong>Pengaturan sesi ${isBle?'BLE':'serial'}</strong><button type="button" class="icon-button mp-pop-close" data-action="mp-options-close" aria-label="Tutup pengaturan cepat">${icon('close')}</button></div><div class="mp-pop-body"><label>Nama pengujian<input id="capture-name" form="capture-form" placeholder="Contoh: Uji jarak SiK 100m" value="${esc(S.form.name)}" maxlength="120"></label><label>Durasi (detik, opsional)<input id="capture-duration" form="capture-form" type="number" min="1" max="604800" placeholder="Sampai dihentikan" value="${esc(S.form.duration)}"></label><p class="mp-pop-hint">${popHint}</p></div><div class="mp-pop-foot"><button type="button" class="btn small subtle" data-action="mp-options-reset">Reset</button><button type="button" class="btn small primary" data-action="mp-options-close">Selesai</button></div>`);
   pop.hidden = !S.mpOptionsOpen || Boolean(S.live.active);
   if (!pop.hidden) {
     const trigger = $('[data-action="mp-options"]');
@@ -186,18 +191,28 @@ function renderHeader() {
   const active = Boolean(S.live.active);
   const mobile = isMobileNav();
   const hasDraft = Boolean(S.form.name || S.form.duration);
+  const displayTransport = active ? (S.live.transport || 'serial') : S.transport;
+  const displayBle = displayTransport === 'ble';
   const statusEl = active
     ? `<span class="mp-status is-live" title="${esc(S.live.message || 'Tersambung')}"><span class="dot live-pulse"></span><span>${esc(S.live.device_role || 'LIVE')}</span><span class="mp-count numeric">${num(S.live.records)}</span></span>`
-    : `<span class="mp-status" title="UART offline — arsip pengujian tetap dapat ditinjau"><span class="dot"></span><span>Offline</span></span>`;
-  const activePort = active ? (S.live.port || '') : S.form.port;
-  const activeExtraOption = active && activePort && !S.ports.some(p => p.device === activePort)
-    ? `<option value="${esc(activePort)}" selected>${esc(activePort)} · Aktif</option>`
-    : '';
-  const portOptions = `${activeExtraOption}<option value="">${S.ports.length ? 'Auto COM' : '0 port COM (tekan R)'}</option>${S.ports.map(p=>`<option value="${esc(p.device)}" ${activePort===p.device?'selected':''}>${esc(p.device)}${p.description?' · '+esc(p.description):''}</option>`).join('')}`;
+    : `<span class="mp-status" title="${displayBle?'BLE offline — arsip pengujian tetap dapat ditinjau':'UART offline — arsip pengujian tetap dapat ditinjau'}"><span class="dot"></span><span>Offline</span></span>`;
+  const activePort = displayBle ? (active ? (S.live.port || '') : S.form.blePort) : (active ? (S.live.port || '') : S.form.port);
+  const activeExtraOption = displayBle
+    ? (active && activePort && !S.bleDevices.some(d => d.device === activePort)
+      ? `<option value="${esc(activePort)}" selected>${esc(S.live.ble_name || activePort)} · Aktif</option>`
+      : '')
+    : (active && activePort && !S.ports.some(p => p.device === activePort)
+      ? `<option value="${esc(activePort)}" selected>${esc(activePort)} · Aktif</option>`
+      : '');
+  const portOptions = displayBle
+    ? `${activeExtraOption}<option value="">${S.bleScanning ? 'Memindai BLE...' : (S.bleDevices.length ? 'Auto SANCHAR BLE' : 'Auto SANCHAR BLE (klik Scan)')}</option>${S.bleDevices.map(d=>`<option value="${esc(d.device)}" ${activePort===d.device?'selected':''}>${esc(d.name)}${d.rssi!=null?' · '+d.rssi+' dBm':''}</option>`).join('')}`
+    : `${activeExtraOption}<option value="">${S.ports.length ? 'Auto COM' : '0 port COM (tekan R)'}</option>${S.ports.map(p=>`<option value="${esc(p.device)}" ${activePort===p.device?'selected':''}>${esc(p.device)}${p.description?' · '+esc(p.description):''}</option>`).join('')}`;
+  const transportToggle = `<div class="mp-transport-toggle" role="group" aria-label="Mode koneksi perangkat"><button type="button" class="mp-transport-btn ${!displayBle?'is-active':''}" data-action="set-transport" data-transport="serial" aria-pressed="${!displayBle}" ${active?'disabled':''}>USB</button><button type="button" class="mp-transport-btn ${displayBle?'is-active':''}" data-action="set-transport" data-transport="ble" aria-pressed="${displayBle}" ${active?'disabled':''}>BLE</button></div>`;
+  const refreshingNow = displayBle ? S.bleScanning : S.portsRefreshing;
   const topnavHtml = mobile ? '' : `<div class="topnav-wrap"><nav class="topnav-bar" aria-label="Navigasi utama"><div class="topnav-group topnav-primary">${PRIMARY_NAV.map(([id,label])=>`<button type="button" class="topnav-item ${S.view===id?'active':''}" data-view="${id}" ${S.view===id?'aria-current="page"':''}><span>${label}</span>${id==='overview'&&active?'<span class="dot nav-dot live-pulse"></span>':''}</button>`).join('')}</div><div class="topnav-group topnav-secondary" aria-label="Sesi, inspeksi, dan referensi">${SECONDARY_NAV.map(([id,label])=>`<button type="button" class="topnav-item ${S.view===id?'active':''}" data-view="${id}" title="${esc(titles[id])}" ${S.view===id?'aria-current="page"':''}><span>${label}</span></button>`).join('')}</div><span class="topnav-indicator" aria-hidden="true"></span></nav></div>`;
-  const disconnectBtn = `<button type="button" class="btn small danger mp-connect-btn ${S.disconnectArmed?'is-armed':''}" data-action="stop-capture" aria-label="${S.disconnectArmed?'Konfirmasi hentikan perekaman serial UART':'Putuskan serial UART'}">${icon('stop')}<span>${S.disconnectArmed?'Konfirmasi putus?':'Disconnect'}</span></button>`;
-  const connectBtn = `<button type="submit" class="btn small primary mp-connect-btn" aria-label="Hubungkan serial UART">${icon('play')}<span>Connect</span></button>`;
-  patchHTML($('#header'),`<div class="topbar-main"><div class="topbar-left"><button class="icon-button hide-desktop" data-action="menu" aria-label="Buka navigasi" aria-controls="sidebar" aria-expanded="${$('#sidebar').classList.contains('open')}">${icon('menu')}</button><button type="button" class="topbar-brand-btn" data-action="go-home" title="SANCHAR · Ringkasan pengujian">${sancharLogoSvg('topbar-svg')}<span class="topbar-brand-word">SANCHAR</span></button><span class="mp-sep" aria-hidden="true"></span><form id="capture-form" class="mp-serial-bar" role="group" aria-label="Kontrol koneksi serial UART">${statusEl}<span class="mp-sep" aria-hidden="true"></span><select id="capture-port" class="mp-port-select" aria-label="Pilih port COM serial" ${active?'disabled':''}>${portOptions}</select><button type="button" class="icon-button mp-btn-icon ${S.portsRefreshing?'is-spinning':''}" data-action="ports-refresh" aria-label="Muat ulang daftar port COM" title="Refresh port COM (R)" ${active?'disabled':''}>${icon('refresh')}</button><span class="mp-sep mp-baud-sep" aria-hidden="true"></span><span class="mp-baud mono" title="Kecepatan serial tetap 115200 baud">115200</span><button type="button" class="icon-button mp-btn-icon ${S.mpOptionsOpen?'is-active':''} ${hasDraft?'has-draft':''}" data-action="mp-options" aria-label="Opsi cepat nama dan durasi sesi" aria-expanded="${S.mpOptionsOpen}" title="Opsi nama &amp; durasi sesi" ${active?'disabled':''}>${icon('sliders')}</button>${active?disconnectBtn:connectBtn}</form></div><div class="topbar-right"><select id="session-select" aria-label="Sesi pengujian aktif"><option value="">${S.sessions.length?'Pilih pengujian tersimpan':'Belum ada pengujian'}</option>${S.sessions.map(s=>`<option value="${s.id}" ${s.id===S.id?'selected':''}>${compactSessionLabel(s)}</option>`).join('')}</select><button type="button" class="btn small" data-action="import" aria-label="Impor data pengujian">${icon('plus')}<span>Impor data</span></button><button type="button" class="icon-button theme-toggle" data-action="toggle-theme" aria-label="${S.theme==='dark'?'Ganti ke tampilan terang':'Ganti ke tampilan carbon'}" title="${S.theme==='dark'?'Tampilan Terang (T)':'Tampilan Carbon (T)'}">${icon(S.theme==='dark'?'sun':'moon')}</button></div></div>${topnavHtml}`);
+  const disconnectBtn = `<button type="button" class="btn small danger mp-connect-btn ${S.disconnectArmed?'is-armed':''}" data-action="stop-capture" aria-label="${S.disconnectArmed?'Konfirmasi hentikan perekaman':'Putuskan koneksi perangkat'}">${icon('stop')}<span>${S.disconnectArmed?'Konfirmasi putus?':'Disconnect'}</span></button>`;
+  const connectBtn = `<button type="submit" class="btn small primary mp-connect-btn" aria-label="${displayBle?'Hubungkan ke UGV lewat Bluetooth BLE':'Hubungkan serial UART'}">${icon(displayBle?'bluetooth':'play')}<span>Connect</span></button>`;
+  patchHTML($('#header'),`<div class="topbar-main"><div class="topbar-left"><button class="icon-button hide-desktop" data-action="menu" aria-label="Buka navigasi" aria-controls="sidebar" aria-expanded="${$('#sidebar').classList.contains('open')}">${icon('menu')}</button><button type="button" class="topbar-brand-btn" data-action="go-home" title="SANCHAR · Ringkasan pengujian">${sancharLogoSvg('topbar-svg')}<span class="topbar-brand-word">SANCHAR</span></button><span class="mp-sep" aria-hidden="true"></span><form id="capture-form" class="mp-serial-bar" role="group" aria-label="Kontrol koneksi perangkat UGV dan UAV">${statusEl}<span class="mp-sep" aria-hidden="true"></span>${transportToggle}<select id="capture-port" class="mp-port-select" aria-label="${displayBle?'Pilih perangkat Bluetooth BLE UGV':'Pilih port COM serial'}" ${active?'disabled':''}>${portOptions}</select><button type="button" class="icon-button mp-btn-icon ${refreshingNow?'is-spinning':''}" data-action="ports-refresh" aria-label="${displayBle?'Pindai perangkat BLE UGV':'Muat ulang daftar port COM'}" title="${displayBle?'Scan BLE (R)':'Refresh port COM (R)'}" ${active?'disabled':''}>${icon('refresh')}</button><span class="mp-sep mp-baud-sep" aria-hidden="true"></span><span class="mp-baud mono" title="${displayBle?'Bluetooth Low Energy 5.0 Nordic UART Service':'Kecepatan serial tetap 115200 baud'}">${displayBle?'BLE NUS':'115200'}</span><button type="button" class="icon-button mp-btn-icon ${S.mpOptionsOpen?'is-active':''} ${hasDraft?'has-draft':''}" data-action="mp-options" aria-label="Opsi cepat nama dan durasi sesi" aria-expanded="${S.mpOptionsOpen}" title="Opsi nama &amp; durasi sesi" ${active?'disabled':''}>${icon('sliders')}</button>${active?disconnectBtn:connectBtn}</form></div><div class="topbar-right"><select id="session-select" aria-label="Sesi pengujian aktif"><option value="">${S.sessions.length?'Pilih pengujian tersimpan':'Belum ada pengujian'}</option>${S.sessions.map(s=>`<option value="${s.id}" ${s.id===S.id?'selected':''}>${compactSessionLabel(s)}</option>`).join('')}</select><button type="button" class="btn small" data-action="import" aria-label="Impor data pengujian">${icon('plus')}<span>Impor data</span></button><button type="button" class="icon-button theme-toggle" data-action="toggle-theme" aria-label="${S.theme==='dark'?'Ganti ke tampilan terang':'Ganti ke tampilan carbon'}" title="${S.theme==='dark'?'Tampilan Terang (T)':'Tampilan Carbon (T)'}">${icon(S.theme==='dark'?'sun':'moon')}</button></div></div>${topnavHtml}`);
   if (!mobile) requestAnimationFrame(syncNavIndicator);
   const banner=$('#live-banner');
   banner.classList.remove('is-error');
@@ -207,7 +222,11 @@ function renderHeader() {
   if (connBanner) {
     connBanner.hidden = !S.connectError || active;
     if (!connBanner.hidden) {
-      connBanner.innerHTML = `<div class="connect-banner-body">${icon('warning')}<div><strong>Koneksi serial gagal: ${esc(S.connectError)}</strong><span>Periksa kabel USB data (UGV CH343 / UAV CH9102), pastikan tidak ada Serial Monitor PlatformIO lain yang memakai port COM, lalu klik Refresh Port.</span></div></div><div class="connect-banner-actions">${button('Refresh Port','ports-refresh','refresh','small')}${button('Tutup','dismiss-connect-error','close','small subtle')}</div>`;
+      const errTitle = S.transport === 'ble' ? `Koneksi BLE gagal: ${esc(S.connectError)}` : `Koneksi serial gagal: ${esc(S.connectError)}`;
+      const errHint = S.transport === 'ble'
+        ? 'Pastikan UGV menyala, Bluetooth Windows aktif, tidak ada aplikasi lain yang mengikat SANCHAR-UGV-01, lalu klik Scan UGV.'
+        : 'Periksa kabel USB data (UGV CH343 / UAV CH9102), pastikan tidak ada Serial Monitor PlatformIO lain yang memakai port COM, lalu klik Refresh Port.';
+      connBanner.innerHTML = `<div class="connect-banner-body">${icon('warning')}<div><strong>${errTitle}</strong><span>${errHint}</span></div></div><div class="connect-banner-actions">${button(S.transport==='ble'?'Scan UGV':'Refresh Port','ports-refresh','refresh','small')}${button('Tutup','dismiss-connect-error','close','small subtle')}</div>`;
     }
   }
 }
@@ -503,7 +522,7 @@ function recordingSummarySection() {
     return `<section id="recording-brief" class="card page-section"><div class="card-header"><div><h2>Rekaman terakhir</h2><p>Status akuisisi serial UART terakhir dari port UGV atau UAV-01</p></div>${badge('Standby','gray')}</div><div class="card-inner"><p class="small">Belum ada rekaman UART pada sesi runtime ini. Pilih port COM di kiri atas header lalu tekan <strong>Connect</strong> untuk mulai merekam.</p></div></section>`;
   }
   const metrics=`<div class="recording-stats"><div class="recording-stat"><div class="value">${num(l.records)}</div><div class="label">record valid</div></div><div class="recording-stat"><div class="value">${num(l.raw_lines)}</div><div class="label">baris serial mentah</div></div><div class="recording-stat"><div class="value">${num(l.disconnections)}</div><div class="label">koneksi terputus</div></div></div>`;
-  const rowsLeft=[['Peran terdeteksi',esc(l.device_role||'Menunggu stream')],['Port',`<span class="mono">${esc(l.port||'Menunggu perangkat')} · 115200 baud</span>`],['Data pertama',date(l.first_record_at)],['Data terakhir',date(l.last_record_at)]];
+  const rowsLeft=[['Peran terdeteksi',esc(l.device_role||'Menunggu stream')],[l.transport==='ble'?'Bluetooth BLE':'Port',l.transport==='ble'?`<span class="mono">BLE NUS · ${esc(l.ble_name||l.port||'SANCHAR-UGV-01')}</span>`:`<span class="mono">${esc(l.port||'Menunggu perangkat')} · 115200 baud</span>`],['Data pertama',date(l.first_record_at)],['Data terakhir',date(l.last_record_at)]];
   const rowsRight=[['Status perekaman',esc(stateLabels[l.status] || l.status || 'N/A')],['Waktu selesai',l.ended_at?date(l.ended_at):(active?'Masih berlangsung':'N/A')],['Antrean serial',finite(l.serial_pending_bytes)?num(l.serial_pending_bytes)+' byte':'N/A'],['Antrean indeks',num(l.index_pending_records)],['Selisih relatif clock',finite(l.relative_clock_divergence_s)?num(l.relative_clock_divergence_s,3)+' s (bukan OWD)':'N/A']];
   const pathNote=l.folder?`<div class="recording-path"><strong>Folder data mentah</strong><code>${esc(l.folder)}</code></div>`:'';
   const scopeBadge=differentSession?badge('Sesi berbeda dari tampilan aktif','amber'):'';
@@ -1241,6 +1260,26 @@ async function refreshPorts({silent=false}={}) {
     setTimeout(() => { S.portsRefreshing = false; renderHeader(); }, silent ? 0 : 280);
   }
 }
+async function scanBleDevices({silent=false}={}) {
+  if (S.bleScanning) return;
+  S.bleScanning = true;
+  renderHeader();
+  try{
+    S.bleDevices = await api('/api/ble/devices');
+    const sanchar = S.bleDevices.find(d => d.is_sanchar);
+    if (sanchar && (!S.form.blePort || !S.bleDevices.some(d => d.device === S.form.blePort))) {
+      S.form.blePort = sanchar.device;
+    }
+    if (!silent) {
+      toast(S.bleDevices.length ? `${S.bleDevices.length} perangkat BLE ditemukan.` : 'Belum ada perangkat SANCHAR BLE terdeteksi.');
+    }
+  }catch(e){
+    if (!silent) toast(e.message);
+  }finally{
+    S.bleScanning = false;
+    renderHeader();
+  }
+}
 function modal(title,body,actions='') {$('#modal').innerHTML=`<div class="modal-header"><h2 id="modal-title">${title}</h2><button class="icon-button" data-action="modal-close" aria-label="Tutup dialog">${icon('close')}</button></div><div class="modal-body">${body}</div>${actions?`<div class="modal-actions">${actions}</div>`:''}`;if(!$('#modal').open)$('#modal').showModal();}
 function rawModal(title,record,actions='') {
   const sources=record._sources||[];
@@ -1366,7 +1405,20 @@ document.addEventListener('click',async event=>{
       case 'choose-files':$('#file-input').click();break;
       case 'choose-folder':$('#folder-input').click();break;
       case 'scan':{const job=await api('/api/repository/scan',{method:'POST',body:'{}'});watchJob(job.id);break;}
-      case 'ports-refresh':S.connectError='';await refreshPorts();break;
+      case 'set-transport':{
+        const nextTransport = target.dataset.transport === 'ble' ? 'ble' : 'serial';
+        if (S.transport !== nextTransport) {
+          S.transport = nextTransport;
+          S.connectError = '';
+          renderHeader();
+          if (S.mpOptionsOpen) renderMpPopover();
+          if (nextTransport === 'ble' && !S.bleDevices.length) {
+            await scanBleDevices({silent:true});
+          }
+        }
+        break;
+      }
+      case 'ports-refresh':S.connectError='';if(S.transport==='ble'){await scanBleDevices();}else{await refreshPorts();}break;
       case 'dismiss-connect-error':S.connectError='';renderHeader();break;
       case 'mp-options':S.mpOptionsOpen=!S.mpOptionsOpen;renderHeader();renderMpPopover();if(S.mpOptionsOpen)$('#capture-name')?.focus();break;
       case 'mp-options-close':S.mpOptionsOpen=false;renderMpPopover();renderHeader();break;
@@ -1465,7 +1517,7 @@ document.addEventListener('change',async event=>{
   const {id,value}=event.target;
   try{
     if(id==='session-select'){if(!value)return;S.id=value;resetFilters();S.recordType='';S.search='';S.offset=0;S.summary=null;S.loading=true;render();await refresh();}
-    else if(id==='capture-port'){S.form.port=value;renderHeader();}
+    else if(id==='capture-port'){if(S.transport==='ble')S.form.blePort=value;else S.form.port=value;renderHeader();}
     else if(id==='node-filter'||id==='run-filter'){S.filters[id==='node-filter'?'node':'run']=value;S.offset=0;await refresh({sessions:false});}
     else if(id==='record-type'){S.recordType=value;S.offset=0;await loadRecords();render();}
     else if(id==='map-provider'){setMapProvider(value);}
@@ -1503,7 +1555,8 @@ document.addEventListener('submit',async event=>{
   if(event.target.id!=='capture-form')return;
   event.preventDefault();const submit=event.target.querySelector('[type=submit]');if(submit)submit.disabled=true;
   S.mpOptionsOpen=false;S.connectError='';renderMpPopover();renderHeader();
-  try{S.live=await api('/api/live/start',{method:'POST',body:JSON.stringify({name:S.form.name,port:S.form.port,duration:S.form.duration||null})});S.id=S.live.session_id;resetFilters();await refresh();toast('Koneksi serial dimulai. Menunggu stream UGV atau UAV.');}catch(error){S.connectError=error.message||'Port serial tidak dapat dibuka.';renderHeader();toast(S.connectError);if(submit)submit.disabled=false;}
+  const selectedPort=S.transport==='ble'?S.form.blePort:S.form.port;
+  try{S.live=await api('/api/live/start',{method:'POST',body:JSON.stringify({name:S.form.name,port:selectedPort,duration:S.form.duration||null,transport:S.transport})});S.id=S.live.session_id;resetFilters();await refresh();toast(S.transport==='ble'?'Koneksi BLE dimulai. Menunggu stream UGV.':'Koneksi serial dimulai. Menunggu stream UGV atau UAV.');}catch(error){S.connectError=error.message||'Koneksi tidak dapat dibuka.';renderHeader();toast(S.connectError);if(submit)submit.disabled=false;}
 });
 document.addEventListener('keydown',event=>{
   if(event.key==='Escape'&&S.mpOptionsOpen){S.mpOptionsOpen=false;renderMpPopover();renderHeader();$('[data-action="mp-options"]')?.focus();}
@@ -1523,7 +1576,8 @@ document.addEventListener('keydown',event=>{
     toast(S.theme === 'dark' ? 'Tampilan Dark Carbon aktif.' : 'Tampilan Warm Alabaster Light aktif.');
   } else if ((event.key === 'r' || event.key === 'R') && !S.live.active) {
     event.preventDefault();
-    refreshPorts();
+    if (S.transport === 'ble') scanBleDevices();
+    else refreshPorts();
   } else if (event.key === '/') {
     event.preventDefault();
     const searchInput = $('#record-search') || $('#docs-search');

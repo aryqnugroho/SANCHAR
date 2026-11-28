@@ -22,6 +22,7 @@
 
 #include <lwip/ip4_addr.h>
 #include "gnss_nmea.h"
+#include "ble_telemetry.h"
 
 
 // =====================================================
@@ -1312,6 +1313,15 @@ void setupSDStorage() {
 
 
 // =====================================================
+namespace BleConfig {
+    constexpr const char* DEVICE_NAME = "SANCHAR-UGV-01";
+    constexpr bool AUTO_START = true;
+}
+
+BleTelemetryServer ugvBleTelemetry;
+
+
+// =====================================================
 // 17. SYSTEM JSON OUTPUT
 // =====================================================
 
@@ -1332,6 +1342,8 @@ void emitSystemRecord(JsonDocument &record) {
     Serial.print("SYSTEM_JSON:");
 
     Serial.println(json);
+
+    ugvBleTelemetry.enqueueLine("SYSTEM_JSON:", json.c_str());
 
     queueSDRecord(
         SDRecordType::SYSTEM,
@@ -2865,6 +2877,7 @@ void emitTelemetryRecord(
 
     Serial.println(telemetryJson);
 
+    ugvBleTelemetry.enqueueLine("TELEMETRY_JSON:", telemetryJson.c_str());
 
     queueSDRecord(
         SDRecordType::TELEMETRY,
@@ -5173,6 +5186,47 @@ void printUgvGnssDiag() {
 }
 
 
+void printBleStatusDiag() {
+    Serial.printf(
+        "[BLE_DIAG] name=%s ready=%d enabled=%d connected=%d enqueued=%lu dropped=%lu tx_bytes=%lu\n",
+        ugvBleTelemetry.deviceName(),
+        ugvBleTelemetry.isReady() ? 1 : 0,
+        ugvBleTelemetry.isEnabled() ? 1 : 0,
+        ugvBleTelemetry.isClientConnected() ? 1 : 0,
+        static_cast<unsigned long>(ugvBleTelemetry.enqueuedLines()),
+        static_cast<unsigned long>(ugvBleTelemetry.droppedLines()),
+        static_cast<unsigned long>(ugvBleTelemetry.txBytesSent())
+    );
+}
+
+void handleDiagCommand(const char* cmd) {
+    if (cmd == nullptr || cmd[0] == '\0') {
+        return;
+    }
+    if (strcmp(cmd, "SIK_DIAG") == 0) {
+        runSiKDiagnosticProbe();
+    } else if (strcmp(cmd, "SIK_PAUSE") == 0) {
+        sikState.txPauseUntilMs = millis() + 10000UL;
+        Serial.println("[SIK_DIAG] UGV TX paused for 10000 ms");
+    } else if (strcmp(cmd, "SIK_APPLY_433_OPT") == 0) {
+        applySiK433OptimizedConfig();
+    } else if (strcmp(cmd, "GPS_DIAG") == 0) {
+        printUgvGnssDiag();
+    } else if (strcmp(cmd, "BLE_OFF") == 0) {
+        ugvBleTelemetry.setEnabled(false);
+        printBleStatusDiag();
+    } else if (strcmp(cmd, "BLE_ON") == 0) {
+        if (!ugvBleTelemetry.isReady()) {
+            ugvBleTelemetry.begin(BleConfig::DEVICE_NAME);
+        } else {
+            ugvBleTelemetry.setEnabled(true);
+        }
+        printBleStatusDiag();
+    } else if (strcmp(cmd, "BLE_STATUS") == 0) {
+        printBleStatusDiag();
+    }
+}
+
 // Poll USB Serial for non-blocking manual diagnostic commands.
 void pollUsbDiagCommand() {
     static char cmdBuffer[48];
@@ -5189,22 +5243,20 @@ void pollUsbDiagCommand() {
         }
         if (ch == '\n') {
             cmdBuffer[cmdLen] = '\0';
-            if (strcmp(cmdBuffer, "SIK_DIAG") == 0) {
-                runSiKDiagnosticProbe();
-            } else if (strcmp(cmdBuffer, "SIK_PAUSE") == 0) {
-                sikState.txPauseUntilMs = millis() + 10000UL;
-                Serial.println("[SIK_DIAG] UGV TX paused for 10000 ms");
-            } else if (strcmp(cmdBuffer, "SIK_APPLY_433_OPT") == 0) {
-                applySiK433OptimizedConfig();
-            } else if (strcmp(cmdBuffer, "GPS_DIAG") == 0) {
-                printUgvGnssDiag();
-            }
+            handleDiagCommand(cmdBuffer);
             cmdLen = 0;
             continue;
         }
         if (cmdLen < sizeof(cmdBuffer) - 1) {
             cmdBuffer[cmdLen++] = ch;
         }
+    }
+}
+
+void pollBleDiagCommand() {
+    char cmdBuffer[BleTelemetryServer::CMD_MAX_BYTES];
+    while (ugvBleTelemetry.pollCommand(cmdBuffer, sizeof(cmdBuffer))) {
+        handleDiagCommand(cmdBuffer);
     }
 }
 
@@ -5252,6 +5304,10 @@ void setup() {
 
     setupUgvGnss();
 
+    const bool bleReady = BleConfig::AUTO_START
+        ? ugvBleTelemetry.begin(BleConfig::DEVICE_NAME)
+        : false;
+
 
     JsonDocument startupRecord;
 
@@ -5285,6 +5341,9 @@ void setup() {
     startupRecord["gps_rx_gpio"] = GpsConfig::RX_PIN;
     startupRecord["gps_tx_gpio"] = GpsConfig::TX_PIN;
     startupRecord["gps_source"] = GpsConfig::POSITION_SOURCE;
+    startupRecord["ble_ready"] = bleReady;
+    startupRecord["ble_enabled"] = ugvBleTelemetry.isEnabled();
+    startupRecord["ble_device_name"] = BleConfig::DEVICE_NAME;
 
     emitSystemRecord(startupRecord);
 
@@ -5294,7 +5353,7 @@ void setup() {
     Serial.println("========================================");
 
     Serial.println(
-        "UGV READY: SOFTAP + UDP + MICROSD + SIK + GNSS"
+        "UGV READY: SOFTAP + UDP + MICROSD + SIK + GNSS + BLE"
     );
 
     Serial.println(
@@ -5315,6 +5374,12 @@ void setup() {
 
     Serial.println(
         "GPS UART2 (Auto-Detect): 9600 baud (RX=GPIO16, TX=GPIO15)"
+    );
+
+    Serial.printf(
+        "BLE Telemetry NUS: %s (%s)\n",
+        BleConfig::DEVICE_NAME,
+        bleReady ? "ACTIVE" : "DISABLED"
     );
 
     Serial.println("========================================");
@@ -5341,6 +5406,7 @@ void loop() {
     }
 
     pollUsbDiagCommand();
+    pollBleDiagCommand();
 
     runSiKForwarder();
 

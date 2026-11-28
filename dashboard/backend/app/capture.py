@@ -9,6 +9,7 @@ from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
+from .ble_transport import BleLineStream, is_ble_available, scan_ble_devices
 from .config import local_timestamp
 from .parsers import normalize, parse_serial, semantic_key, file_hash, raw_spool_stats
 
@@ -200,7 +201,7 @@ class ArchiveWriter:
 
 
 class CaptureService:
-    def __init__(self, store, serial_factory=None, port_provider=None):
+    def __init__(self, store, serial_factory=None, port_provider=None, ble_factory=None, ble_scanner=None):
         self.store, self.settings = store, store.settings
         self.lock = threading.RLock()
         self.stop_event = threading.Event()
@@ -208,6 +209,7 @@ class CaptureService:
         self.thread, self.current = None, None
         self.worker_error = None
         self.serial_factory, self.port_provider = serial_factory, port_provider
+        self.ble_factory, self.ble_scanner = ble_factory, ble_scanner
         last = next((s for s in store.sessions() if s["mode"] == "live"), None)
         if last:
             stats = raw_spool_stats(Path(last["source_path"]) / "serial_raw.jsonl")
@@ -217,6 +219,11 @@ class CaptureService:
                             "ended_at": last["ended_at"], "index_pending_records": 0,
                             "message": "Sesi terakhir tersimpan." if last["status"] == "completed"
                             else "Sesi terhenti; raw dipertahankan dan indeks dapat dipulihkan."}
+
+    def ble_devices(self, timeout_s=4.0):
+        if self.ble_scanner:
+            return self.ble_scanner()
+        return scan_ble_devices(timeout_s=timeout_s)
 
     def ports(self):
         try:
@@ -263,29 +270,52 @@ class CaptureService:
         db.commit()
         self._manifest(snapshot)
 
-    def start(self, port=None, name=None, duration=None):
+    def start(self, port=None, name=None, duration=None, transport="serial"):
         with self.lock:
             if self.thread and self.thread.is_alive():
                 raise ValueError("Perekaman lain masih aktif. Hentikan sesi tersebut terlebih dahulu.")
-            try:
-                import serial
-            except ImportError as error:
-                raise ValueError("pyserial belum tersedia. Jalankan python -m pip install pyserial.") from error
-            available = self.ports()
-            if port and port not in {p["device"] for p in available}:
-                raise ValueError("Port belum tersedia. Sambungkan UGV atau pilih deteksi perangkat baru.")
+            transport = str(transport or "serial").strip().lower()
+            if transport not in {"serial", "ble"}:
+                raise ValueError("Mode koneksi tidak dikenali. Pilih USB serial atau Bluetooth BLE.")
             if duration is not None and not (0 < duration <= 7 * 24 * 3600):
                 raise ValueError("Durasi harus positif dan paling lama tujuh hari.")
+
+            available = []
+            chosen = None
+            if transport == "serial":
+                try:
+                    import serial
+                except ImportError as error:
+                    raise ValueError("pyserial belum tersedia. Jalankan python -m pip install pyserial.") from error
+                available = self.ports()
+                if port and port not in {p["device"] for p in available}:
+                    raise ValueError("Port belum tersedia. Sambungkan UGV atau pilih deteksi perangkat baru.")
+                chosen = next((p for p in available if p["device"] == port), None)
+                wait_message = "Menunggu record UGV atau UAV yang valid."
+            else:
+                if self.ble_factory is None and not is_ble_available():
+                    raise ValueError("bleak belum tersedia. Jalankan python -m pip install bleak.")
+                if not port:
+                    ble_list = self.ble_devices()
+                    chosen = next((d for d in ble_list if d.get("is_sanchar")), None)
+                    if not chosen:
+                        raise ValueError(
+                            "Perangkat BLE SANCHAR-UGV-01 tidak ditemukan. Pastikan UGV menyala lalu klik Scan BLE."
+                        )
+                    port = chosen["device"]
+                wait_message = f"Menghubungkan ke BLE {chosen['name'] if chosen else port}..."
+
             stamp = datetime.now().astimezone().strftime("%Y%m%d_%H%M%S_%f")
             folder = self.settings.results / stamp
             folder.mkdir(parents=True, exist_ok=False)
             sid = self.store.create_session(name or f"Pengujian UGV/UAV · {stamp}", folder, mode="live", status="waiting")
-            chosen = next((p for p in available if p["device"] == port), None)
             self.current = {"session_id": sid, "folder": str(folder), "name": name or f"Pengujian {stamp}",
-                "status": "waiting", "port": port, "baud": 115200, "capture_version": 2, "device_role": None,
+                "status": "waiting", "transport": transport, "port": port,
+                "ble_name": chosen.get("name") if (transport == "ble" and chosen) else None,
+                "baud": 115200 if transport == "serial" else None, "capture_version": 2, "device_role": None,
                 "started_at": local_timestamp(), "first_record_at": None, "last_record_at": None,
                 "ended_at": None, "records": 0, "records_received": 0, "raw_lines": 0,
-                "partial_lines": 0, "duration": duration, "message": "Menunggu record UGV atau UAV yang valid.",
+                "partial_lines": 0, "duration": duration, "message": wait_message,
                 "serial_number": chosen.get("serial_number") if chosen else None, "disconnections": 0,
                 "serial_pending_bytes": 0, "spool_pending_bytes": 0, "index_pending_records": 0,
                 "relative_clock_divergence_s": None, "clock_run": None, "drained_bytes": 0,
@@ -438,35 +468,54 @@ class CaptureService:
                 if first_monotonic is not None and self.current["duration"] and time.monotonic() - first_monotonic >= self.current["duration"]:
                     break
                 if connection is None:
-                    candidates = self.ports()
-                    target, serial_number = self.current["port"], self.current.get("serial_number")
-                    if serial_number:
-                        match = next((p for p in candidates if p.get("serial_number") == serial_number), None)
-                        target = match["device"] if match else target
-                    if not target:
-                        match = next((p for p in candidates if p["device"] not in initial_devices), None)
-                        if match:
-                            target = match["device"]
-                            with self.lock:
-                                self.current["serial_number"] = match.get("serial_number")
-                    if target and target in {p["device"] for p in candidates}:
+                    transport = self.current.get("transport", "serial")
+                    if transport == "ble":
+                        target = self.current["port"]
                         try:
-                            if self.serial_factory:
-                                connection = self.serial_factory(target)
-                            else:
-                                import serial
-                                connection = serial.Serial()
-                                connection.port = target
-                                connection.baudrate = 115200
-                                connection.timeout = 0.05
-                                connection.write_timeout = 1
-                                connection.dtr = False
-                                connection.rts = False
-                                connection.open()
-                            self.set_status("waiting" if first_monotonic is None else "reconnecting", "Port terbuka; menunggu record UGV/UAV.", port=target)
-                            writer.event("port_opened", f"Serial {target} @ 115200")
+                            factory = self.ble_factory or BleLineStream
+                            connection = factory(target)
+                            self.set_status(
+                                "waiting" if first_monotonic is None else "reconnecting",
+                                "Tersambung via BLE NUS; menunggu record UGV.",
+                                port=target,
+                            )
+                            writer.event("port_opened", f"BLE NUS {target}")
                         except (OSError, ValueError) as error:
-                            raise ValueError(f"Port {target} tidak dapat dibuka. Tutup logger/monitor lain. {error}") from error
+                            if first_monotonic is None and not self.current.get("disconnections"):
+                                raise ValueError(f"Koneksi BLE {target} tidak dapat dibuka. {error}") from error
+                            self.set_status("reconnecting", f"Menghubungkan ulang BLE ke {target}...", port=target)
+                            self.stop_event.wait(0.5)
+                            continue
+                    else:
+                        candidates = self.ports()
+                        target, serial_number = self.current["port"], self.current.get("serial_number")
+                        if serial_number:
+                            match = next((p for p in candidates if p.get("serial_number") == serial_number), None)
+                            target = match["device"] if match else target
+                        if not target:
+                            match = next((p for p in candidates if p["device"] not in initial_devices), None)
+                            if match:
+                                target = match["device"]
+                                with self.lock:
+                                    self.current["serial_number"] = match.get("serial_number")
+                        if target and target in {p["device"] for p in candidates}:
+                            try:
+                                if self.serial_factory:
+                                    connection = self.serial_factory(target)
+                                else:
+                                    import serial
+                                    connection = serial.Serial()
+                                    connection.port = target
+                                    connection.baudrate = 115200
+                                    connection.timeout = 0.05
+                                    connection.write_timeout = 1
+                                    connection.dtr = False
+                                    connection.rts = False
+                                    connection.open()
+                                self.set_status("waiting" if first_monotonic is None else "reconnecting", "Port terbuka; menunggu record UGV/UAV.", port=target)
+                                writer.event("port_opened", f"Serial {target} @ 115200")
+                            except (OSError, ValueError) as error:
+                                raise ValueError(f"Port {target} tidak dapat dibuka. Tutup logger/monitor lain. {error}") from error
                     if connection is None:
                         self.stop_event.wait(0.25)
                         continue

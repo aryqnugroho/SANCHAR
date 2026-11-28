@@ -353,13 +353,17 @@ def make_handler(application):
                     return self.respond(sessions)
                 if path == "/api/serial/ports" and self.command == "GET":
                     return self.respond(app.capture.ports())
+                if path == "/api/ble/devices" and self.command == "GET":
+                    timeout = float(query["timeout"][0]) if query.get("timeout") else 4.0
+                    return self.respond(app.capture.ble_devices(timeout_s=min(max(timeout, 1.0), 12.0)))
                 if path == "/api/live" and self.command == "GET":
                     return self.respond(app.capture.status())
                 if path == "/api/live/start" and self.command == "POST":
                     data = self.body_json()
                     name = str(data.get("name") or "")[:120]
                     duration = float(data["duration"]) if data.get("duration") else None
-                    return self.respond(app.capture.start(data.get("port") or None, name, duration), 201)
+                    transport = str(data.get("transport") or "serial")
+                    return self.respond(app.capture.start(data.get("port") or None, name, duration, transport=transport), 201)
                 if path == "/api/live/stop" and self.command == "POST":
                     self.body_json()
                     return self.respond(app.capture.stop())
