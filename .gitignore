@@ -16,3 +16,4 @@ node_modules/
 /docs/Buku-PA/
 /docs/*.docx
 /docs/Bab*_PA.pdf
+/firmware/uav/raspi5_uav/logs/
