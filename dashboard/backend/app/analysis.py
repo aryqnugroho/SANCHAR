@@ -1,6 +1,7 @@
 """Metrics with explicit source windows and nullable measurement results."""
 import json
 import math
+from bisect import bisect_left
 from collections import Counter, defaultdict
 from statistics import mean, median, pstdev
 
@@ -354,6 +355,37 @@ def summarize_sik(records, time_of):
     else:
         pdr_series = thin(segment_series([[time_of(r), number(r.get("pdr_est_pct")), r.get("uav_boot_id") or "UAV_ACK", r.get("ugv_boot_id") or "G"] for r in uav_ack if time_of(r) is not None and number(r.get("pdr_est_pct")) is not None]))
 
+    # Hop 2 OWD (GPS UTC NMEA/MAVLink): prefer UAV sik_rx, fallback to UGV uav_ack.
+    owd_source_pairs = (
+        [(i, r) for i, r in sik_rx_i if r.get("status") in VALID and number(r.get("owd_ms")) is not None]
+        or [(i, r) for i, r in uav_ack_i if number(r.get("owd_ms")) is not None]
+    )
+    owd_pts, owd_vals = [], []
+    for _, r in _chronological_pairs(owd_source_pairs):
+        owd_v = number(r.get("owd_ms"))
+        if owd_v is not None and 0.0 <= owd_v <= 10000.0:
+            owd_vals.append(owd_v)
+            t = time_of(r)
+            if t is not None:
+                owd_pts.append([t, owd_v, r.get("uav_boot_id") or "UAV", r.get("ugv_boot_id") or "UGV"])
+    owd_stats = statistics(owd_vals)
+    owd_series = thin(segment_series(owd_pts))
+    owd_metric = (
+        metric(
+            round(owd_stats["mean"], 2),
+            "ms",
+            "GPS UTC NMEA/MAVLink (non-1PPS; ketidakpastian ±50–150 ms)",
+            numerator=owd_stats["count"],
+            min=round(owd_stats["min"], 2),
+            max=round(owd_stats["max"], 2),
+            median=round(owd_stats["median"], 2),
+            std=round(owd_stats["std"], 2),
+            basis="GPS_UTC_NMEA_MAVLINK",
+        )
+        if owd_stats["count"] > 0
+        else metric(None, "ms", "UTC UGV/UAV belum tervalidasi.")
+    )
+
     # Extract SiK RF RSSI, noise, and SNR series from UAV relay or UGV ATI7 records.
     ugv_rssi_pts, uav_rssi_pts, noise_pts = [], [], []
     ugv_rssi_vals, uav_rssi_vals, snr_vals = [], [], []
@@ -431,26 +463,48 @@ def summarize_sik(records, time_of):
     else:
         latest_ugv_rssi = latest_uav_rssi = latest_noise = latest_snr = None
 
-    frame_source = sik_rx if sik_rx else sik_tx
     recent_frames = []
-    for r in reversed(frame_source[-25:]):
-        is_rx = r.get("record_type") == "sik_rx"
-        recent_frames.append({
-            "uptime_s": time_of(r),
-            "direction": "RX" if is_rx else "TX",
-            "sik_seq": r.get("sik_seq"),
-            "frame_type": r.get("frame_type"),
-            "node_id": r.get("node_id"),
-            "node_name": r.get("node_name"),
-            "node_seq": r.get("node_seq"),
-            "frame_bytes": r.get("frame_bytes"),
-            "crc32_hex": r.get("crc32_hex"),
-            "status": r.get("status") if is_rx else "TX_SENT",
-            "decision_class": r.get("decision_class"),
-            "rf_state": r.get("link_state") if is_rx else r.get("sik_rf_state"),
-            "sik_rssi_dbm": number(r.get("sik_ugv_rssi_dbm")) if is_rx else number(r.get("sik_rssi_dbm")),
-            "sik_rem_rssi_dbm": number(r.get("sik_rssi_dbm")) if is_rx else number(r.get("sik_rem_rssi_dbm")),
-        })
+    if sik_rx:
+        for r in reversed(sik_rx[-25:]):
+            recent_frames.append({
+                "uptime_s": time_of(r),
+                "direction": "RX",
+                "sik_seq": r.get("sik_seq"),
+                "frame_type": r.get("frame_type"),
+                "node_id": r.get("node_id"),
+                "node_name": r.get("node_name"),
+                "node_seq": r.get("node_seq"),
+                "frame_bytes": r.get("frame_bytes"),
+                "crc32_hex": r.get("crc32_hex"),
+                "status": r.get("status"),
+                "decision_class": r.get("decision_class"),
+                "rf_state": r.get("link_state"),
+                "sik_rssi_dbm": number(r.get("sik_ugv_rssi_dbm")),
+                "sik_rem_rssi_dbm": number(r.get("sik_rssi_dbm")),
+                "owd_ms": number(r.get("owd_ms")),
+            })
+    else:
+        merged_pairs = _chronological_pairs([*sik_tx_i, *uav_ack_i])
+        for _, r in reversed(merged_pairs[-25:]):
+            is_ack = r.get("record_type") == "uav_ack"
+            recent_frames.append({
+                "uptime_s": time_of(r),
+                "direction": "ACK" if is_ack else "TX",
+                "sik_seq": r.get("sik_seq"),
+                "frame_type": "uav_ack" if is_ack else r.get("frame_type"),
+                "node_id": -1 if is_ack else r.get("node_id"),
+                "node_name": f"{r.get('uav_id') or 'UAV-01'} (ACK #{int(number(r.get('ack_seq')) or 0)})" if is_ack else r.get("node_name"),
+                "node_seq": r.get("ack_seq") if is_ack else r.get("node_seq"),
+                "frame_bytes": r.get("frame_bytes"),
+                "crc32_hex": r.get("crc32_hex"),
+                "status": (r.get("uav_link_state") or r.get("link_state") or "CONNECTED") if is_ack else "TX_SENT",
+                "decision_class": r.get("decision_class"),
+                "rf_state": r.get("sik_rf_state"),
+                "sik_rssi_dbm": number(r.get("sik_rssi_dbm")),
+                "sik_rem_rssi_dbm": number(r.get("sik_rem_rssi_dbm")),
+                "distance_2d_m": number(r.get("distance_2d_m")) if is_ack else None,
+                "owd_ms": number(r.get("owd_ms")) if is_ack else None,
+            })
 
     sent_nodes = sorted({
         int(r["node_id"]) for r in sik_tx
@@ -501,7 +555,8 @@ def summarize_sik(records, time_of):
             "ugv_tx_deferred": ugv_tx_deferred,
             "ugv_tx_errors": ugv_tx_errors,
             "ugv_tx_throughput_bps": ugv_tx_thr,
-            "owd": metric(None, "ms", "UTC UGV/UAV belum tervalidasi."),
+            "owd": owd_metric,
+            "owd_stats": owd_stats,
         },
         "rssi": {
             "latest": {
@@ -533,7 +588,7 @@ def summarize_sik(records, time_of):
         "recent_frames": recent_frames,
         "sent_nodes": sent_nodes,
         "sessions": sessions,
-        "series": {"throughput": thr_series, "iat": iat_series, "pdr": pdr_series},
+        "series": {"throughput": thr_series, "iat": iat_series, "pdr": pdr_series, "owd": owd_series},
         "uav_nodes": list(uav_nodes.values()),
     }
 
@@ -719,6 +774,345 @@ def summarize_spatial(records, telemetry, states, session, time_of, sik=None):
         "uavs": uavs_out,
         "manual_pins": manual_pins,
     }
+
+
+def _pearson_r(xs, ys):
+    pairs = [(nx, ny) for raw_x, raw_y in zip(xs, ys) if (nx := number(raw_x)) is not None and (ny := number(raw_y)) is not None]
+    if len(pairs) < 3:
+        return None
+    mx = sum(p[0] for p in pairs) / len(pairs)
+    my = sum(p[1] for p in pairs) / len(pairs)
+    sx2 = sum((p[0] - mx) ** 2 for p in pairs)
+    sy2 = sum((p[1] - my) ** 2 for p in pairs)
+    if sx2 <= 0 or sy2 <= 0:
+        return None
+    sxy = sum((p[0] - mx) * (p[1] - my) for p in pairs)
+    return round(max(-1.0, min(1.0, sxy / math.sqrt(sx2 * sy2))), 4)
+
+
+def _thin_distance_points(points, limit=300):
+    ordered = sorted(points, key=lambda p: (p[0], p[2] if len(p) > 2 and p[2] is not None else 0.0))
+    if len(ordered) <= limit:
+        return ordered
+    step = math.ceil(len(ordered) / (limit / 3))
+    selected = {0, len(ordered) - 1}
+    for start in range(0, len(ordered), step):
+        idxs = range(start, min(start + step, len(ordered)))
+        selected.add(min(idxs, key=lambda i: ordered[i][1]))
+        selected.add(max(idxs, key=lambda i: ordered[i][1]))
+    return [ordered[i] for i in sorted(selected)]
+
+
+def _choose_bin_width_m(max_dist):
+    if max_dist <= 80:
+        return 10.0
+    if max_dist <= 200:
+        return 25.0
+    if max_dist <= 500:
+        return 50.0
+    return 100.0
+
+
+def _distance_bins(rows, metric_keys):
+    if not rows:
+        return []
+    width = _choose_bin_width_m(max(r["d2d"] for r in rows))
+    grouped = defaultdict(list)
+    for r in rows:
+        grouped[int(r["d2d"] // width)].append(r)
+    bins = []
+    for idx in sorted(grouped):
+        brows = grouped[idx]
+        min_m = round(idx * width, 1)
+        max_m = round((idx + 1) * width, 1)
+        entry = {
+            "label": f"{int(min_m)}–{int(max_m)} m",
+            "min_m": min_m,
+            "max_m": max_m,
+            "center_m": round((min_m + max_m) / 2.0, 1),
+            "count": len(brows),
+        }
+        for key in metric_keys:
+            vals = [r[key] for r in brows if r.get(key) is not None]
+            entry[f"{key}_mean"] = round(mean(vals), 2) if vals else None
+        bins.append(entry)
+    return bins
+
+
+def summarize_distance_analysis(records, telemetry, zones, spatial, time_of):
+    """Build Hop 2 (UGV-UAV GNSS) & Hop 1 (Node manual pin/GNSS vs UGV GNSS) distance-vs-metric datasets."""
+    # Build chronological UGV GNSS timeline across ugv_gps, uav_ack, and ugv_status records.
+    ugv_timeline = []
+    for r in records:
+        t = time_of(r)
+        if t is None:
+            continue
+        ug = r.get("ugv_gnss") if isinstance(r.get("ugv_gnss"), dict) else (
+            r.get("gnss") if r.get("record_type") in {"ugv_gps", "ugv_status", "ugv_telemetry"} else None
+        )
+        if _valid_gnss(ug):
+            ugv_timeline.append((t, ug["lat"], ug["lon"], number(ug.get("alt_m"))))
+    ugv_timeline.sort(key=lambda item: item[0])
+    ugv_times = [item[0] for item in ugv_timeline]
+
+    manual_pins = (spatial or {}).get("manual_pins") or {}
+    manual_ugv_pin = manual_pins.get("ugv_1") or next(
+        (v for k, v in manual_pins.items() if k.startswith("ugv_")),
+        None,
+    )
+
+    def match_ugv_pos(t, max_dt=5.0):
+        if ugv_times and t is not None:
+            pos = bisect_left(ugv_times, t)
+            candidates = []
+            if pos < len(ugv_timeline):
+                candidates.append(ugv_timeline[pos])
+            if pos > 0:
+                candidates.append(ugv_timeline[pos - 1])
+            best = min(candidates, key=lambda c: abs(c[0] - t))
+            if abs(best[0] - t) <= max_dt:
+                return best[1], best[2], best[3], "GNSS_TO_GNSS"
+        if manual_ugv_pin is not None:
+            return manual_ugv_pin["lat"], manual_ugv_pin["lon"], None, "GNSS_TO_MANUAL_UGV_PIN"
+        return None
+
+    # Build ATI7/SiK RSSI lookup timeline as fallback when uav_ack/sik_rx lacks RF RSSI.
+    sik_rf_timeline = []
+    for r in records:
+        if r.get("record_type") not in {"sik_status", "sik_tx"}:
+            continue
+        t = time_of(r)
+        if t is None:
+            continue
+        ugv_r = number(r.get("sik_rssi_dbm"))
+        uav_r = number(r.get("sik_rem_rssi_dbm"))
+        snr_v = number(r.get("sik_snr_db"))
+        if ugv_r is not None or uav_r is not None or snr_v is not None:
+            sik_rf_timeline.append((t, ugv_r, uav_r, snr_v))
+    sik_rf_timeline.sort(key=lambda item: item[0])
+    sik_rf_times = [item[0] for item in sik_rf_timeline]
+
+    def match_sik_rf(t, max_dt=16.0):
+        if not sik_rf_times or t is None:
+            return None, None, None
+        pos = bisect_left(sik_rf_times, t)
+        candidates = []
+        if pos < len(sik_rf_timeline):
+            candidates.append(sik_rf_timeline[pos])
+        if pos > 0:
+            candidates.append(sik_rf_timeline[pos - 1])
+        best = min(candidates, key=lambda c: abs(c[0] - t))
+        if abs(best[0] - t) <= max_dt:
+            return best[1], best[2], best[3]
+        return None, None, None
+
+    # Hop 2 (UGV <-> UAV SiK 433 MHz): prefer uav_ack on UGV logs, else UAV sik_rx/uav_status.
+    ack_recs = [r for r in records if r.get("record_type") == "uav_ack"]
+    uav_rx_recs = [
+        r for r in records
+        if (r.get("record_type") == "sik_rx" and r.get("status") in VALID) or r.get("record_type") == "uav_status"
+    ]
+    hop2_source = uav_rx_recs if uav_rx_recs else ack_recs
+    hop2_rows = []
+    for r in hop2_source:
+        t = time_of(r)
+        d2d = number(r.get("distance_2d_m"))
+        d3d = number(r.get("distance_3d_m"))
+        basis = None
+        if d2d is not None and d2d >= 0:
+            basis = str(r.get("ugv_pos_source") or "GNSS_TO_GNSS")
+        else:
+            ug = r.get("gnss")
+            if _valid_gnss(ug):
+                matched = match_ugv_pos(t)
+                if matched is not None:
+                    d2d = round(haversine_m(ug["lat"], ug["lon"], matched[0], matched[1]), 2)
+                    basis = matched[3]
+                    uav_alt, ugv_alt, uav_rel = number(ug.get("alt_m")), matched[2], number(ug.get("relative_alt_m"))
+                    if uav_alt is not None and ugv_alt is not None:
+                        d3d = round(math.hypot(d2d, uav_alt - ugv_alt), 2)
+                    elif uav_rel is not None:
+                        d3d = round(math.hypot(d2d, uav_rel), 2)
+        if d2d is None or d2d < 0:
+            continue
+        is_uav_rx = r.get("record_type") in {"sik_rx", "uav_status"}
+        ugv_r = number(r.get("sik_ugv_rssi_dbm")) if is_uav_rx else number(r.get("sik_rssi_dbm"))
+        uav_r = number(r.get("sik_rssi_dbm")) if is_uav_rx else number(r.get("sik_rem_rssi_dbm"))
+        snr_v = number(r.get("sik_snr_db"))
+        if ugv_r is None and uav_r is None and snr_v is None:
+            ugv_r, uav_r, snr_v = match_sik_rf(t)
+        owd_v = number(r.get("owd_ms"))
+        if owd_v is not None and not (0.0 <= owd_v <= 10000.0):
+            owd_v = None
+        hop2_rows.append({
+            "d2d": d2d,
+            "d3d": d3d if (d3d is not None and d3d >= 0) else None,
+            "t": t,
+            "basis": basis or "GNSS_TO_GNSS",
+            "ugv_rssi": ugv_r,
+            "uav_rssi": uav_r,
+            "snr": snr_v,
+            "pdr": number(r.get("pdr_est_pct")),
+            "throughput": number(r.get("throughput_bps")),
+            "owd": owd_v,
+        })
+
+    hop2_metrics = ("ugv_rssi", "uav_rssi", "snr", "pdr", "throughput", "owd")
+    hop2_bins = _distance_bins(hop2_rows, hop2_metrics)
+    hop2_series = {
+        k: _thin_distance_points([[r["d2d"], r[k], r["t"]] for r in hop2_rows if r.get(k) is not None])
+        for k in hop2_metrics
+    }
+    hop2_trend = {
+        k: [[b["center_m"], b[f"{k}_mean"]] for b in hop2_bins if b.get(f"{k}_mean") is not None]
+        for k in hop2_metrics
+    }
+    hop2_corr = {
+        k: _pearson_r(
+            [r["d2d"] for r in hop2_rows if r.get(k) is not None],
+            [r[k] for r in hop2_rows if r.get(k) is not None],
+        )
+        for k in hop2_metrics
+    }
+    hop2_out = {
+        "has_data": bool(hop2_rows),
+        "count": len(hop2_rows),
+        "distance_stats": statistics([r["d2d"] for r in hop2_rows]),
+        "distance_3d_stats": statistics([r["d3d"] for r in hop2_rows if r.get("d3d") is not None]),
+        "distance_sources": sorted({r["basis"] for r in hop2_rows}),
+        "bins": hop2_bins,
+        "series": hop2_series,
+        "trend": hop2_trend,
+        "correlations": hop2_corr,
+    }
+
+    # Hop 1 (WSN Nodes 1/2/3 <-> UGV): pair Node manual pin (USER PROVIDED) or Node GNSS with UGV GNSS timeline.
+    spatial_nodes = {n["node_id"]: n for n in ((spatial or {}).get("nodes") or []) if n.get("node_id") in NODE_NAMES}
+    wifi_samples = defaultdict(list)  # nid -> [(t, rssi)]
+    for z in zones:
+        t = time_of(z)
+        if t is None or z.get("wifi_monitor_ok") is not True:
+            continue
+        for node_entry in z.get("nodes", []):
+            nid = node_entry.get("node_id")
+            if nid in NODE_NAMES and node_entry.get("rssi_valid") is True and number(node_entry.get("rssi_dbm")) is not None:
+                wifi_samples[nid].append((t, number(node_entry.get("rssi_dbm"))))
+    udp_samples = defaultdict(list)  # nid -> [(t, pdr, thr, rssi_fallback)]
+    for r in telemetry:
+        nid = r.get("node_id")
+        t = time_of(r)
+        if nid not in NODE_NAMES or t is None or r.get("status") not in {"ACCEPTED", "OUT_OF_ORDER"}:
+            continue
+        udp_samples[nid].append((
+            t,
+            number(r.get("pdr_est_pct")),
+            number(r.get("throughput_bps")),
+            number(r.get("rssi_dbm")) if r.get("rssi_valid") is True else None,
+        ))
+
+    hop1_by_node = {}
+    hop1_all_rows = []
+    pinned_nodes = []
+    unpinned_nodes = []
+    for nid, nname in NODE_NAMES.items():
+        snode = spatial_nodes.get(nid) or {}
+        pin = manual_pins.get(f"node_{nid}")
+        if snode.get("has_gnss") and snode.get("gnss"):
+            npos, pos_src = snode["gnss"], "NODE_GNSS"
+        elif pin:
+            npos, pos_src = pin, "USER PROVIDED"
+        else:
+            npos, pos_src = None, None
+        if npos is None:
+            unpinned_nodes.append(nid)
+            hop1_by_node[str(nid)] = {
+                "node_id": nid, "node_name": nname, "position_source": None,
+                "has_data": False, "count": 0, "bins": [], "series": {}, "trend": {},
+                "correlations": {}, "distance_stats": statistics([]),
+            }
+            continue
+        pinned_nodes.append(nid)
+        n_rows = []
+        rssi_pts = wifi_samples[nid] or [(t, rf) for (t, _, _, rf) in udp_samples[nid] if rf is not None]
+        # Nearest UDP sample (<= 2 s) supplies running PDR/Throughput alongside RSSI when available.
+        udp_list = sorted(udp_samples[nid], key=lambda item: item[0])
+        udp_times = [item[0] for item in udp_list]
+        for t, rssi_val in rssi_pts:
+            matched = match_ugv_pos(t)
+            if matched is None:
+                continue
+            d2d = round(haversine_m(npos["lat"], npos["lon"], matched[0], matched[1]), 2)
+            pdr_v, thr_v = None, None
+            if udp_times:
+                pos = bisect_left(udp_times, t)
+                cands = []
+                if pos < len(udp_list):
+                    cands.append(udp_list[pos])
+                if pos > 0:
+                    cands.append(udp_list[pos - 1])
+                best_u = min(cands, key=lambda c: abs(c[0] - t))
+                if abs(best_u[0] - t) <= 2.5:
+                    pdr_v, thr_v = best_u[1], best_u[2]
+            row = {"d2d": d2d, "t": t, "node_id": nid, "node_name": nname, "rssi": rssi_val, "pdr": pdr_v, "throughput": thr_v}
+            n_rows.append(row)
+            hop1_all_rows.append(row)
+        # Include any UDP records when wifi_status lacked coverage at that timestamp.
+        if not wifi_samples[nid] and not n_rows:
+            for t, pdr_v, thr_v, rf in udp_list:
+                matched = match_ugv_pos(t)
+                if matched is None:
+                    continue
+                d2d = round(haversine_m(npos["lat"], npos["lon"], matched[0], matched[1]), 2)
+                row = {"d2d": d2d, "t": t, "node_id": nid, "node_name": nname, "rssi": rf, "pdr": pdr_v, "throughput": thr_v}
+                n_rows.append(row)
+                hop1_all_rows.append(row)
+
+        n_bins = _distance_bins(n_rows, ("rssi", "pdr", "throughput"))
+        hop1_by_node[str(nid)] = {
+            "node_id": nid,
+            "node_name": nname,
+            "position_source": pos_src,
+            "has_data": bool(n_rows),
+            "count": len(n_rows),
+            "distance_stats": statistics([r["d2d"] for r in n_rows]),
+            "bins": n_bins,
+            "series": {
+                k: _thin_distance_points([[r["d2d"], r[k], r["t"]] for r in n_rows if r.get(k) is not None], limit=200)
+                for k in ("rssi", "pdr", "throughput")
+            },
+            "trend": {
+                k: [[b["center_m"], b[f"{k}_mean"]] for b in n_bins if b.get(f"{k}_mean") is not None]
+                for k in ("rssi", "pdr", "throughput")
+            },
+            "correlations": {
+                k: _pearson_r(
+                    [r["d2d"] for r in n_rows if r.get(k) is not None],
+                    [r[k] for r in n_rows if r.get(k) is not None],
+                )
+                for k in ("rssi", "pdr", "throughput")
+            },
+        }
+
+    hop1_bins = _distance_bins(hop1_all_rows, ("rssi", "pdr", "throughput"))
+    hop1_out = {
+        "has_data": bool(hop1_all_rows),
+        "count": len(hop1_all_rows),
+        "has_ugv_positions": bool(ugv_timeline or manual_ugv_pin is not None),
+        "pinned_nodes": pinned_nodes,
+        "unpinned_nodes": unpinned_nodes,
+        "by_node": hop1_by_node,
+        "bins": hop1_bins,
+        "distance_stats": statistics([r["d2d"] for r in hop1_all_rows]),
+        "correlations": {
+            k: _pearson_r(
+                [r["d2d"] for r in hop1_all_rows if r.get(k) is not None],
+                [r[k] for r in hop1_all_rows if r.get(k) is not None],
+            )
+            for k in ("rssi", "pdr", "throughput")
+        },
+        "owd_note": "NOT MEASURED (Node WSN belum memakai GPS UTC)",
+    }
+    return {"hop2": hop2_out, "hop1": hop1_out}
 
 
 def segment_series(points, gap_seconds=5):
@@ -1076,6 +1470,7 @@ def summarize(store, sid, filters=None):
     )
 
     spatial = summarize_spatial(records, telemetry, states, session, time_of, sik=sik)
+    distance_analysis = summarize_distance_analysis(records, telemetry, zones, spatial, time_of)
     hardware = summarize_hardware(records, storage, spatial)
     if spatial.get("ugvs"):
         ug = spatial["ugvs"][0]
@@ -1101,6 +1496,7 @@ def summarize(store, sid, filters=None):
         "connectivity": {"series": zone_series, "occupancy_seconds": dict(occupancy), "unknown_seconds": unknown_duration, "transitions": transitions[-1000:], "latest": current_zone},
         "nodes": states, "nodes_run": states_run,
         "spatial": spatial,
+        "distance_analysis": distance_analysis,
         "hardware": hardware,
         "storage": {"latest": storage[-1] if storage else None, "queue_dropped_max": max((number(r.get("sd_queue_dropped")) for r in storage if number(r.get("sd_queue_dropped")) is not None), default=None),
                     "write_errors_max": max((number(r.get("sd_write_errors")) for r in storage if number(r.get("sd_write_errors")) is not None), default=None),
@@ -1114,6 +1510,7 @@ def summarize(store, sid, filters=None):
         "methodology": {"pdr": "unique accepted/out-of-order packets / observed sequence window × 100",
                         "throughput": "8 × unique frame/payload bytes / positive observation duration",
                         "iat": "Arrival interval from receiver monotonic uptime; differs from internal sender timing.",
-                        "owd": "NOT MEASURED: UTC not synchronized", "zone": "Connectivity mask, not physical coordinates",
+                        "owd": "Hop 1 WSN→UGV: NOT MEASURED (node tanpa GPS); Hop 2 UGV→UAV: GPS UTC (NMEA/MAVLink, non-1PPS)" if sik["overview"]["owd"]["value"] is not None else "NOT MEASURED: UTC not synchronized",
+                        "zone": "Connectivity mask, not physical coordinates",
                         "analysis_version": "dashboard-2", "chart_gap_seconds": 5},
     }

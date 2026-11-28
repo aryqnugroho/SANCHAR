@@ -29,6 +29,8 @@ struct GnssSnapshot {
     float courseDeg = 0.0f;
     bool timestampValid = false;
     char positionTimestamp[24] = {0};
+    bool utcEpochValid = false;
+    uint64_t utcEpochMs = 0;
     bool hasFixAge = false;
     uint32_t fixAgeMs = 0;
     uint64_t rxBytes = 0;
@@ -104,6 +106,22 @@ public:
     }
 
     /**
+     * Estimate current Unix epoch UTC time in milliseconds from the latest
+     * RMC fix anchored to monotonic `millis()`. Valid while fresh (<= 10 s).
+     */
+    bool estimateUtcMs(uint32_t nowMs, uint64_t& outUtcMs) const {
+        if (!utcAnchorValid_) {
+            return false;
+        }
+        const uint32_t elapsed = static_cast<uint32_t>(nowMs - utcAnchorMonoMs_);
+        if (elapsed > UTC_FRESH_TIMEOUT_MS) {
+            return false;
+        }
+        outUtcMs = utcAnchorEpochMs_ + static_cast<uint64_t>(elapsed);
+        return true;
+    }
+
+    /**
      * Build a fresh snapshot at `nowMs`, enforcing fix timeout so stale or
      * unverified coordinates are never reported as valid.
      */
@@ -134,6 +152,8 @@ public:
             hasFix_ &&
             hasValidFixEver_ &&
             (static_cast<uint32_t>(nowMs - lastValidFixMs_) <= fixTimeoutMs_);
+
+        out.utcEpochValid = estimateUtcMs(nowMs, out.utcEpochMs);
 
         if (!activeFix) {
             out.fixValid = false;
@@ -236,6 +256,12 @@ public:
             target["position_timestamp"] = nullptr;
         }
 
+        if (s.utcEpochValid) {
+            target["gps_utc_ms"] = s.utcEpochMs;
+        } else {
+            target["gps_utc_ms"] = nullptr;
+        }
+
         if (s.detectedModule[0] != '\0') {
             target["position_source"] = s.detectedModule;
         } else if (positionSource != nullptr && positionSource[0] != '\0' && strcmp(positionSource, "AUTO") != 0) {
@@ -278,6 +304,8 @@ private:
     static constexpr size_t MAX_LINE_BYTES = 120U;
     static constexpr size_t MAX_FIELDS = 24U;
     static constexpr float KNOTS_TO_M_S = 0.514444f;
+    static constexpr uint32_t UTC_FRESH_TIMEOUT_MS = 10000UL;
+    static constexpr uint64_t MIN_VALID_UNIX_MS = 1577836800000ULL;
 
     uint32_t fixTimeoutMs_ = 5000UL;
 
@@ -315,6 +343,9 @@ private:
     float courseDeg_ = 0.0f;
     bool timestampValid_ = false;
     char positionTimestamp_[24] = {0};
+    bool utcAnchorValid_ = false;
+    uint64_t utcAnchorEpochMs_ = 0;
+    uint32_t utcAnchorMonoMs_ = 0;
 
     char exactModule_[24] = {0};
     bool exactModuleDetected_ = false;
@@ -600,6 +631,69 @@ private:
         return (p[0] - '0') * 10 + (p[1] - '0');
     }
 
+    static int64_t civilToDays(int64_t y, unsigned m, unsigned d) {
+        y -= (m <= 2) ? 1 : 0;
+        const int64_t era = (y >= 0 ? y : y - 399) / 400;
+        const unsigned yoe = static_cast<unsigned>(y - era * 400);
+        const unsigned doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+        const unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+        return era * 146097 + static_cast<int64_t>(doe) - 719468;
+    }
+
+    static bool parseUtcEpochMs(
+        const char* utcTime,
+        const char* utcDate,
+        uint64_t& outMs
+    ) {
+        if (utcTime == nullptr || utcDate == nullptr ||
+            strlen(utcTime) < 6U || strlen(utcDate) != 6U) {
+            return false;
+        }
+        const int hh = parseTwoDigits(utcTime);
+        const int mm = parseTwoDigits(utcTime + 2);
+        const int ss = parseTwoDigits(utcTime + 4);
+        const int dd = parseTwoDigits(utcDate);
+        const int mo = parseTwoDigits(utcDate + 2);
+        const int yy = parseTwoDigits(utcDate + 4);
+        if (hh < 0 || mm < 0 || ss < 0 || dd < 0 || mo < 0 || yy < 0) {
+            return false;
+        }
+        const int year = 2000 + yy;
+        if (year < 2020 || year > 2099 || mo < 1 || mo > 12) {
+            return false;
+        }
+        const int maxDay = daysInMonth(year, mo);
+        if (dd < 1 || dd > maxDay || hh > 23 || mm > 59 || ss > 59) {
+            return false;
+        }
+
+        uint32_t fracMs = 0;
+        if (utcTime[6] == '.') {
+            const char* f = utcTime + 7;
+            uint32_t scale = 100U;
+            while (*f != '\0' && isdigit(static_cast<unsigned char>(*f)) && scale >= 1U) {
+                fracMs += static_cast<uint32_t>(*f - '0') * scale;
+                scale /= 10U;
+                f++;
+            }
+        }
+
+        const int64_t days = civilToDays(year, static_cast<unsigned>(mo), static_cast<unsigned>(dd));
+        if (days < 0) {
+            return false;
+        }
+        const uint64_t secOfDay = static_cast<uint64_t>(hh * 3600 + mm * 60 + ss);
+        const uint64_t epochMs =
+            static_cast<uint64_t>(days) * 86400000ULL +
+            secOfDay * 1000ULL +
+            static_cast<uint64_t>(fracMs);
+        if (epochMs < MIN_VALID_UNIX_MS) {
+            return false;
+        }
+        outMs = epochMs;
+        return true;
+    }
+
     static bool formatUtcTimestamp(
         const char* utcTime,
         const char* utcDate,
@@ -799,6 +893,12 @@ private:
             strncpy(positionTimestamp_, isoBuf, sizeof(positionTimestamp_) - 1U);
             positionTimestamp_[sizeof(positionTimestamp_) - 1U] = '\0';
             timestampValid_ = true;
+            uint64_t epochMs = 0;
+            if (parseUtcEpochMs(fields[1], fields[9], epochMs)) {
+                utcAnchorValid_ = true;
+                utcAnchorEpochMs_ = epochMs;
+                utcAnchorMonoMs_ = nowMs;
+            }
         } else {
             timestampValid_ = false;
             positionTimestamp_[0] = '\0';

@@ -71,6 +71,10 @@ SIK_FIELDS = [
     "relative_alt_m",
     "distance_2d_m",
     "distance_3d_m",
+    "owd_ms",
+    "owd_mean_ms",
+    "owd_basis",
+    "ugv_tx_utc_ms",
     "raw_json",
 ]
 

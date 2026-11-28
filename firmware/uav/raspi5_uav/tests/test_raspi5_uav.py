@@ -14,7 +14,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from distance import compute_ugv_uav_distance, haversine_2d_m  # noqa: E402
 from logger_io import UavSessionLogger  # noqa: E402
-from mavlink_gps import build_gps_snapshot, initial_gps_state, parse_mavlink_dict  # noqa: E402
+from mavlink_gps import build_gps_snapshot, estimate_utc_ms, initial_gps_state, parse_mavlink_dict  # noqa: E402
 from sik_protocol import (  # noqa: E402
     MAX_ACK_FRAME_BYTES,
     SequenceTracker,
@@ -214,6 +214,64 @@ class Raspi5UavTest(unittest.TestCase):
                 self.assertNotIn("goodput", json.dumps(summary).lower())
             finally:
                 imports.close()
+
+    def test_gps_utc_owd_computation_and_guards(self):
+        st = initial_gps_state()
+        parse_mavlink_dict("SYSTEM_TIME", {"time_unix_usec": 1795823172000000}, st, now_mono=10.0)
+        self.assertEqual(estimate_utc_ms(st, now_mono=10.5), 1795823172500)
+        self.assertIsNone(estimate_utc_ms(st, now_mono=25.0))
+
+        rx = SiKReceiverState()
+        # Valid OWD = 120 ms
+        recs_ok = rx.feed_bytes(
+            encode_sik_frame({
+                "v": 1, "type": "sik_hb", "ugv_id": "UGV-01",
+                "ugv_boot_id": "ED569B5AF468635E", "sik_seq": 1,
+                "ugv_tx_ms": 1000, "tx_utc": 1795823172380,
+            }),
+            now_ms=1000,
+            rx_utc_ms=1795823172500,
+        )
+        self.assertEqual(recs_ok[0]["owd_ms"], 120.0)
+        self.assertEqual(recs_ok[0]["owd_basis"], "GPS_UTC_NMEA_MAVLINK")
+
+        # Negative OWD (-50 ms) must be rejected cleanly
+        recs_neg = rx.feed_bytes(
+            encode_sik_frame({
+                "v": 1, "type": "sik_hb", "ugv_id": "UGV-01",
+                "ugv_boot_id": "ED569B5AF468635E", "sik_seq": 2,
+                "ugv_tx_ms": 2000, "tx_utc": 1795823173050,
+            }),
+            now_ms=2000,
+            rx_utc_ms=1795823173000,
+        )
+        self.assertIsNone(recs_neg[0]["owd_ms"])
+        self.assertEqual(recs_neg[0]["owd_raw_ms"], -50.0)
+        self.assertEqual(recs_neg[0]["owd_basis"], "UTC_OUT_OF_RANGE")
+
+        # Huge OWD (> 10000 ms) must be rejected cleanly
+        recs_big = rx.feed_bytes(
+            encode_sik_frame({
+                "v": 1, "type": "sik_hb", "ugv_id": "UGV-01",
+                "ugv_boot_id": "ED569B5AF468635E", "sik_seq": 3,
+                "ugv_tx_ms": 3000, "tx_utc": 1795823160000,
+            }),
+            now_ms=3000,
+            rx_utc_ms=1795823175000,
+        )
+        self.assertIsNone(recs_big[0]["owd_ms"])
+        self.assertEqual(recs_big[0]["owd_basis"], "UTC_OUT_OF_RANGE")
+
+        gps = {
+            "fix_valid": True, "fix_type": "DGPS", "satellites_used": 25,
+            "latitude_deg": -7.618171, "longitude_deg": 112.846499,
+            "altitude_m": 28.5, "relative_alt_m": 12.3, "hdop": 0.6,
+            "speed_m_s": 4.2, "course_deg": 101.2,
+        }
+        ack_payload = rx.build_uav_ack_payload(3500, gps, ack_seq=1)
+        self.assertEqual(ack_payload["owd"], 120.0)
+        self.assertEqual(ack_payload["owd_m"], 120.0)
+        self.assertLessEqual(len(encode_sik_frame(ack_payload)), MAX_ACK_FRAME_BYTES)
 
 
 if __name__ == "__main__":

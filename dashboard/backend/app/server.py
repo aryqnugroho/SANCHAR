@@ -224,6 +224,8 @@ def report_html(summary):
     sik_uav_rssi = round(sik_rssi["uav_rssi_dbm"], 1) if sik_rssi.get("uav_rssi_dbm") is not None else None
     sik_noise = round(sik_rssi["noise_dbm"], 1) if sik_rssi.get("noise_dbm") is not None else None
     sik_snr = round(sik_rssi["snr_db"], 1) if sik_rssi.get("snr_db") is not None else None
+    sik_owd = (sik_ov.get("owd") or {}).get("value")
+    sik_owd_text = f"{round(sik_owd, 1)} ms (GPS UTC)" if sik_owd is not None else "NOT MEASURED"
     sik_html = (
         f"<p>Status link: <strong>{escape(sik_link.get('state', 'NOT MEASURED'))}</strong> ({escape(sik_link.get('source', 'NONE'))}). "
         f"Unique/expected: {sik_ov.get('unique_rx', 0)}/{sik_ov.get('expected', 0)}, "
@@ -231,12 +233,43 @@ def report_html(summary):
         f"PDR: {escape(round(sik_pdr, 2) if sik_pdr is not None else None)}%, "
         f"PLR: {escape(round(sik_plr, 2) if sik_plr is not None else None)}%, "
         f"Throughput: {escape(round(sik_thr, 1) if sik_thr is not None else None)} bit/s, "
+        f"OWD: {escape(sik_owd_text)}, "
         f"IAT mean: {escape(round(sik_ov['iat_mean_ms'], 1) if sik_ov.get('iat_mean_ms') is not None else None)} ms, "
         f"SiK RSSI (UGV/UAV): {escape(sik_ugv_rssi)} / {escape(sik_uav_rssi)} dBm, "
         f"Noise / SNR: {escape(sik_noise)} dBm / {escape(sik_snr)} dB, "
         f"CRC errors: {escape(sik_ov.get('crc_errors', 0))}, "
         f"Framing errors: {escape(sik_ov.get('framing_errors', 0))}.</p>"
     )
+    da = summary.get("distance_analysis") or {}
+    h2 = da.get("hop2") or {}
+    h1 = da.get("hop1") or {}
+    dist_sections = []
+    if h2.get("has_data"):
+        h2_rows = "".join(
+            f"<tr><td>{escape(b['label'])}</td><td>{b['count']}</td>"
+            f"<td>{escape(b.get('ugv_rssi_mean'))} dBm</td><td>{escape(b.get('uav_rssi_mean'))} dBm</td>"
+            f"<td>{escape(b.get('snr_mean'))} dB</td><td>{escape(b.get('pdr_mean'))}%</td>"
+            f"<td>{escape(b.get('throughput_mean'))} bit/s</td><td>{escape(b.get('owd_mean'))} ms</td></tr>"
+            for b in (h2.get("bins") or [])
+        )
+        dist_sections.append(
+            f"<h3>Hop 2 · UGV ↔ UAV (SiK 433 MHz, r_ugv_rssi={escape((h2.get('correlations') or {}).get('ugv_rssi'))})</h3>"
+            f"<table><thead><tr><th>Interval Jarak</th><th>Sampel</th><th>UGV RSSI</th><th>UAV RSSI</th><th>SNR</th><th>PDR</th><th>Throughput</th><th>OWD</th></tr></thead>"
+            f"<tbody>{h2_rows}</tbody></table>"
+        )
+    if h1.get("has_data"):
+        h1_rows = "".join(
+            f"<tr><td>{escape(b['label'])}</td><td>{b['count']}</td>"
+            f"<td>{escape(b.get('rssi_mean'))} dBm</td><td>{escape(b.get('pdr_mean'))}%</td>"
+            f"<td>{escape(b.get('throughput_mean'))} bit/s</td></tr>"
+            for b in (h1.get("bins") or [])
+        )
+        dist_sections.append(
+            f"<h3>Hop 1 · WSN Node ↔ UGV (Wi-Fi 2.4 GHz, pin manual USER PROVIDED / GNSS)</h3>"
+            f"<table><thead><tr><th>Interval Jarak</th><th>Sampel</th><th>Wi-Fi RSSI</th><th>PDR</th><th>Throughput</th></tr></thead>"
+            f"<tbody>{h1_rows}</tbody></table>"
+        )
+    dist_html = f"<h2>Analisis Jarak vs Kualitas Komunikasi</h2>{''.join(dist_sections)}" if dist_sections else ""
     issues = "".join(f"<li>{escape(i['severity'])}: {escape(i['message'])}</li>" for i in summary["issues"])
     return f"""<!doctype html><html lang="id"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
     <title>SANCHAR | Laporan {escape(session['name'])}</title><link rel="stylesheet" href="/report.css">
@@ -244,10 +277,10 @@ def report_html(summary):
     <p>Data diambil: {escape(session['captured_at'])} — {escape(session['last_data_at'])}</p><p>Status: {escape(session['status'])}. Sumber: {escape(session['source_path'])}</p>
     <h2>Ringkasan</h2><p>{summary['overview']['telemetry']} paket teramati; {summary['overview']['observed_nodes']} node teramati; {summary['overview']['unique']} paket unik WSN dalam window impor.</p>
     <h2>QoS WSN → UGV per node / boot / run</h2><table><thead><tr><th>Node</th><th>UGV boot</th><th>Node boot</th><th>Unique/expected</th><th>PDR window</th><th>PLR</th><th>Throughput</th><th>PDR firmware</th></tr></thead><tbody>{rows or '<tr><td colspan="8">NOT MEASURED — tidak ada telemetry valid.</td></tr>'}</tbody></table>
-    <h2>Link SiK Radio 433 MHz (UGV → UAV) &amp; QoS</h2>{sik_html}
+    <h2>Link SiK Radio 433 MHz (UGV → UAV) &amp; QoS</h2>{sik_html}{dist_html}
     <h2>Konektivitas dan storage</h2><p>{len(summary['connectivity']['series'])} sampel zona; {summary['overview']['zone_transitions']} transisi teramati. Queue dropped maksimum: {escape(summary['storage']['queue_dropped_max'])}; write errors maksimum: {escape(summary['storage']['write_errors_max'])}.</p>
     <p>{escape(summary['storage']['reconciliation'])}</p><h2>Kualitas data</h2><ul>{issues or '<li>Tidak ditemukan kegagalan parsing yang tercatat. Kelengkapan eksperimen belum dapat disimpulkan hanya dari hasil ini.</li>'}</ul>
-    <h2>Metodologi dan batasan</h2><p>PDR = unique accepted/out-of-order / (sequence tertinggi − terendah + 1) × 100. Window impor dapat berbeda dari counter UGV. Duplicate dan OUTSIDE_WINDOW tidak menambah unique. Throughput adalah byte payload/frame unik × 8 / durasi positif. IAT memakai timestamp monotonic penerima. OWD: NOT MEASURED karena UTC belum tervalidasi. Zona adalah konektivitas, bukan koordinat fisik.</p>
+    <h2>Metodologi dan batasan</h2><p>PDR = unique accepted/out-of-order / (sequence tertinggi − terendah + 1) × 100. Window impor dapat berbeda dari counter UGV. Duplicate dan OUTSIDE_WINDOW tidak menambah unique. Throughput adalah byte payload/frame unik × 8 / durasi positif. IAT memakai timestamp monotonic penerima. OWD: {escape((summary.get('methodology') or {}).get('owd', 'NOT MEASURED'))}. Zona adalah konektivitas, bukan koordinat fisik.</p>
     <p>Filter: {escape(json.dumps(summary['filters'], ensure_ascii=False))}. Versi analisis: dashboard-2. Metadata eksperimen: {escape(json.dumps(session['metadata'], ensure_ascii=False))}</p>
     </main><script src="/report.js"></script></body></html>"""
 

@@ -259,6 +259,46 @@ function lineChart(series,{unit='dBm',min=null,max=null,step=false,height=240}={
   return `<div class="legend" aria-label="Pilih seri grafik">${series.map((s,i)=>`<button class="legend-item" data-chart-legend="${chartId}" data-series="${i}" aria-pressed="${!seriesHidden(chartId,i)}"><span class="legend-line ${s.dashed?'dashed':''}" style="--node-color:${s.color}"></span>${esc(s.name)}</button>`).join('')}</div><div class="chart-wrap">${svg}<div><div class="chart-caption"><span>Uptime UGV &middot; menit:detik</span><span>Geser untuk rentang &middot; panah kiri/kanan: detail &middot; +/- zoom</span></div><div class="chart-tools"><button class="btn small" data-chart-zoom="in">+ Zoom</button><button class="btn small" data-chart-zoom="out">&minus; Zoom</button>${button('Rentang waktu','mobile-filters','clock','small')}${Object.values(S.filters).some(Boolean)?button('Reset filter','reset-filter','refresh','small subtle'):''}</div></div></div>`;
 }
 function chartCard(title,subtitle,series,options={}) {return card(title,subtitle,lineChart(series,options),'<button class="icon-button" data-action="chart-export" aria-label="Unduh grafik SVG" title="Unduh grafik SVG">'+icon('download')+'</button>').replace('<section class="card">','<section class="card chart-card">');}
+function distanceChart(series,{unit='dBm',min=null,max=null,height=230}={}) {
+  const chartId=registerChart(series,unit,{xMode:'distance',xUnit:'m',xLabel:'Jarak 2D'});
+  const validPts=series.flatMap(s=>(s.points||[]).filter(p=>finite(p[0])&&finite(p[1])));
+  const validTrend=series.flatMap(s=>(s.trend||[]).filter(p=>finite(p[0])&&finite(p[1])));
+  const allValid=[...validPts,...validTrend];
+  if (!allValid.length) return empty('Belum ada data jarak terukur','Perlu minimal satu titik posisi GPS atau Pin Manual (USER PROVIDED) untuk memetakan metrik terhadap jarak.','signal');
+  let xmin=Math.min(0,Math.min(...allValid.map(p=>p[0]))),xmax=Math.max(...allValid.map(p=>p[0]));
+  if(xmin===xmax)xmax=xmin+10;
+  let ymin=min??Math.min(...allValid.map(p=>p[1])),ymax=max??Math.max(...allValid.map(p=>p[1]));
+  if(ymin===ymax){ymin=min!==null?min:ymin-1;ymax+=1;}
+  else if(min===null&&max===null){const pad=(ymax-ymin)*.14;ymin-=pad;ymax+=pad;}
+  else if(min!==null&&max===null){ymax+=(ymax-ymin)*.14;}
+  const width=800,left=50,right=20,top=16,bottom=34,ph=height-top-bottom,pw=width-left-right;
+  const x=d=>left+(d-xmin)/(xmax-xmin)*pw,y=v=>top+(ymax-v)/(ymax-ymin)*ph;
+  let svg=`<svg class="chart" tabindex="0" data-chart-id="${chartId}" role="img" aria-label="Grafik perbandingan jarak ${esc(series.map(s=>s.name).join(', '))} dalam ${unit}, rentang ${num(xmin,1)} sampai ${num(xmax,1)} meter" viewBox="0 0 ${width} ${height}" data-xmin="${xmin}" data-xmax="${xmax}" data-ymin="${ymin}" data-ymax="${ymax}" data-top="${top}" data-ph="${ph}" xmlns="http://www.w3.org/2000/svg"><title>${esc(series.map(s=>s.name).join(', '))} vs Jarak 2D (${esc(unit)})</title>`;
+  for(let i=0;i<5;i++){const value=ymin+(ymax-ymin)*i/4,yy=y(value);svg+=`<line class="chart-grid" stroke="var(--chart-grid)" stroke-dasharray="3 4" x1="${left}" y1="${yy}" x2="${width-right}" y2="${yy}"/><text text-anchor="end" x="${left-12}" y="${yy+4}" fill="var(--chart-label)">${num(value,unit==='dBm'||unit==='%'?0:1)}</text>`;}
+  for(let i=0;i<5;i++){const value=xmin+(xmax-xmin)*i/4;svg+=`<text text-anchor="middle" x="${x(value)}" y="${height-9}" fill="var(--chart-label)">${num(value,value>=100?0:1)} m</text>`;}
+  svg+=`<text class="chart-unit-label" text-anchor="end" x="${width-right}" y="10" fill="var(--chart-label)">${esc(unit)}</text>`;
+  for(const [seriesIndex,s] of series.entries()){
+    const vis=seriesHidden(chartId,seriesIndex)?'hidden':'visible';
+    for(const p of (s.points||[])){
+      if(!finite(p[0])||!finite(p[1]))continue;
+      svg+=`<circle class="chart-scatter-dot" data-series-index="${seriesIndex}" visibility="${vis}" cx="${x(p[0]).toFixed(1)}" cy="${y(p[1]).toFixed(1)}" r="2.6" fill="${s.color}" fill-opacity="0.42"/>`;
+    }
+    const trendPts=(s.trend||[]).filter(p=>finite(p[0])&&finite(p[1])).sort((a,b)=>a[0]-b[0]);
+    if(trendPts.length>=2){
+      const d=trendPts.map((p,idx)=>`${idx===0?'M':'L'}${x(p[0]).toFixed(1)},${y(p[1]).toFixed(1)}`).join(' ');
+      svg+=`<path class="chart-line" data-series-index="${seriesIndex}" visibility="${vis}" d="${d}" stroke="${s.color}" fill="none" stroke-width="2.1" ${s.dashed?'stroke-dasharray="5 4"':''}/>`;
+    }
+    for(const p of trendPts){
+      svg+=`<circle class="chart-trend-dot" data-series-index="${seriesIndex}" visibility="${vis}" cx="${x(p[0]).toFixed(1)}" cy="${y(p[1]).toFixed(1)}" r="3.4" fill="${s.color}" stroke="var(--surface)" stroke-width="1.2"/>`;
+    }
+  }
+  svg+=`</svg>`;
+  return `<div class="legend" aria-label="Pilih seri grafik jarak">${series.map((s,i)=>`<button class="legend-item" data-chart-legend="${chartId}" data-series="${i}" aria-pressed="${!seriesHidden(chartId,i)}"><span class="legend-line ${s.dashed?'dashed':''}" style="--node-color:${s.color}"></span>${esc(s.name)}</button>`).join('')}</div><div class="chart-wrap">${svg}<div><div class="chart-caption"><span>Jarak 2D (meter) &middot; titik: sampel mentah &middot; garis: rata-rata per interval</span><span>Hover atau panah kiri/kanan: inspeksi titik</span></div></div></div>`;
+}
+function distanceChartCard(title,subtitle,series,options={},corrText='') {
+  const act=`<div class="chart-card-actions">${corrText?`<span class="distance-corr-badge numeric">${esc(corrText)}</span>`:''}<button class="icon-button" data-action="chart-export" aria-label="Unduh grafik SVG" title="Unduh grafik SVG">${icon('download')}</button></div>`;
+  return card(title,subtitle,distanceChart(series,options),act).replace('<section class="card">','<section class="card chart-card">');
+}
 function rssiCard() {
   const series=[];
   for(const [id,node] of Object.entries(NODE)){if(S.filters.node&&String(S.filters.node)!==id)continue;const source=S.summary.rssi[id],stroke=seriesStroke(id);series.push({name:node.name,color:stroke,points:source.raw});if(source.ema.some(p=>finite(p[1])))series.push({name:node.name+' EMA',color:stroke,points:source.ema,dashed:true});}
@@ -282,7 +322,7 @@ function sikRssiCard() {
 function sikStreamCard(limit=12) {
   const frames=(S.summary?.sik?.recent_frames||[]).slice(0,limit);
   const src=S.summary?.sik?.link?.source||'NONE';
-  const body=frames.length?`<div class="table-wrap" tabindex="0" role="region" aria-label="Tabel aliran data telemetry SiK"><table class="data-table"><thead><tr><th>Uptime</th><th>Arah</th><th class="right">Seq SiK</th><th>Tipe</th><th>Node</th><th class="right">Ukuran</th><th>CRC-32</th><th>Status</th><th class="right">SiK RSSI</th></tr></thead><tbody>${frames.map(f=>`<tr><td class="numeric">${finite(f.uptime_s)?shortTime(f.uptime_s):'N/A'}</td><td>${badge(f.direction,f.direction==='RX'?'teal':'gray')}</td><td class="right numeric strong">${num(f.sik_seq)}</td><td><code>${esc(f.frame_type||'—')}</code></td><td>${f.node_id>0?`N${num(f.node_id)} · ${esc(f.node_name||'')}`:(f.node_name||'CLUSTER')}</td><td class="right numeric">${finite(f.frame_bytes)?num(f.frame_bytes)+' B':'N/A'}</td><td class="mono">${esc(f.crc32_hex||'—')}</td><td>${badge(f.status||'—',linkTone(f.status))}</td><td class="right numeric">${finite(f.sik_rssi_dbm)||finite(f.sik_rem_rssi_dbm)?`${finite(f.sik_rssi_dbm)?num(f.sik_rssi_dbm,1):'—'}/${finite(f.sik_rem_rssi_dbm)?num(f.sik_rem_rssi_dbm,1):'—'} dBm`:'N/A'}</td></tr>`).join('')}</tbody></table></div>`:empty('Belum ada aliran frame SiK','Sambungkan USB UART ke UGV (sik_tx) atau UAV (sik_rx) untuk memantau frame telemetry secara real-time.','signal');
+  const body=frames.length?`<div class="table-wrap" tabindex="0" role="region" aria-label="Tabel aliran data telemetry SiK"><table class="data-table"><thead><tr><th>Uptime</th><th>Arah</th><th class="right">Seq SiK</th><th>Tipe</th><th>Node</th><th class="right">Ukuran</th><th>CRC-32</th><th>Status</th><th class="right">SiK RSSI</th></tr></thead><tbody>${frames.map(f=>`<tr><td class="numeric">${finite(f.uptime_s)?shortTime(f.uptime_s):'N/A'}</td><td>${badge(f.direction,f.direction==='RX'?'teal':(f.direction==='ACK'?'blue':'gray'))}</td><td class="right numeric strong">${num(f.sik_seq)}</td><td><code>${esc(f.frame_type||'—')}</code></td><td>${f.node_id>0?`N${num(f.node_id)} · ${esc(f.node_name||'')}`:(f.node_name||'CLUSTER')}</td><td class="right numeric">${finite(f.frame_bytes)?num(f.frame_bytes)+' B':'N/A'}</td><td class="mono">${esc(f.crc32_hex||'—')}</td><td>${badge(f.status||'—',linkTone(f.status))}</td><td class="right numeric">${finite(f.sik_rssi_dbm)||finite(f.sik_rem_rssi_dbm)?`${finite(f.sik_rssi_dbm)?num(f.sik_rssi_dbm,1):'—'}/${finite(f.sik_rem_rssi_dbm)?num(f.sik_rem_rssi_dbm,1):'—'} dBm`:'N/A'}</td></tr>`).join('')}</tbody></table></div>`:empty('Belum ada aliran frame SiK','Sambungkan USB UART ke UGV (sik_tx) atau UAV (sik_rx) untuk memantau frame telemetry secara real-time.','signal');
   return card('Aliran data telemetry UGV → UAV',`Daftar frame @SIK terbaru (${frames.length} frame terakhir · sumber ${esc(src)})`,body);
 }
 function storageCard() {
@@ -299,7 +339,11 @@ function qualityCard() {
   if(!a.capabilities.zone&&!a.capabilities.sik)rows.push(['Data zona belum tersedia','Konektivitas tidak disimpulkan dari jumlah paket.']);
   if(!a.capabilities.sik)rows.push(['Link SiK UGV–UAV belum terekam','Sambungkan USB UART ke UGV atau UAV (SiK RX) untuk mencatat hop radio 433 MHz.']);
   if(!a.capabilities.gnss)rows.push(['GNSS/GPS belum terukur','Koordinat perangkat NOT MEASURED; pin manual diberi label USER PROVIDED.']);
-  rows.push(['UTC belum tervalidasi','OWD tidak dihitung.']);
+  if(finite(a.sik?.overview?.owd?.value)){
+    rows.push(['OWD Hop 2 terukur (GPS UTC)',`Rata-rata ${num(a.sik.overview.owd.value,1)} ms (${num(a.sik.overview.owd.numerator)} sampel NMEA/MAVLink, non-1PPS); OWD Hop 1 tetap NOT MEASURED (node tanpa GPS).`]);
+  }else{
+    rows.push(['UTC belum tervalidasi','OWD tidak dihitung.']);
+  }
   const jsonIssues = (a.issues||[]).filter(i => /jsonl|json|expecting value|unterminated/i.test(String(i.message||'')));
   const otherIssues = (a.issues||[]).filter(i => !jsonIssues.includes(i));
   if (jsonIssues.length) {
@@ -386,7 +430,7 @@ function realLinkSchematic() {
           <div class="link-sik-metrics numeric">
             <span>PDR ${finite(sikOv.pdr?.value)?fmtPct(sikOv.pdr.value,1):'N/A'}</span>
             <span>PLR ${finite(sikOv.plr?.value)?fmtPct(sikOv.plr.value,1):'N/A'}</span>
-            <span>${sikOv.total_rx_frames > 0 && finite(sikOv.throughput?.value)?fmtBitrateText(sikOv.throughput.value):(finite(sikOv.ugv_tx_throughput_bps)?fmtBitrateText(sikOv.ugv_tx_throughput_bps)+' TX':(finite(sikOv.throughput?.value)?fmtBitrateText(sikOv.throughput.value):'Throughput N/A'))}</span>
+            <span>${(sikOv.total_rx_frames>0||(sikLink.uav_ack_count||0)>0)&&finite(sikOv.throughput?.value)?fmtBitrateText(sikOv.throughput.value):(finite(sikOv.ugv_tx_throughput_bps)?fmtBitrateText(sikOv.ugv_tx_throughput_bps)+' TX':(finite(sikOv.throughput?.value)?fmtBitrateText(sikOv.throughput.value):'Throughput N/A'))}</span>
             <span>${(sik.rssi?.latest?.valid)?`RSSI ${finite(sik.rssi.latest.ugv_rssi_dbm)?num(sik.rssi.latest.ugv_rssi_dbm,0):'—'}/${finite(sik.rssi.latest.uav_rssi_dbm)?num(sik.rssi.latest.uav_rssi_dbm,0):'—'} dBm`:`CRC err ${num(sikOv.crc_errors??0)}`}</span>
           </div>
           <button type="button" class="link-bridge-jump" data-monitor-tab="qos">QoS SiK ${icon('arrow')}</button>
@@ -429,11 +473,13 @@ function qosDualPanel() {
   const rows=S.summary.qos,sik=S.summary.sik||{},sikOv=sik.overview||{},sikLink=sik.link||{},sikRssi=sik.rssi?.latest||{};
   const nodeCounts = rows.reduce((acc, q) => { acc[q.node_id] = (acc[q.node_id] || 0) + 1; return acc; }, {});
   const wsnCard=card('QoS Hop 1 · WSN → UGV','Per-node active window',rows.length?`<div class="table-wrap" tabindex="0" role="region" aria-label="Tabel QoS WSN ke UGV"><table class="data-table"><thead><tr><th>Node</th><th class="right">Unique / Exp</th><th class="right">PDR</th><th class="right">PLR</th><th class="right">Throughput</th><th class="right">IAT</th></tr></thead><tbody>${rows.map(q=>`<tr><td class="strong"><span class="node-swatch n${q.node_id}" aria-hidden="true"></span> ${esc(q.node_name)}${nodeCounts[q.node_id]>1?`<span class="boot-sub">${esc(String(q.boot_id||'UNKNOWN').slice(0,10))}</span>`:''}</td><td class="right numeric">${num(q.unique)} / ${num(q.expected)}</td><td class="right numeric">${fmtPct(q.pdr.value,2)}</td><td class="right numeric">${fmtPct(q.plr.value,2)}</td><td class="right numeric">${fmtBitrateText(q.throughput?.value)}</td><td class="right numeric">${fmtUnit(q.iat?.mean,1,'ms')}</td></tr>`).join('')}</tbody></table></div>`:empty('QoS WSN belum tersedia','Belum ada record udp_rx langsung dari UGV pada sesi ini.','qos'),`<button class="btn small subtle" data-view="qos">Analisis QoS ${icon('arrow')}</button>`);
+  const hasUavConfirmedThr=(sikOv.total_rx_frames>0||(sikLink.uav_ack_count||0)>0)&&finite(sikOv.throughput?.value);
+  const thrText=hasUavConfirmedThr?`${fmtBitrateText(sikOv.throughput.value)}${sikOv.total_rx_frames>0?'':' (UAV ACK)'}`:(finite(sikOv.ugv_tx_throughput_bps)?`${fmtBitrateText(sikOv.ugv_tx_throughput_bps)} (UGV TX)`:fmtBitrateText(sikOv.throughput?.value));
   const sikRows=[
     ['Link State',badge(sikLink.state||'NOT MEASURED',linkTone(sikLink.state),sikLink.state==='CONNECTED')],
     ['Frames (Unique/Exp)',sikOv.expected?`${num(sikOv.unique_rx)} / ${num(sikOv.expected)} (${num(sikOv.node_frames)} node · ${num(sikOv.hb_frames)} hb)`:'N/A'],
     ['PDR / PLR',finite(sikOv.pdr?.value)?`${fmtPct(sikOv.pdr.value,2)} / ${fmtPct(sikOv.plr.value,2)}`:'NOT MEASURED'],
-    ['Throughput',sikOv.total_rx_frames > 0 ? fmtBitrateText(sikOv.throughput?.value) : (finite(sikOv.ugv_tx_throughput_bps) ? `${fmtBitrateText(sikOv.ugv_tx_throughput_bps)} (UGV TX)` : fmtBitrateText(sikOv.throughput?.value))],
+    ['Throughput',thrText],
     ['RSSI (UGV / UAV)',sikRssi.valid?`${finite(sikRssi.ugv_rssi_dbm)?num(sikRssi.ugv_rssi_dbm,1)+' dBm':'N/A'} / ${finite(sikRssi.uav_rssi_dbm)?num(sikRssi.uav_rssi_dbm,1)+' dBm':'N/A'}`:'N/A'],
     ['CRC / Frame Err',`${num(sikOv.crc_errors??0)} / ${num(sikOv.framing_errors??0)}`],
   ];
@@ -445,7 +491,8 @@ function qosDualPanel() {
     const distTxt=finite(primaryUav.distance_to_ugv_m)?` · ${num(primaryUav.distance_to_ugv_m,1)} m (2D)`:'';
     sikRows.push(['UAV ACK',`${num(sikLink.uav_ack_count)} ACK · Seq #${num(sikLink.confirmed_sik_seq)}${distTxt}`]);
   }
-  const sikCard=card('QoS Hop 2 · UGV → UAV','SiK 433 MHz · NetID 80 · 64 kbps ECC',`<div class="card-inner">${details(sikRows)}</div>`,`<button class="btn small subtle" data-view="qos">Detail SiK ${icon('arrow')}</button>`,'<span>OWD: NOT MEASURED (UTC unsynced)</span>');
+  const owdFoot=finite(sikOv.owd?.value)?`OWD Hop 2: ${num(sikOv.owd.value,1)} ms (GPS UTC · Hop 1 N/A)`:'OWD: NOT MEASURED (UTC unsynced)';
+  const sikCard=card('QoS Hop 2 · UGV → UAV','SiK 433 MHz · NetID 80 · 64 kbps ECC',`<div class="card-inner">${details(sikRows)}</div>`,`<button class="btn small subtle" data-view="qos">Detail SiK ${icon('arrow')}</button>`, `<span>${owdFoot}</span>`);
   return `<div class="grid two-columns qos-highlight-grid">${wsnCard}${sikCard}</div>`;
 }
 function recordingSummarySection() {
@@ -512,24 +559,182 @@ function connectivityView() {
   const total=Object.values(c.occupancy_seconds).reduce((a,b)=>a+b,0);
   return heading('Konektivitas & zona',sourceCaption(),exportActions())+mobileMonitorTabs()+filters()+realLinkPanel()+`<div class="grid two-columns">${zoneBrief(false)}${card('Durasi zona teramati','Interval valid antar-sampel; tanpa ekstrapolasi akhir',`<div class="card-inner">${Object.entries(c.occupancy_seconds).map(([zone,seconds])=>`<div class="occupancy-bar"><span class="occupancy-label">${ZONES[zone]}</span><div class="occupancy-track"><div class="occupancy-fill" style="width:${total?seconds/total*100:0}%"></div></div><span class="occupancy-value">${num(seconds,1)} s · ${num(total?seconds/total*100:0,1)}%</span></div>`).join('')||'<p class="small">NOT MEASURED · belum ada interval zona yang valid.</p>'}</div>`,'',`<span>Coverage unknown: ${duration(c.unknown_seconds)} · batas gap analisis 3 detik</span>`)}</div><div class="stack">${chart}${rssiCard()}${chartCard('Connected dan usable mask','Bit 1 / 2 / 4 untuk node 1 / 2 / 3',[{name:'Connected',color:seriesStroke(1),points:c.series.map(p=>[p[0],p[3]>=0?p[3]:null,p[2]])},{name:'Usable',color:seriesStroke(2),points:c.series.map(p=>[p[0],p[4]>=0?p[4]:null,p[2]])}],{unit:'mask',min:0,max:7,step:true})}${card('Transisi zona','Diturunkan dari perubahan sampel valid yang berurutan',c.transitions.length?`<div class="table-wrap" tabindex="0" role="region" aria-label="Tabel transisi zona"><table class="data-table"><thead><tr><th>Uptime UGV</th><th>Dari</th><th>Ke</th><th>Basis</th></tr></thead><tbody>${c.transitions.map(t=>`<tr><td>${shortTime(t.time)}</td><td>${ZONES[t.old]}</td><td>${ZONES[t.new]}</td><td>${badge('DERIVED','gray')}</td></tr>`).join('')}</tbody></table></div>`:empty('Tidak ada transisi teramati','Data tetap atau belum cukup untuk menunjukkan perubahan zona.','connectivity'))}</div>`;
 }
+function fmtCorr(val) {
+  return finite(val) ? `r = ${num(val, 2)}` : 'r = N/A';
+}
+function distanceAnalysisSection() {
+  const da = S.summary?.distance_analysis || {};
+  const h2 = da.hop2 || {};
+  const h1 = da.hop1 || {};
+  const blocks = [];
+
+  if (h2.has_data) {
+    const ds = h2.distance_stats || {};
+    const corr = h2.correlations || {};
+    const s2 = h2.series || {};
+    const t2 = h2.trend || {};
+    const rangeTxt = finite(ds.min) && finite(ds.max) ? `${num(ds.min, 1)} – ${num(ds.max, 1)} m` : 'N/A';
+    const d3Stats = h2.distance_3d_stats || {};
+    const max3dTxt = finite(d3Stats.max) ? `${num(d3Stats.max, 1)} m` : 'N/A';
+    const srcTxt = (h2.distance_sources || []).map(s => s === 'GNSS_TO_MANUAL_UGV_PIN' ? 'Pin Manual UGV (USER PROVIDED)' : 'GNSS ↔ GNSS').join(' · ') || 'GNSS';
+    const strip = `<div class="distance-meta-strip">
+      <div><span>Rentang Jarak 2D</span><strong class="numeric">${rangeTxt}</strong></div>
+      <div><span>Jarak 3D Maks. / Sampel</span><strong class="numeric">${max3dTxt} · ${num(h2.count)}</strong></div>
+      <div><span>Korelasi Jarak–RSSI (UGV/UAV)</span><strong class="numeric">${fmtCorr(corr.ugv_rssi)} / ${fmtCorr(corr.uav_rssi)}</strong></div>
+      <div><span>Korelasi Jarak–SNR</span><strong class="numeric">${fmtCorr(corr.snr)}</strong></div>
+    </div>`;
+
+    const rssiCard = distanceChartCard(
+      'Jarak 2D vs SiK RSSI (Hop 2)',
+      'Pelemahan sinyal UGV & UAV 433 MHz seiring bertambahnya jarak',
+      [
+        {name:'UGV SiK RSSI', color:sikStroke('ugv'), points:s2.ugv_rssi||[], trend:t2.ugv_rssi||[]},
+        {name:'UAV SiK RSSI', color:sikStroke('uav'), points:s2.uav_rssi||[], trend:t2.uav_rssi||[], dashed:true},
+      ],
+      {unit:'dBm', min:-125, max:0},
+      finite(corr.ugv_rssi) ? `r = ${num(corr.ugv_rssi, 2)}` : ''
+    );
+    const snrCard = distanceChartCard(
+      'Jarak 2D vs SiK SNR (Hop 2)',
+      'Margin Signal-to-Noise Ratio terhadap jarak Horizontal (m)',
+      [{name:'SiK SNR', color:'var(--teal)', points:s2.snr||[], trend:t2.snr||[]}],
+      {unit:'dB', min:0},
+      finite(corr.snr) ? `r = ${num(corr.snr, 2)}` : ''
+    );
+    const pdrCard = distanceChartCard(
+      'Jarak 2D vs SiK PDR (Hop 2)',
+      'Rasio penerimaan frame unik @SIK terhadap jarak 2D',
+      [{name:'SiK PDR', color:seriesStroke(1), points:s2.pdr||[], trend:t2.pdr||[]}],
+      {unit:'%', min:0, max:105},
+      finite(corr.pdr) ? `r = ${num(corr.pdr, 2)}` : ''
+    );
+    const hasH2Owd = (s2.owd || []).some(p => finite(p[1]));
+    const rightPerfCard = hasH2Owd
+      ? distanceChartCard(
+          'Jarak 2D vs OWD Hop 2 (GPS UTC)',
+          'One-Way Delay UGV→UAV (NMEA/MAVLink, non-1PPS ±50–150 ms)',
+          [{name:'OWD GPS UTC', color:'var(--amber)', points:s2.owd||[], trend:t2.owd||[]}],
+          {unit:'ms', min:0},
+          finite(corr.owd) ? `r = ${num(corr.owd, 2)}` : ''
+        )
+      : distanceChartCard(
+          'Jarak 2D vs SiK Throughput (Hop 2)',
+          'Bitrate efektif @SIK terkonfirmasi terhadap jarak 2D (OWD GPS UTC belum ada di log ini)',
+          [{name:'SiK Throughput', color:sikStroke('ugv'), points:s2.throughput||[], trend:t2.throughput||[]}],
+          {unit:'bit/s', min:0},
+          finite(corr.throughput) ? `r = ${num(corr.throughput, 2)}` : ''
+        );
+    const extraThrCard = hasH2Owd
+      ? `<div class="page-section">${distanceChartCard(
+          'Jarak 2D vs SiK Throughput (Hop 2)',
+          'Bitrate efektif frame @SIK terkonfirmasi UAV terhadap jarak 2D',
+          [{name:'SiK Throughput', color:sikStroke('ugv'), points:s2.throughput||[], trend:t2.throughput||[]}],
+          {unit:'bit/s', min:0},
+          finite(corr.throughput) ? `r = ${num(corr.throughput, 2)}` : ''
+        )}</div>`
+      : '';
+
+    const binRows = (h2.bins || []).map(b => `<tr>
+      <td class="strong numeric">${esc(b.label)}</td>
+      <td class="right numeric">${num(b.count)}</td>
+      <td class="right numeric">${finite(b.ugv_rssi_mean)?num(b.ugv_rssi_mean,1)+' dBm':'N/A'}</td>
+      <td class="right numeric">${finite(b.uav_rssi_mean)?num(b.uav_rssi_mean,1)+' dBm':'N/A'}</td>
+      <td class="right numeric">${finite(b.snr_mean)?num(b.snr_mean,1)+' dB':'N/A'}</td>
+      <td class="right numeric">${finite(b.pdr_mean)?fmtPct(b.pdr_mean,2):'N/A'}</td>
+      <td class="right numeric">${finite(b.throughput_mean)?fmtBitrateText(b.throughput_mean):'N/A'}</td>
+      <td class="right numeric">${finite(b.owd_mean)?num(b.owd_mean,1)+' ms':'NOT MEASURED'}</td>
+    </tr>`).join('');
+
+    const h2Wrap = card(
+      'Hop 2 · Analisis Jarak vs Kualitas SiK 433 MHz (UGV ↔ UAV)',
+      `Sumber jarak: ${srcTxt} · korelasi linear (Pearson r) & rata-rata per interval jarak`,
+      `<div class="card-inner">${strip}
+        <div class="grid two-columns">${rssiCard}${snrCard}</div>
+        <div class="grid two-columns" style="margin-top:16px">${pdrCard}${rightPerfCard}</div>
+        ${extraThrCard}
+        ${binRows?`<div class="table-wrap" style="margin-top:16px" tabindex="0" role="region" aria-label="Ringkasan interval jarak Hop 2"><table class="data-table"><thead><tr><th>Interval Jarak</th><th class="right">Sampel</th><th class="right">UGV RSSI</th><th class="right">UAV RSSI</th><th class="right">SNR</th><th class="right">PDR</th><th class="right">Throughput</th><th class="right">OWD (GPS UTC)</th></tr></thead><tbody>${binRows}</tbody></table></div>`:''}
+      </div>`,
+      badge(`${num(h2.count)} sampel GNSS`, 'teal')
+    );
+    blocks.push(h2Wrap);
+  }
+
+  const byNode = h1.by_node || {};
+  const activeNodes = [1, 2, 3].filter(nid => byNode[String(nid)]?.has_data);
+  if (activeNodes.length) {
+    const rssiSeries = activeNodes.map(nid => {
+      const nData = byNode[String(nid)];
+      return {name:`N${nid} ${NODE[nid].name}`, color:seriesStroke(nid), points:nData.series?.rssi||[], trend:nData.trend?.rssi||[]};
+    });
+    const pdrSeries = activeNodes.map(nid => {
+      const nData = byNode[String(nid)];
+      return {name:`N${nid} ${NODE[nid].name} PDR`, color:seriesStroke(nid), points:nData.series?.pdr||[], trend:nData.trend?.pdr||[]};
+    });
+    const h1Corr = h1.correlations || {};
+    const h1BinRows = (h1.bins || []).map(b => `<tr>
+      <td class="strong numeric">${esc(b.label)}</td>
+      <td class="right numeric">${num(b.count)}</td>
+      <td class="right numeric">${finite(b.rssi_mean)?num(b.rssi_mean,1)+' dBm':'N/A'}</td>
+      <td class="right numeric">${finite(b.pdr_mean)?fmtPct(b.pdr_mean,2):'N/A'}</td>
+      <td class="right numeric">${finite(b.throughput_mean)?fmtBitrateText(b.throughput_mean):'N/A'}</td>
+      <td class="right">NOT MEASURED</td>
+    </tr>`).join('');
+    const pinBtn = `<button type="button" class="btn small" data-action="map-pin-modal">${icon('map')} Atur Pin Manual Node</button>`;
+    blocks.push(card(
+      'Hop 1 · Analisis Jarak vs Kualitas Wi-Fi (WSN Node ↔ UGV)',
+      'Menggunakan Pin Manual Node (USER PROVIDED) terhadap trajektori GNSS UGV · OWD Hop 1 tetap NOT MEASURED',
+      `<div class="card-inner">
+        <div class="grid two-columns">
+          ${distanceChartCard('Jarak 2D vs Wi-Fi RSSI (Hop 1)','SoftAP 2,4 GHz per node',rssiSeries,{unit:'dBm',min:-110,max:-20},finite(h1Corr.rssi)?`r = ${num(h1Corr.rssi,2)}`:'')}
+          ${distanceChartCard('Jarak 2D vs Hop 1 PDR (%)','Keandalan paket UDP node terhadap jarak ke UGV',pdrSeries,{unit:'%',min:0,max:105},finite(h1Corr.pdr)?`r = ${num(h1Corr.pdr,2)}`:'')}
+        </div>
+        ${h1BinRows?`<div class="table-wrap" style="margin-top:16px" tabindex="0" role="region" aria-label="Ringkasan interval jarak Hop 1"><table class="data-table"><thead><tr><th>Interval Jarak</th><th class="right">Sampel</th><th class="right">Wi-Fi RSSI</th><th class="right">PDR</th><th class="right">Throughput</th><th class="right">OWD Hop 1</th></tr></thead><tbody>${h1BinRows}</tbody></table></div>`:''}
+      </div>`,
+      pinBtn,
+      `<span>Pin aktif: ${activeNodes.map(n=>'N'+n).join(', ')} (USER PROVIDED) &middot; OWD Hop 1: NOT MEASURED (node tanpa GPS)</span>`
+    ));
+  } else {
+    const unpinnedTxt = (h1.unpinned_nodes || [1, 2, 3]).map(n => `N${n} ${NODE[n]?.name || ''}`).join(', ');
+    const pinDesc = h1.has_ugv_positions
+      ? `Node WSN (${unpinnedTxt}) belum memiliki GPS sehingga posisi fisiknya belum diketahui. Tandai lokasi Node 1/2/3 lewat <strong>Pin Manual (USER PROVIDED)</strong> agar dashboard otomatis menghitung grafik Jarak 2D vs Wi-Fi RSSI &amp; PDR terhadap trajektori GNSS UGV.`
+      : `Belum ada data GPS UGV atau Pin Manual node (${unpinnedTxt}) pada sesi ini. Rekam sesi dengan GPS UGV aktif lalu pasang Pin Manual Node di Peta untuk menganalisis grafik Jarak vs Wi-Fi RSSI Hop 1.`;
+    blocks.push(card(
+      'Hop 1 · Analisis Jarak Node WSN ↔ UGV (Siap Pin Manual)',
+      'Node belum memakai modul GPS — gunakan Pin Manual lokasi titik pengujian',
+      `<div class="card-inner">${empty('Menunggu Pin Manual lokasi Node 1/2/3', pinDesc, 'map', `<button type="button" class="btn small primary" data-action="map-pin-modal">${icon('map')} Pasang Pin Manual Node di Peta</button>`)}</div>`
+    ));
+  }
+
+  return `<div class="page-section">${blocks.join('</div><div class="page-section">')}</div>`;
+}
 function qosView() {
   const sik=S.summary.sik||{},sikLink=sik.link||{},sikOv=sik.overview||{},sikSessions=sik.sessions||[],sikRssi=sik.rssi?.latest||{};
-  const sikCharts=(sik.series?.throughput?.some(p=>finite(p[1]))||sik.series?.iat?.some(p=>finite(p[1])))
-    ? `<div class="grid two-columns page-section">${chartCard('Throughput SiK Radio (UGV → UAV)','Laju terima frame unik @SIK di UAV',[{name:'SiK Throughput',color:sikStroke('ugv'),points:sik.series.throughput||[]}],{unit:'bit/s',min:0})}${chartCard('IAT SiK Radio (UGV → UAV)','Selang kedatangan antar-frame unik di UAV',[{name:'SiK IAT',color:sikStroke('iat'),points:sik.series.iat||[]}],{unit:'ms',min:0})}</div>`
+  const sikOwdVal=sikOv.owd?.value;
+  const hasSikCharts=(sik.series?.throughput?.some(p=>finite(p[1]))||sik.series?.iat?.some(p=>finite(p[1]))||sik.series?.owd?.some(p=>finite(p[1])));
+  const sikCharts=hasSikCharts
+    ? `<div class="grid two-columns page-section">${chartCard('Throughput SiK Radio (UGV → UAV)','Laju terima frame unik @SIK di UAV',[{name:'SiK Throughput',color:sikStroke('ugv'),points:sik.series.throughput||[]}],{unit:'bit/s',min:0})}${sik.series?.owd?.some(p=>finite(p[1]))?chartCard('OWD Hop 2 · GPS UTC (UGV → UAV)','One-Way Delay NMEA/MAVLink (estimasi non-1PPS)',[{name:'OWD Hop 2',color:'var(--amber)',points:sik.series.owd||[]}],{unit:'ms',min:0}):chartCard('IAT SiK Radio (UGV → UAV)','Selang kedatangan antar-frame unik di UAV',[{name:'SiK IAT',color:sikStroke('iat'),points:sik.series.iat||[]}],{unit:'ms',min:0})}</div>`
     : '';
   const rssiSummary=sikRssi.valid?`${finite(sikRssi.ugv_rssi_dbm)?num(sikRssi.ugv_rssi_dbm,1):'—'} / ${finite(sikRssi.uav_rssi_dbm)?num(sikRssi.uav_rssi_dbm,1):'—'} dBm`:'N/A';
+  const owdInlineTxt=finite(sikOwdVal)?`${num(sikOwdVal,1)} ms (GPS UTC)`:'NOT MEASURED';
   const sikSection=card('Hop 2 · Link SiK Radio 433 MHz (UGV → UAV)',`NetID 80 · 57600 baud UART · 64 kbps Air · ECC ON · RTSCTS=0`,
     `<div class="card-inner">
       <div class="grid four-metrics-inline">
         <div><span>Status Link</span><strong>${badge(sikLink.state||'NOT MEASURED',linkTone(sikLink.state),sikLink.state==='CONNECTED')}</strong></div>
         <div><span>PDR / PLR</span><strong class="numeric">${finite(sikOv.pdr?.value)?`${fmtPct(sikOv.pdr.value,2)} / ${fmtPct(sikOv.plr.value,2)}`:'NOT MEASURED'}</strong></div>
-        <div><span>Throughput</span><strong class="numeric">${fmtBitrateText(sikOv.throughput?.value)}</strong></div>
+        <div><span>Throughput / OWD</span><strong class="numeric">${fmtBitrateText(sikOv.throughput?.value)} · ${owdInlineTxt}</strong></div>
         <div><span>SiK RSSI (UGV/UAV)</span><strong class="numeric">${rssiSummary}</strong></div>
       </div>
       ${sikSessions.length?`<div class="table-wrap" style="margin-top:16px" tabindex="0" role="region" aria-label="Tabel sesi SiK Radio"><table class="data-table"><thead><tr><th>UGV / UAV Boot</th><th>Seq SiK</th><th class="right">Unique / Exp</th><th class="right">PDR</th><th class="right">PLR</th><th class="right">Throughput</th><th class="right">IAT mean</th><th class="right">Jitter mean</th></tr></thead><tbody>${sikSessions.map(s=>`<tr><td><code>${esc(s.ugv_boot_id||'UNKNOWN')}</code><br><span class="muted small">UAV: ${esc(s.uav_boot_id||'UNKNOWN')}</span></td><td class="numeric">${num(s.first_seq)}–${num(s.last_seq)}</td><td class="right numeric">${num(s.unique)} / ${num(s.expected)}</td><td class="right numeric">${fmtPct(s.pdr.value,2)}</td><td class="right numeric">${fmtPct(s.plr.value,2)}</td><td class="right numeric">${fmtBitrateText(s.throughput?.value)}</td><td class="right numeric">${fmtUnit(s.iat?.mean,1,'ms')}</td><td class="right numeric">${fmtUnit(s.iat_variation?.mean,1,'ms')}</td></tr>`).join('')}</tbody></table></div>`:`<p class="small muted" style="margin-top:14px">${(sikLink.uav_ack_count||0)>0?`Terkonfirmasi ${num(sikLink.uav_ack_count)} ACK dari ${esc(sikLink.uav_id||'UAV-01')} (${esc(sikLink.uav_platform||'RASPI5')}) · Seq SiK #${num(sikLink.confirmed_sik_seq)} · ${num(sikOv.unique_rx)}/${num(sikOv.expected)} frame diterima UAV.`:(sikOv.ugv_tx_frames?`Terekam ${num(sikOv.ugv_tx_frames)} frame TX dari UGV (${num(sikOv.ugv_tx_deferred)} ditunda). ${sikLink.state==='CONNECTED'?'RF link SiK terdeteksi CONNECTED via ATI7; hubungkan USB UAV untuk melihat PDR &amp; unique_RX di sisi penerima.':'Belum ada balasan frame di sisi UAV.'}`:'Belum ada frame SiK Radio (sik_rx / sik_tx) pada sesi ini.')}</p>`}
     </div>`,badge(sikLink.source||'NONE','gray'));
 
-  return heading('Kualitas jaringan',sourceCaption(),exportActions())+mobileMonitorTabs()+filters()+sikSection+sikCharts+`<div class="page-section">${sikRssiCard()}</div><div class="page-section">${sikStreamCard(25)}</div><div class="page-section">${qosBrief(false)}</div><div class="page-section">${card('Hop 1 · Detail metrik WSN → UGV per run dan boot','Tidak menggabungkan sequence antar-boot',S.summary.qos.length?`<div class="table-wrap" tabindex="0" role="region" aria-label="Tabel detail QoS WSN ke UGV"><table class="data-table"><thead><tr><th>Node / boot</th><th>Sequence window</th><th class="right">PDR / PLR</th><th class="right">Throughput</th><th class="right">IAT mean</th><th class="right">IAT variation mean</th><th>Cross-check sumber</th></tr></thead><tbody>${S.summary.qos.map(q=>`<tr><td><strong>${q.node_name}</strong><br><code>${esc(q.boot_id||'UNKNOWN')}</code></td><td>${num(q.first_seq)}–${num(q.last_seq)}<br><span class="muted small">${esc(q.clock_basis)}</span></td><td class="right numeric">${fmtPct(q.pdr.value,2)} / ${fmtPct(q.plr.value,2)}</td><td class="right numeric">${fmtBitrateText(q.throughput?.value)}</td><td class="right numeric">${fmtUnit(q.iat.mean,1,'ms')}</td><td class="right numeric">${fmtUnit(q.iat_variation.mean,1,'ms')}</td><td>${badge(q.comparison?.status||'NOT COMPARABLE',q.comparison?.status==='REVIEW_DIFFERENCE'?'amber':'gray')+`<div class="small muted">Logger: ${esc(q.logger_status||'NOT AVAILABLE')}</div>`}</td></tr>`).join('')}</tbody></table></div>`:empty('Metrik WSN belum tersedia','Perlu telemetry udp_rx valid dengan sequence dan timestamp.','qos'))}</div><div class="grid two-columns page-section">${card('Formula PDR, PLR & Throughput','Berlaku konsisten untuk Hop 1 (WSN→UGV) & Hop 2 (SiK UGV→UAV)',`<div class="card-inner"><code class="formula">PDR = unique_RX / (highest_seq − first_seq + 1) × 100   |   PLR = 100 − PDR</code><code class="formula">Throughput = (8 × total_byte_unik) / durasi_observasi_positif   [bit/s]</code><p class="small">Duplicate, OUTSIDE_WINDOW, dan CRC_ERROR tidak menambah unique_RX.</p></div>`)}${card('Waktu & sinkronisasi','Batas interpretasi metrik',`<div class="card-inner">${details([['OWD','NOT MEASURED'],['UTC perangkat','Belum tersinkronisasi'],['Throughput','Bitrate efektif payload unik (bit/s)'],['IAT variation','Bukan OWD jitter RFC 3393']])}</div>`)}</div>`;
+  const syncRows=[
+    ['OWD Hop 1 (WSN → UGV)','NOT MEASURED (Node WSN tanpa GPS)'],
+    ['OWD Hop 2 (UGV → UAV)',finite(sikOwdVal)?`${num(sikOwdVal,1)} ms · GPS UTC (${num(sikOv.owd?.numerator)} sampel, non-1PPS)`:'NOT MEASURED (menunggu UTC GPS UGV & UAV)'],
+    ['Throughput','Bitrate efektif payload unik (bit/s)'],
+    ['IAT variation','Bukan OWD jitter RFC 3393'],
+  ];
+
+  return heading('Kualitas jaringan',sourceCaption(),exportActions())+mobileMonitorTabs()+filters()+sikSection+sikCharts+`<div class="page-section">${sikRssiCard()}</div>`+distanceAnalysisSection()+`<div class="page-section">${sikStreamCard(25)}</div><div class="page-section">${qosBrief(false)}</div><div class="page-section">${card('Hop 1 · Detail metrik WSN → UGV per run dan boot','Tidak menggabungkan sequence antar-boot',S.summary.qos.length?`<div class="table-wrap" tabindex="0" role="region" aria-label="Tabel detail QoS WSN ke UGV"><table class="data-table"><thead><tr><th>Node / boot</th><th>Sequence window</th><th class="right">PDR / PLR</th><th class="right">Throughput</th><th class="right">IAT mean</th><th class="right">IAT variation mean</th><th>Cross-check sumber</th></tr></thead><tbody>${S.summary.qos.map(q=>`<tr><td><strong>${q.node_name}</strong><br><code>${esc(q.boot_id||'UNKNOWN')}</code></td><td>${num(q.first_seq)}–${num(q.last_seq)}<br><span class="muted small">${esc(q.clock_basis)}</span></td><td class="right numeric">${fmtPct(q.pdr.value,2)} / ${fmtPct(q.plr.value,2)}</td><td class="right numeric">${fmtBitrateText(q.throughput?.value)}</td><td class="right numeric">${fmtUnit(q.iat.mean,1,'ms')}</td><td class="right numeric">${fmtUnit(q.iat_variation.mean,1,'ms')}</td><td>${badge(q.comparison?.status||'NOT COMPARABLE',q.comparison?.status==='REVIEW_DIFFERENCE'?'amber':'gray')+`<div class="small muted">Logger: ${esc(q.logger_status||'NOT AVAILABLE')}</div>`}</td></tr>`).join('')}</tbody></table></div>`:empty('Metrik WSN belum tersedia','Perlu telemetry udp_rx valid dengan sequence dan timestamp.','qos'))}</div><div class="grid two-columns page-section">${card('Formula PDR, PLR & Throughput','Berlaku konsisten untuk Hop 1 (WSN→UGV) & Hop 2 (SiK UGV→UAV)',`<div class="card-inner"><code class="formula">PDR = unique_RX / (highest_seq − first_seq + 1) × 100   |   PLR = 100 − PDR</code><code class="formula">Throughput = (8 × total_byte_unik) / durasi_observasi_positif   [bit/s]</code><p class="small">Duplicate, OUTSIDE_WINDOW, dan CRC_ERROR tidak menambah unique_RX.</p></div>`)}${card('Waktu & sinkronisasi','Batas interpretasi metrik',`<div class="card-inner">${details(syncRows)}</div>`)}</div>`;
 }
 function telemetryView() {
   const node=S.filters.node?Number(S.filters.node):S.nodeTab,config=NODE[node]||NODE[1];

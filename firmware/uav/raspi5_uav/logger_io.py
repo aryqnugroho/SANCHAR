@@ -52,6 +52,11 @@ CSV_FIELDS = [
     "distance_2d_m",
     "distance_3d_m",
     "distance_3d_basis",
+    "ugv_tx_utc_ms",
+    "uav_rx_utc_ms",
+    "owd_ms",
+    "owd_raw_ms",
+    "owd_basis",
 ]
 
 
@@ -151,6 +156,11 @@ class UavSessionLogger:
                 "distance_2d_m": record.get("distance_2d_m") if record.get("distance_2d_m") is not None else "",
                 "distance_3d_m": record.get("distance_3d_m") if record.get("distance_3d_m") is not None else "",
                 "distance_3d_basis": record.get("distance_3d_basis") or "",
+                "ugv_tx_utc_ms": record.get("ugv_tx_utc_ms") if record.get("ugv_tx_utc_ms") is not None else "",
+                "uav_rx_utc_ms": record.get("uav_rx_utc_ms") if record.get("uav_rx_utc_ms") is not None else "",
+                "owd_ms": record.get("owd_ms") if record.get("owd_ms") is not None else "",
+                "owd_raw_ms": record.get("owd_raw_ms") if record.get("owd_raw_ms") is not None else "",
+                "owd_basis": record.get("owd_basis") or "",
             }
             self._csv_writer.writerow(row)
             self._csv_handle.flush()

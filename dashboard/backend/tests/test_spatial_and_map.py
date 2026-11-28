@@ -415,3 +415,57 @@ class SpatialAndMapTest(unittest.TestCase):
         self.assertEqual(uav["distance_3d_basis"], "AGL_REL")
         self.assertGreater(uav["distance_3d_m"], uav["distance_to_ugv_m"])
         self.assertNotIn("goodput", json.dumps(s_pin).lower())
+
+    def test_hop2_gps_utc_owd_and_distance_analysis_hop1_hop2(self):
+        # Simulate Hop 1 node telemetry + wifi_status + UGV GNSS movement + Hop 2 UAV ACK with RSSI & OWD.
+        records = [
+            {"record_type": "ugv_gps", "ugv_id": "UGV-01", "ugv_boot_id": "UGV1", "rx_uptime_ms": 1000, "fix_valid": True, "fix_type": "3D", "latitude_deg": -7.618171, "longitude_deg": 112.846499, "altitude_m": 28.0, "satellites_used": 14},
+            {"record_type": "wifi_status", "ugv_id": "UGV-01", "ugv_boot_id": "UGV1", "rx_uptime_ms": 1100, "wifi_monitor_ok": True, "zone_id": 1, "nodes": [{"node_id": 1, "rssi_valid": True, "rssi_dbm": -62}]},
+            {"record_type": "udp_rx", "node_id": 1, "boot_id": "NB1", "ugv_boot_id": "UGV1", "status": "ACCEPTED", "seq": 1, "packet_bytes": 240, "rx_uptime_ms": 1150, "pdr_est_pct": 100.0, "throughput_bps": 1920.0},
+            {"record_type": "uav_ack", "ugv_id": "UGV-01", "ugv_boot_id": "UGV1", "uav_id": "UAV-01", "uav_boot_id": "UAV1", "uav_platform": "RASPI5", "mode": "BIDIRECTIONAL_ACK", "ack_seq": 1, "sik_seq": 10, "rx_uptime_ms": 1200, "link_state": "CONNECTED", "unique_rx": 10, "expected_rx_window": 10, "pdr_est_pct": 100.0, "throughput_bps": 1800.0, "distance_2d_m": 5.0, "distance_3d_m": 6.0, "sik_rssi_dbm": -22.0, "sik_rem_rssi_dbm": -25.0, "sik_snr_db": 80.0, "owd_ms": 95.0, "owd_basis": "GPS_UTC_NMEA_MAVLINK"},
+
+            {"record_type": "ugv_gps", "ugv_id": "UGV-01", "ugv_boot_id": "UGV1", "rx_uptime_ms": 5000, "fix_valid": True, "fix_type": "3D", "latitude_deg": -7.618351, "longitude_deg": 112.846499, "altitude_m": 28.0, "satellites_used": 14},
+            {"record_type": "wifi_status", "ugv_id": "UGV-01", "ugv_boot_id": "UGV1", "rx_uptime_ms": 5100, "wifi_monitor_ok": True, "zone_id": 1, "nodes": [{"node_id": 1, "rssi_valid": True, "rssi_dbm": -78}]},
+            {"record_type": "udp_rx", "node_id": 1, "boot_id": "NB1", "ugv_boot_id": "UGV1", "status": "ACCEPTED", "seq": 2, "packet_bytes": 240, "rx_uptime_ms": 5150, "pdr_est_pct": 85.0, "throughput_bps": 1400.0},
+            {"record_type": "uav_ack", "ugv_id": "UGV-01", "ugv_boot_id": "UGV1", "uav_id": "UAV-01", "uav_boot_id": "UAV1", "uav_platform": "RASPI5", "mode": "BIDIRECTIONAL_ACK", "ack_seq": 2, "sik_seq": 15, "rx_uptime_ms": 5200, "link_state": "CONNECTED", "unique_rx": 15, "expected_rx_window": 15, "pdr_est_pct": 98.0, "throughput_bps": 1750.0, "distance_2d_m": 25.0, "distance_3d_m": 26.0, "sik_rssi_dbm": -42.0, "sik_rem_rssi_dbm": -44.0, "sik_snr_db": 62.0, "owd_ms": 110.0, "owd_basis": "GPS_UTC_NMEA_MAVLINK"},
+
+            {"record_type": "uav_ack", "ugv_id": "UGV-01", "ugv_boot_id": "UGV1", "uav_id": "UAV-01", "uav_boot_id": "UAV1", "uav_platform": "RASPI5", "mode": "BIDIRECTIONAL_ACK", "ack_seq": 3, "sik_seq": 20, "rx_uptime_ms": 9200, "link_state": "CONNECTED", "unique_rx": 20, "expected_rx_window": 20, "pdr_est_pct": 95.0, "throughput_bps": 1650.0, "distance_2d_m": 45.0, "distance_3d_m": 46.0, "sik_rssi_dbm": -55.0, "sik_rem_rssi_dbm": -58.0, "sik_snr_db": 48.0, "owd_ms": 125.0, "owd_basis": "GPS_UTC_NMEA_MAVLINK"},
+        ]
+        sid = self._import_jsonl(records, "dist_owd_analysis")
+
+        # Pin Node 1 manually (USER PROVIDED) at origin (-7.618171, 112.846499) -> 0 m at t=1.1s, ~20 m at t=5.1s.
+        self.store.update_session(sid, metadata={"map_pins": {
+            "node_1": {"lat": -7.618171, "lon": 112.846499, "note": "Gedung SHM", "source": "USER PROVIDED"}
+        }})
+        summary = summarize(self.store, sid)
+
+        # Hop 2 OWD aggregated cleanly
+        self.assertAlmostEqual(summary["sik"]["overview"]["owd"]["value"], 110.0, places=2)
+        self.assertEqual(summary["sik"]["overview"]["owd"]["validity"], "VALID")
+        self.assertEqual(len(summary["sik"]["series"]["owd"]), 3)
+        # Recent frames include bidirectional ACK entries
+        self.assertTrue(any(f["direction"] == "ACK" for f in summary["sik"]["recent_frames"]))
+
+        # Hop 1 OWD remains honest NOT MEASURED (node tanpa GPS)
+        self.assertIsNone(summary["qos"][0]["owd"]["value"])
+
+        # Distance analysis Hop 2
+        da = summary["distance_analysis"]
+        h2 = da["hop2"]
+        self.assertTrue(h2["has_data"])
+        self.assertEqual(h2["count"], 3)
+        self.assertLess(h2["correlations"]["ugv_rssi"], -0.9)
+        self.assertLess(h2["correlations"]["snr"], -0.9)
+        self.assertEqual(len(h2["bins"]), 3)
+
+        # Distance analysis Hop 1 via Node 1 USER PROVIDED pin vs UGV GNSS trajectory
+        h1 = da["hop1"]
+        self.assertTrue(h1["has_data"])
+        self.assertEqual(h1["pinned_nodes"], [1])
+        self.assertEqual(h1["unpinned_nodes"], [2, 3])
+        n1 = h1["by_node"]["1"]
+        self.assertEqual(n1["position_source"], "USER PROVIDED")
+        self.assertEqual(n1["count"], 2)
+        self.assertLess(n1["series"]["rssi"][0][0], 1.0)
+        self.assertGreater(n1["series"]["rssi"][1][0], 15.0)
+        self.assertNotIn("goodput", json.dumps(summary).lower())

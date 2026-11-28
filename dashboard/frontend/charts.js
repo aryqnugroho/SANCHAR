@@ -4,12 +4,12 @@ const hidden = new Map();
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const valid = value => value !== null && value !== undefined && value !== '' && Number.isFinite(Number(value));
 
-export function registerChart(series, unit) {
-    const key = [...series.map(s => s.name), unit].join('|');
+export function registerChart(series, unit, meta = {}) {
+    const key = [...series.map(s => s.name), unit, meta.xMode || 'time'].join('|');
     let hash = 0;
     for (const c of key) hash = ((hash << 5) - hash + c.charCodeAt(0)) | 0;
     const id = `chart-${hash >>> 0}`;
-    charts.set(id, {series, unit});
+    charts.set(id, {series, unit, meta});
     return id;
 }
 
@@ -92,20 +92,33 @@ export function installChartInteractions({render, range, details}) {
     function inspect(svg, time, clientX, clientY, fromKeyboard = false) {
         const model = charts.get(svg.dataset.chartId);
         if (!model) return;
+        const isDist = model.meta?.xMode === 'distance';
         if (activeSvg && activeSvg !== svg) clearCrosshair(activeSvg);
         activeSvg = svg;
         const samples = model.series.flatMap((series, index) => {
             if (seriesHidden(svg.dataset.chartId, index)) return [];
-            const points = series.points.filter(p => valid(p[0]));
-            const point = points.reduce((best, p) => !best || Math.abs(p[0] - time) < Math.abs(best[0] - time) ? p : best, null);
-            return point ? [{series: series.name, color: series.color, uptime_ugv_s: point[0], value: valid(point[1]) ? point[1] : null, unit: model.unit, run: point[2] ?? null, boot: point[3] ?? null}] : [];
+            const pts = [...(series.points || []), ...(series.trend || [])].filter(p => valid(p[0]));
+            const point = pts.reduce((best, p) => !best || Math.abs(p[0] - time) < Math.abs(best[0] - time) ? p : best, null);
+            if (!point) return [];
+            return [{
+                series: series.name,
+                color: series.color,
+                uptime_ugv_s: point[0],
+                value: valid(point[1]) ? point[1] : null,
+                unit: model.unit,
+                run: isDist ? null : (point[2] ?? null),
+                boot: isDist ? null : (point[3] ?? null),
+                t_s: isDist ? (point[2] ?? null) : point[0],
+            }];
         });
         selected = {svg, time, samples};
         drawCrosshair(svg, time, samples);
 
         tooltip.replaceChildren();
         const title = document.createElement('strong');
-        title.textContent = `Uptime UGV ${time.toLocaleString('id-ID', {maximumFractionDigits: 2})} s`;
+        title.textContent = isDist
+            ? `Jarak 2D ${time.toLocaleString('id-ID', {maximumFractionDigits: 1})} m`
+            : `Uptime UGV ${time.toLocaleString('id-ID', {maximumFractionDigits: 2})} s`;
         tooltip.append(title);
         for (const sample of samples) {
             const row = document.createElement('div');
@@ -114,7 +127,10 @@ export function installChartInteractions({render, range, details}) {
             swatch.className = 'chart-tooltip-dot';
             swatch.style.background = sample.color || 'var(--muted)';
             const text = document.createElement('span');
-            text.textContent = `${sample.series}: ${sample.value === null ? 'N/A · gap' : sample.value.toLocaleString('id-ID', {maximumFractionDigits: 3}) + ' ' + sample.unit} · t=${sample.uptime_ugv_s} s`;
+            const xSuffix = isDist
+                ? ` · d=${Number(sample.uptime_ugv_s).toLocaleString('id-ID', {maximumFractionDigits: 1})} m${sample.t_s != null ? ` (t=${Number(sample.t_s).toLocaleString('id-ID', {maximumFractionDigits: 0})} s)` : ''}`
+                : ` · t=${sample.uptime_ugv_s} s`;
+            text.textContent = `${sample.series}: ${sample.value === null ? 'N/A · gap' : Number(sample.value).toLocaleString('id-ID', {maximumFractionDigits: 3}) + ' ' + sample.unit}${xSuffix}`;
             row.append(swatch, text);
             tooltip.append(row);
         }
@@ -143,6 +159,8 @@ export function installChartInteractions({render, range, details}) {
 
     function zoom(svg, direction) {
         if (!svg) return;
+        const model = charts.get(svg.dataset.chartId);
+        if (model?.meta?.xMode === 'distance') return;
         const min = Number(svg.dataset.xmin), max = Number(svg.dataset.xmax);
         const center = (min + max) / 2, half = (max - min) * (direction === 'in' ? .25 : 1);
         hideTooltip();

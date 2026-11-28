@@ -158,7 +158,8 @@ def main(argv=None) -> int:
                 if chunk:
                     now_mono = time.monotonic()
                     now_ms = int((now_mono - start_mono) * 1000.0)
-                    records = receiver.feed_bytes(chunk, now_ms)
+                    rx_utc_ms = gps_reader.current_utc_ms(now_mono) if not args.no_mavlink else None
+                    records = receiver.feed_bytes(chunk, now_ms, rx_utc_ms=rx_utc_ms)
                     gps_snap = gps_reader.snapshot(now_mono) if not args.no_mavlink else None
                     dist_info = compute_ugv_uav_distance(gps_snap, receiver.ugv_live_gps, ugv_manual_ref)
                     for rec in records:
@@ -175,9 +176,10 @@ def main(argv=None) -> int:
                                 f"{gps_snap['fix_type']}({gps_snap['satellites_used']})"
                                 if gps_snap else "OFF"
                             )
+                            owd_txt = f" owd={rec['owd_ms']:.1f}ms" if rec.get("owd_ms") is not None else ""
                             print(
                                 f"[RX] seq={rec['sik_seq']} {node_tag} pdr={rec.get('pdr_est_pct')}% "
-                                f"thr={rec.get('throughput_bps')}bps fix={gps_txt} dist={d_txt}"
+                                f"thr={rec.get('throughput_bps')}bps fix={gps_txt} dist={d_txt}{owd_txt}"
                             )
                         else:
                             print(f"[RX_ERR] status={rec.get('status')} crc_err={rec.get('crc_errors')} frm_err={rec.get('framing_errors')}")

@@ -29,6 +29,9 @@ LINK_DEGRADED_MS = 4500
 LINK_LOST_MS = 9000
 NODE_NAMES = {1: "SHM", 2: "STABILITY", 3: "VICTIM"}
 AT_STRAY_TOKENS = {"+++", "ATO", "ATI7", "OK"}
+MIN_VALID_UTC_MS = 1_577_836_800_000
+OWD_MAX_VALID_MS = 10_000.0
+OWD_BASIS_GPS_UTC = "GPS_UTC_NMEA_MAVLINK"
 
 
 class SeqResult(str, Enum):
@@ -165,6 +168,11 @@ class SiKSession:
     first_valid_rx_ms: int | None = None
     last_unique_rx_ms: int | None = None
     previous_iat_ms: float | None = None
+    owd_count: int = 0
+    owd_sum_ms: float = 0.0
+    owd_min_ms: float | None = None
+    owd_max_ms: float | None = None
+    owd_last_ms: float | None = None
 
     def start_new(self, ugv_boot_id: str, ugv_id: str):
         self.ugv_boot_id = ugv_boot_id
@@ -178,6 +186,11 @@ class SiKSession:
         self.first_valid_rx_ms = None
         self.last_unique_rx_ms = None
         self.previous_iat_ms = None
+        self.owd_count = 0
+        self.owd_sum_ms = 0.0
+        self.owd_min_ms = None
+        self.owd_max_ms = None
+        self.owd_last_ms = None
 
 
 class SiKReceiverState:
@@ -438,6 +451,10 @@ class SiKReceiverState:
             "buf_mask": self.last_buf_mask,
             "sd_ready": self.last_sd_ready,
             "received_nodes_mask": self.received_nodes_mask(),
+            "owd_ms": self.session.owd_last_ms,
+            "owd_mean_ms": round(self.session.owd_sum_ms / self.session.owd_count, 2) if self.session.owd_count else None,
+            "owd_count": self.session.owd_count,
+            "owd_basis": OWD_BASIS_GPS_UTC if self.session.owd_count else None,
             "nodes": nodes_out,
         }
         out.update(self._rssi_fields())
@@ -465,6 +482,9 @@ class SiKReceiverState:
             "age_ms": last_age,
             "nmask": self.received_nodes_mask(),
         }
+        if self.session.owd_last_ms is not None and self.session.owd_count > 0:
+            payload["owd"] = round(self.session.owd_last_ms, 1)
+            payload["owd_m"] = round(self.session.owd_sum_ms / self.session.owd_count, 1)
         if gps_snap and gps_snap.get("fix_valid"):
             payload["fix"] = 1
             payload["ft"] = str(gps_snap.get("fix_type") or "3D")[:10]
@@ -490,13 +510,13 @@ class SiKReceiverState:
 
         frame = encode_sik_frame(payload)
         if len(frame) > MAX_ACK_FRAME_BYTES:
-            for opt_key in ("hdg", "spd", "hdop", "ralt"):
+            for opt_key in ("hdg", "spd", "hdop", "ralt", "owd_m"):
                 payload.pop(opt_key, None)
                 if len(encode_sik_frame(payload)) <= MAX_ACK_FRAME_BYTES:
                     break
         return payload
 
-    def process_line(self, raw_bytes: bytes, now_ms: int) -> dict | None:
+    def process_line(self, raw_bytes: bytes, now_ms: int, rx_utc_ms: int | None = None) -> dict | None:
         """Decode and validate one @SIK line; return canonical record or None for stray AT text."""
         clean_bytes = raw_bytes.lstrip(b"\x00 \t")
         if not clean_bytes:
@@ -670,12 +690,38 @@ class SiKReceiverState:
             "iat_ms": qos["iat_ms"],
             "iat_jitter_ms": qos["iat_jitter_ms"],
             "owd_ms": None,
+            "owd_raw_ms": None,
+            "owd_basis": None,
             "ugv_tx_ms": doc.get("ugv_tx_ms") if isinstance(doc.get("ugv_tx_ms"), int) else None,
+            "ugv_tx_utc_ms": None,
+            "uav_rx_utc_ms": rx_utc_ms if (rx_utc_ms is not None and rx_utc_ms >= MIN_VALID_UTC_MS) else None,
             "zone_id": self.last_zone_id,
             "connected_mask": self.last_connected_mask,
             "usable_mask": self.last_usable_mask,
             "sd_ready": self.last_sd_ready,
         }
+        tx_utc = doc.get("tx_utc")
+        tx_utc_valid = isinstance(tx_utc, int) and not isinstance(tx_utc, bool) and tx_utc >= MIN_VALID_UTC_MS
+        rx_utc_valid = rx_utc_ms is not None and isinstance(rx_utc_ms, int) and rx_utc_ms >= MIN_VALID_UTC_MS
+        if tx_utc_valid:
+            out["ugv_tx_utc_ms"] = tx_utc
+        if tx_utc_valid and rx_utc_valid:
+            owd_raw = round(float(rx_utc_ms - tx_utc), 2)
+            out["owd_raw_ms"] = owd_raw
+            if 0.0 <= owd_raw <= OWD_MAX_VALID_MS:
+                out["owd_ms"] = owd_raw
+                out["owd_basis"] = OWD_BASIS_GPS_UTC
+                if is_unique:
+                    self.session.owd_count += 1
+                    self.session.owd_sum_ms += owd_raw
+                    self.session.owd_last_ms = owd_raw
+                    if self.session.owd_min_ms is None or owd_raw < self.session.owd_min_ms:
+                        self.session.owd_min_ms = owd_raw
+                    if self.session.owd_max_ms is None or owd_raw > self.session.owd_max_ms:
+                        self.session.owd_max_ms = owd_raw
+            else:
+                out["owd_basis"] = "UTC_OUT_OF_RANGE"
+
         out.update(self._rssi_fields())
         if self.ugv_live_gps is not None:
             out["ugv_fix_valid"] = self.ugv_live_gps["fix_valid"]
@@ -733,7 +779,7 @@ class SiKReceiverState:
 
         return out
 
-    def feed_bytes(self, chunk: bytes, now_ms: int) -> list[dict]:
+    def feed_bytes(self, chunk: bytes, now_ms: int, rx_utc_ms: int | None = None) -> list[dict]:
         """Consume raw bytes from SiK UART and return list of decoded records."""
         records = []
         if not chunk:
@@ -753,7 +799,7 @@ class SiKReceiverState:
                     self._rx_overflow = False
                     continue
                 if self._rx_buf:
-                    rec = self.process_line(bytes(self._rx_buf), now_ms)
+                    rec = self.process_line(bytes(self._rx_buf), now_ms, rx_utc_ms=rx_utc_ms)
                     if rec is not None:
                         records.append(rec)
                     self._rx_buf.clear()
@@ -761,7 +807,7 @@ class SiKReceiverState:
 
             if ch == b"@" and len(self._rx_buf) > 0:
                 if not self._rx_overflow and len(self._rx_buf) >= 16 and b"@SIK|" in self._rx_buf:
-                    rec = self.process_line(bytes(self._rx_buf), now_ms)
+                    rec = self.process_line(bytes(self._rx_buf), now_ms, rx_utc_ms=rx_utc_ms)
                     if rec is not None:
                         records.append(rec)
                 self._rx_buf.clear()

@@ -41,6 +41,7 @@ def initial_gps_state() -> dict:
         "speed_m_s": None,
         "course_deg": None,
         "gps_utc_ms": None,
+        "gps_utc_mono": None,
         "position_timestamp": None,
         "last_fix_mono": None,
         "last_msg_mono": None,
@@ -129,8 +130,21 @@ def parse_mavlink_dict(msg_type: str, data: dict, state: dict, now_mono: float) 
         if unix_us is not None and unix_us >= MIN_VALID_UNIX_US:
             utc_ms = int(unix_us // 1000)
             state["gps_utc_ms"] = utc_ms
+            state["gps_utc_mono"] = now_mono
             dt = datetime.fromtimestamp(utc_ms / 1000.0, tz=timezone.utc)
             state["position_timestamp"] = dt.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+
+def estimate_utc_ms(state: dict, now_mono: float, max_age_s: float = 10.0) -> int | None:
+    """Propagate latest MAVLink SYSTEM_TIME Unix epoch ms using monotonic clock."""
+    base_ms = state.get("gps_utc_ms")
+    base_mono = state.get("gps_utc_mono")
+    if base_ms is None or base_mono is None:
+        return None
+    elapsed_s = now_mono - base_mono
+    if elapsed_s < 0.0 or elapsed_s > max_age_s:
+        return None
+    return int(round(base_ms + elapsed_s * 1000.0))
 
 
 def build_gps_snapshot(state: dict, now_mono: float, fix_timeout_s: float = FIX_TIMEOUT_S) -> dict:
@@ -139,6 +153,7 @@ def build_gps_snapshot(state: dict, now_mono: float, fix_timeout_s: float = FIX_
     fresh_fix = last_fix is not None and (now_mono - last_fix) <= fix_timeout_s
     last_msg = state.get("last_msg_mono")
     stream_fresh = last_msg is not None and (now_mono - last_msg) <= fix_timeout_s
+    live_utc_ms = estimate_utc_ms(state, now_mono)
 
     lat = state.get("lat")
     lon = state.get("lon")
@@ -164,7 +179,7 @@ def build_gps_snapshot(state: dict, now_mono: float, fix_timeout_s: float = FIX_
             "hdop": None,
             "speed_m_s": None,
             "course_deg": None,
-            "gps_utc_ms": state.get("gps_utc_ms") if stream_fresh else None,
+            "gps_utc_ms": live_utc_ms,
             "position_timestamp": state.get("position_timestamp") if stream_fresh else None,
             "position_source": "FC_MAVLINK",
             "mavlink_connected": stream_fresh,
@@ -182,7 +197,7 @@ def build_gps_snapshot(state: dict, now_mono: float, fix_timeout_s: float = FIX_
         "hdop": state.get("hdop"),
         "speed_m_s": state.get("speed_m_s"),
         "course_deg": state.get("course_deg"),
-        "gps_utc_ms": state.get("gps_utc_ms"),
+        "gps_utc_ms": live_utc_ms,
         "position_timestamp": state.get("position_timestamp"),
         "position_source": "FC_MAVLINK",
         "mavlink_connected": stream_fresh,
@@ -220,6 +235,11 @@ class MavlinkGpsReader:
             snap["mavlink_endpoint"] = self.endpoint
             snap["mavlink_error"] = self._last_error
             return snap
+
+    def current_utc_ms(self, now_mono: float | None = None) -> int | None:
+        now = time.monotonic() if now_mono is None else now_mono
+        with self._lock:
+            return estimate_utc_ms(self._state, now)
 
     def _request_gps_streams(self, conn, target_sys: int, target_comp: int):
         from pymavlink import mavutil
