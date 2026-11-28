@@ -1060,6 +1060,99 @@ function methodologyView() {
         <li><strong>Pintasan Keyboard Cepat:</strong> Tekan <code>1–5</code> untuk berpindah tab Pantau, <code>T</code> untuk mengganti tema <em>Dark Carbon</em> &harr; <em>Warm Alabaster Light</em>, <code>R</code> untuk memindai ulang port COM (saat offline), <code>/</code> untuk fokus pencarian, <code>&larr; / &rarr; / Enter</code> untuk memeriksa titik sampel grafik tanpa interpolasi, dan <code>?</code> untuk membuka ringkasan pintasan.</li>
       </ul>`
     },
+    {
+      id:'doc-raspi-uav', tag:'UAV · Raspberry Pi 5',
+      title:'Script Python UAV Raspberry Pi 5: Koneksi, SSH, & Eksekusi',
+      keywords:'raspberry pi 5 raspi5 uav companion ssh lelasakti 100.118.60.107 sanchar_uav_daemon sik_protocol mavlink_gps distance logger_io mavlink-routerd tcp 5760 ttyAMA0 ftdi ttyUSB0 diag ugv-lat nohup systemd git pull scp',
+      body:`<p>Pada konfigurasi UAV companion, seluruh decoding paket <code>@SIK</code>, pembacaan GPS Flight Controller, kalkulasi jarak 2D/3D, serta pengiriman konfirmasi <code>uav_ack</code> balik ke UGV dijalankan oleh layanan Python 3 di <strong>Raspberry Pi 5</strong> (<code>100.118.60.107</code>, direktori kerja <code>/home/lelasakti/sanchar_uav/</code>).</p>
+      <h3>A. Arsitektur Antarmuka &amp; Daftar Modul Python</h3>
+      <div class="docs-table-wrap"><table class="docs-table">
+        <thead><tr><th>Komponen / File</th><th>Antarmuka / Lokasi</th><th>Peran &amp; Perilaku Operasional</th></tr></thead>
+        <tbody>
+          <tr><td><code>sanchar_uav_daemon.py</code></td><td><code>~/sanchar_uav/sanchar_uav_daemon.py</code></td><td>Skrip utama yang membuka radio SiK USB FTDI (<code>57600</code> baud), berlangganan stream GPS MAVLink, mencetak log live terminal, dan mengirim <code>uav_ack</code> (<code>&le; 440 B</code>) balik ke UGV tiap <code>3,0 detik</code> pada celah jeda antar-frame UGV.</td></tr>
+          <tr><td><code>sik_protocol.py</code></td><td><code>~/sanchar_uav/sik_protocol.py</code></td><td>Decoder/encoder <code>@SIK|&lt;CRC32_8HEX&gt;|&lt;JSON&gt;\\n</code>, <code>SequenceTracker</code> 32-bit identik C++, kalkulasi QoS Hop 2 (<code>PDR</code>, <code>Throughput</code>, <code>IAT</code>, <code>owd_ms</code> UTC), serta mode probe <code>--diag</code>.</td></tr>
+          <tr><td><code>mavlink_gps.py</code></td><td><code>tcp:127.0.0.1:5760</code> (via <code>mavlink-routerd</code>)</td><td>Pembaca MAVLink non-blocking (<code>GPS_RAW_INT</code>, <code>GLOBAL_POSITION_INT</code>, <code>SYSTEM_TIME</code>, <code>VFR_HUD</code>) dengan request rate <code>2 Hz</code>. <strong>Tidak</strong> membuka <code>/dev/ttyAMA0</code> langsung agar tidak bentrok dengan service <code>mavlink-routerd</code>.</td></tr>
+          <tr><td><code>distance.py</code> &amp; <code>logger_io.py</code></td><td><code>~/sanchar_uav/logs/uav_&lt;timestamp&gt;/</code></td><td>Menghitung jarak 2D Haversine &amp; 3D slant-range (<code>MSL_DIFF</code> / <code>AGL_REL</code>), lalu menulis <code>serial_raw.jsonl</code>, <code>uav_distance_qos.csv</code>, dan <code>run_manifest.json</code> tanpa menimpa sesi lama.</td></tr>
+          <tr><td><code>sanchar-uav.service</code></td><td><code>/etc/systemd/system/sanchar-uav.service</code></td><td>Template unit <code>systemd</code> opsional bila ingin daemon aktif otomatis setelah <code>mavlink-router.service</code> saat Raspi 5 menyala.</td></tr>
+        </tbody>
+      </table></div>
+      <h3>B. Langkah Connect via SSH &amp; Menjalankan Program di Raspi 5</h3>
+      <pre class="docs-pre"># 1. Masuk SSH dari terminal/PowerShell laptop
+ssh lelasakti@100.118.60.107
+
+# 2. Verifikasi radio SiK FTDI, port FC UART, dan service mavlink-routerd aktif
+ls -l /dev/serial/by-id/usb-FTDI* /dev/ttyAMA0
+ps aux | grep mavlink-routerd | grep -v grep
+
+# 3. Probe read-only parameter SiK (pastikan S0=26, S6=0, S10=20, S15=131)
+python3 ~/sanchar_uav/sanchar_uav_daemon.py --diag
+
+# 4. Jalankan daemon standar (GPS UGV live + GPS FC MAVLink + uav_ack 3 detik)
+python3 ~/sanchar_uav/sanchar_uav_daemon.py</pre>
+      <h3>C. Variasi Perintah Pengambilan Data, Mode Background, &amp; Penarikan Log</h3>
+      <div class="docs-table-wrap"><table class="docs-table">
+        <thead><tr><th>Kebutuhan Lapangan</th><th>Perintah di Raspberry Pi 5 / Laptop</th></tr></thead>
+        <tbody>
+          <tr><td>Fallback koordinat UGV (jika GPS UGV masih <code>NO_FIX</code> indoor)</td><td><code>python3 ~/sanchar_uav/sanchar_uav_daemon.py --ugv-lat -7.618234 --ugv-lon 112.846581 --ugv-alt 37.6</code></td></tr>
+          <tr><td>Pengujian berdurasi tetap / mode pasif RX-only</td><td>Tambahkan flag <code>--duration 120</code> dan/atau <code>--rx-only</code> (tanpa mengirim <code>uav_ack</code>)</td></tr>
+          <tr><td>Tetap berjalan saat terbang meski SSH/Wi-Fi putus</td><td><code>nohup python3 ~/sanchar_uav/sanchar_uav_daemon.py &gt; ~/sanchar_uav/logs/console_latest.log 2&gt;&amp;1 &amp;</code><br>Pantau: <code>tail -f ~/sanchar_uav/logs/console_latest.log</code> &middot; Hentikan aman: <code>pkill -INT -f sanchar_uav_daemon.py</code></td></tr>
+          <tr><td>Ambil folder log Raspi 5 ke laptop &amp; impor ke Dashboard</td><td><code>scp -r lelasakti@100.118.60.107:/home/lelasakti/sanchar_uav/logs/uav_* D:\\PA-WSN-UGV-UAV\\results\\raw_data\\</code><br>Lalu impor <code>serial_raw.jsonl</code> lewat tombol <strong>Impor data</strong> di SANCHAR Dashboard.</td></tr>
+          <tr><td>Update script dari Git &amp; verifikasi unit test di Raspi 5</td><td><code>cd ~/SANCHAR &amp;&amp; git pull origin main</code> (atau salin file ke <code>~/sanchar_uav/</code>), lalu jalankan <code>python3 -m unittest discover -s ~/sanchar_uav/tests -v</code>.</td></tr>
+        </tbody>
+      </table></div>`
+    },
+    {
+      id:'doc-ble-wireless', tag:'Koneksi Nirkabel BLE',
+      title:'Koneksi Bluetooth BLE 5.0 NUS (UGV ↔ Dashboard Tanpa Kabel USB)',
+      keywords:'bluetooth ble 5.0 nimble nordic uart service nus sanchar-ugv-01 bleak winrt 6e400001 usb ble toggle esp_coex_prefer_wifi stream buffer 32768 4096 mtu 517 ubec baterai ble_status ble_on ble_off',
+      body:`<p>Agar pemantauan UGV lewat <strong>SANCHAR Dashboard</strong> tidak lagi membutuhkan kabel data USB-C maupun memutus koneksi Wi-Fi internet laptop, ESP32-S3 UGV menyediakan jalur telemetri nirkabel berbasis <strong>Bluetooth Low Energy (BLE 5.0 GATT Nordic UART Service)</strong> dengan nama siaran tetap <strong><code>SANCHAR-UGV-01</code></strong>.</p>
+      <div class="docs-table-wrap"><table class="docs-table">
+        <thead><tr><th>Parameter BLE</th><th>Konfigurasi Teknis Sistem SANCHAR</th></tr></thead>
+        <tbody>
+          <tr><td><strong>Layanan &amp; UUID NUS</strong></td><td>Service <code>6E400001-B5A3-F393-E0A9-E50E24DCCA9E</code> &middot; RX Command <code>6E400002-...</code> &middot; TX Notify <code>6E400003-...</code> (MTU diminta hingga <code>517 B</code>, tanpa PIN pairing Windows).</td></tr>
+          <tr><td><strong>Koeksistensi Wi-Fi 2,4 GHz</strong></td><td>Firmware mengatur <code>esp_coex_preference_set(ESP_COEX_PREFER_WIFI)</code> sehingga lalu lintas UDP <code>1 Hz</code> dari Node 1–3 ke SoftAP <code>UGV_CLUSTER_01</code> tetap menjadi prioritas utama, sedangkan BLE di laptop berjalan lewat WinRT (<code>bleak</code>) tanpa menyentuh adapter Wi-Fi laptop.</td></tr>
+          <tr><td><strong>Buffer &amp; Kapasitas Baris</strong></td><td>Antrean <code>FreeRTOS StreamBuffer</code> non-blocking sebesar <strong><code>32 KiB</code> (<code>32.768 B</code>)</strong> dengan batas panjang baris <strong><code>4.096 B</code></strong> (menampung <code>SYSTEM_JSON:</code> ~250–1.008 B maupun <code>TELEMETRY_JSON:</code> ~1.646–3.497 B secara utuh), dikirim oleh task <code>ble_tx</code> dalam chunk maks <code>240 B</code> setiap <code>8 ms</code>.</td></tr>
+          <tr><td><strong>Kontrol UI &amp; Eksklusivitas</strong></td><td>Di bar header kiri atas dashboard tersedia toggle <strong><code>USB | BLE</code></strong>. Kedua mode tidak aktif bersamaan: gunakan <code>BLE</code> saat UGV ditenagai baterai/UBEC <code>5V</code>, dan beralih ke <code>USB</code> bila perlu melakukan upload firmware lewat <code>COM31</code>.</td></tr>
+        </tbody>
+      </table></div>
+      <h3>Langkah Koneksi Nirkabel BLE &amp; Perintah Diagnostik</h3>
+      <ol>
+        <li>Nyalakan <strong>Bluetooth</strong> pada laptop Windows (<em>Quick Settings</em> <code>Win + A</code> atau <em>Settings &rarr; Bluetooth &amp; devices</em>).</li>
+        <li>Pastikan UGV menyala (dari baterai/UBEC <code>5V</code> maupun USB); layanan BLE otomatis aktif saat boot dan langsung menyiarkan <code>SANCHAR-UGV-01</code>.</li>
+        <li>Pada header SANCHAR Dashboard, klik segmen <strong><code>BLE</code></strong> untuk memindai <code>GET /api/ble/devices</code>, pastikan target <code>SANCHAR-UGV-01</code> terpilih, lalu klik <strong><code>Connect</code></strong>.</li>
+        <li><strong>Perintah Diagnostik BLE (<code>\\n</code>):</strong> kirim <code>BLE_STATUS</code> (mencetak <code>ready</code>, <code>enabled</code>, <code>connected</code>, <code>mtu</code>, <code>enqueued</code>, <code>dropped</code>, <code>tx_bytes</code> ke serial USB), <code>BLE_OFF</code>, atau <code>BLE_ON</code> baik via USB Serial maupun BLE RX.</li>
+      </ol>`
+    },
+    {
+      id:'doc-wiring-troubleshoot', tag:'Wiring & Troubleshooting',
+      title:'Pemetaan Wiring Hardware & Matriks Troubleshooting Lapangan',
+      keywords:'wiring pinout gpio telem sik uart1 uart2 spi microsd neo-m8n neo-6m ftdi ttyAMA0 mavlink-routerd ch343 ch9102 com31 ubec 5v troubleshooting powered_off wsn pdr n/a 1280 4096 at_ok no_fix access denied',
+      body:`<h3>A. Referensi Wiring Antar-Modul Perangkat Keras</h3>
+      <div class="docs-table-wrap"><table class="docs-table">
+        <thead><tr><th>Perangkat</th><th>Subsistem / Bus</th><th>Pemetaan Pin &amp; Aturan Kelistrikan</th></tr></thead>
+        <tbody>
+          <tr><td><strong>UGV · ESP32-S3</strong></td><td>Radio SiK 433 MHz (<code>UART1</code>, <code>57600</code> baud)</td><td><code>GPIO17 (TX1)</code> &rarr; TELEM Pin 2 (<code>RX</code> radio) &middot; <code>GPIO18 (RX1)</code> &larr; TELEM Pin 3 (<code>TX</code> radio)<br>TELEM Pin 1 &rarr; <strong><code>5V</code></strong> (jangan <code>3V3</code>) &middot; Pin 6 &rarr; <code>GND</code> &middot; Pin 4/5 (<code>CTS/RTS</code>) <strong>tidak dihubungkan</strong>.</td></tr>
+          <tr><td><strong>UGV · ESP32-S3</strong></td><td>GNSS NEO-M8N (<code>UART2</code>, <code>9600</code> baud)</td><td><code>GPIO16 (RX2)</code> &larr; <code>TX</code> GNSS &middot; <code>GPIO15 (TX2)</code> &rarr; <code>RX</code> GNSS &middot; Daya &amp; <code>GND</code>.</td></tr>
+          <tr><td><strong>UGV · ESP32-S3</strong></td><td>MicroSD (<code>SPI2</code>) &amp; Daya Lapangan</td><td><code>CS = GPIO10</code>, <code>SCK = GPIO12</code>, <code>MOSI = GPIO11</code>, <code>MISO = GPIO13</code>, <code>3V3</code>, <code>GND</code>.<br>USB Serial (<code>CH343</code>) untuk flashing/kabel; UBEC <code>5V</code> untuk operasi nirkabel BLE.</td></tr>
+          <tr><td><strong>UAV · Raspberry Pi 5</strong></td><td>Radio SiK + Flight Controller</td><td><strong>SiK 433 MHz:</strong> adaptor USB FTDI langsung ke port USB Raspi 5 (<code>/dev/serial/by-id/usb-FTDI_*</code> @ <code>57600</code>).<br><strong>Flight Controller:</strong> UART GPIO Raspi <code>/dev/ttyAMA0</code> (Pin 8 <code>TXD</code> / Pin 10 <code>RXD</code> + <code>GND</code>) &rarr; <code>mavlink-routerd</code> &rarr; <code>tcp:127.0.0.1:5760</code>.</td></tr>
+          <tr><td><strong>UAV-01 · ESP32 DevKit V1</strong></td><td>SiK Cadangan RX-Only (<code>CH9102</code>)</td><td><code>GPIO17 (TX2)</code> &rarr; TELEM Pin 2 (<code>RX</code>) &middot; <code>GPIO16 (RX2)</code> atau <code>GPIO18 (D18)</code> &larr; TELEM Pin 3 (<code>TX</code>, auto-detect saat boot) &middot; <code>5V</code> &amp; <code>GND</code>. Wi-Fi &amp; BT tetap mati.</td></tr>
+        </tbody>
+      </table></div>
+      <div class="docs-callout amber"><strong>Larangan Keras Wiring SiK</strong>Jangan pernah mencolokkan kabel USB langsung ke modul radio SiK ketika pin UART TELEM-nya masih terpasang ke pin GPIO ESP32, karena jalur TX/RX akan saling bertabrakan dan berisiko merusak antarmuka UART.</div>
+      <h3>B. Matriks Troubleshooting Cepat (BLE, Raspi 5, SiK, &amp; Dashboard)</h3>
+      <div class="docs-table-wrap"><table class="docs-table">
+        <thead><tr><th>Gejala yang Muncul</th><th>Akar Penyebab</th><th>Langkah Perbaikan Cepat</th></tr></thead>
+        <tbody>
+          <tr><td>Scan BLE gagal: <code>Bluetooth radio is not powered on</code> (<code>POWERED_OFF</code>)</td><td>Adapter Bluetooth Windows di laptop masih dalam keadaan mati.</td><td>Nyalakan Bluetooth di <em>Quick Settings</em> Windows (<code>Win + A</code>), lalu klik <strong>Scan UGV</strong> atau tekan <code>R</code> di dashboard.</td></tr>
+          <tr><td>BLE tersambung &amp; Node tampil <code>CONNECTED</code>, tetapi <strong>WSN PDR</strong> tetap <code>N/A</code></td><td>Firmware UGV masih memakai batas baris lama (<code>1.280 B</code>) sehingga <code>TELEMETRY_JSON:</code> (<code>~1,7 KB</code>) ter-drop sebelum dikirim BLE, sedangkan <code>SYSTEM_JSON:</code> tetap masuk.</td><td>Lepas daya UBEC, hubungkan USB UGV ke <code>COM31</code>, lalu flash firmware terbaru (<code>MAX_LINE_BYTES = 4096 B</code>, <code>32 KiB</code> buffer). Setelah itu pasang kembali UBEC <code>5V</code> dan uji BLE.</td></tr>
+          <tr><td>Upload firmware gagal: <code>PermissionError: COM31 Access is denied</code></td><td>Sesi live Dashboard atau Serial Monitor lain masih membuka port <code>COM31</code>.</td><td>Klik <strong>Disconnect</strong> (konfirmasi 2 kali) di header Dashboard atau tutup terminal monitor sebelum menjalankan <code>pio run -t upload</code>.</td></tr>
+          <tr><td>ESP32-UAV (<code>CH9102</code>) diam tanpa stream pasca-flashing</td><td>Pin boot/reset <code>CH9102</code> menahan chip hingga ada pulsa RTS reset.</td><td>Buka port memakai pulsa <code>dtr=False, rts=True &rarr; 150 ms &rarr; rts=False</code>, atau tekan tombol fisik <code>EN/RST</code> pada ESP32 DevKit V1.</td></tr>
+          <tr><td>Raspi 5: <code>SiK USB serial device not found</code></td><td>Adaptor FTDI belum terbaca atau memakai kabel USB pengisi daya tanpa jalur data.</td><td>Cek <code>ls -l /dev/serial/by-id/* /dev/ttyUSB*</code>; pastikan konektor USB terpasang rapat memakai kabel data.</td></tr>
+          <tr><td>Raspi 5: <code>--diag</code> gagal (<code>at_ok=False</code>)</td><td>UGV masih aktif mengirim frame <code>@SIK</code> saat <code>+++</code> dikirim, atau baud radio belum <code>57600</code>.</td><td>Kirim perintah <code>SIK_PAUSE</code> lewat serial <code>COM31</code> untuk mengheningkan TX UGV selama <code>10 detik</code>, lalu jalankan <code>--diag</code> ulang.</td></tr>
+          <tr><td><code>fix=NO_FIX(0)</code> atau jarak <code>dist=N/A</code> di Raspi 5 / Peta</td><td>Antena GPS masih indoor atau <code>mavlink-routerd</code> belum aktif, atau GPS UGV belum fix.</td><td>Cek <code>ps aux | grep mavlink-routerd</code> dan uji di ruang terbuka. Untuk jarak uji indoor sementara, pakai flag <code>--ugv-lat --ugv-lon</code> di Raspi 5 atau pin manual pada Peta Dashboard.</td></tr>
+        </tbody>
+      </table></div>`
+    },
   ];
 
   const filtered=q?chapters.filter(c=>(c.title+' '+c.tag+' '+c.keywords+' '+c.body).toLowerCase().includes(q)):chapters;
@@ -1068,16 +1161,16 @@ function methodologyView() {
   }
   const activeIdx = Math.max(0, filtered.findIndex(c => c.id === S.activeDocId));
   const initPct = filtered.length ? Math.round(((activeIdx + 1) / filtered.length) * 100) : 0;
-  return heading('Referensi & Glosarium','Glosarium lengkap istilah teknis, rumus QoS, AT command SiK 433 MHz, panduan fitur dashboard, dan skenario pengujian SANCHAR.',exportActions())
+  return heading('Referensi & Glosarium','Glosarium lengkap istilah teknis, rumus QoS, AT command SiK 433 MHz, daemon Raspberry Pi 5, BLE nirkabel, wiring & troubleshooting SANCHAR.',exportActions())
     +`<section class="docs-hero">
       <div class="docs-hero-meta">
-        <span class="badge teal"><span class="dot"></span>Node 1–3 · UGV-01 · UAV-01</span>
+        <span class="badge teal"><span class="dot"></span>Node 1–3 · UGV BLE · Raspi 5 UAV</span>
         <span class="badge gray">SiK 433 MHz · NetID 80 · S10=20 / S15=131</span>
         <span class="badge gray">${q ? `Menampilkan ${filtered.length} dari ${chapters.length} Bab` : `${chapters.length} Bab Referensi Teknis`}</span>
       </div>
       <div class="docs-search-wrap">
         ${icon('search')}
-        <input id="docs-search" type="search" placeholder="Cari istilah, AT command, rumus, bitmask, atau record (mis. ATI7, ATO, STALE, EMA, S10)…" value="${esc(S.docSearch)}" aria-label="Cari di dokumentasi referensi">
+        <input id="docs-search" type="search" placeholder="Cari istilah, SSH Raspi, MAVLink, BLE NUS, wiring GPIO, atau troubleshooting (mis. ATI7, ttyAMA0, POWERED_OFF)…" value="${esc(S.docSearch)}" aria-label="Cari di dokumentasi referensi">
       </div>
     </section>
     <div class="docs-layout">
