@@ -1,0 +1,14 @@
+[Unit]
+Description=SANCHAR UAV Companion Daemon (SiK 433 MHz + MAVLink FC GPS + Distance)
+After=network.target mavlink-router.service
+
+[Service]
+Type=simple
+User=lelasakti
+WorkingDirectory=/home/lelasakti/sanchar_uav
+ExecStart=/usr/bin/python3 /home/lelasakti/sanchar_uav/sanchar_uav_daemon.py
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

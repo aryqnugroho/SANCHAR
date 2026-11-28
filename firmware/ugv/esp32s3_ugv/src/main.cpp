@@ -462,7 +462,10 @@ namespace SiKConfig {
     constexpr uint32_t TX_CHUNK_INTERVAL_MS = 65;
     constexpr uint32_t MIN_TX_INTERVAL_MS = 700;
     constexpr uint32_t HEARTBEAT_INTERVAL_MS = 2000;
+    constexpr uint32_t FORCED_HB_INTERVAL_MS = 5000;
     constexpr uint32_t STATUS_EMIT_INTERVAL_MS = 5000;
+    constexpr size_t RX_LINE_MAX_BYTES = 512;
+    constexpr uint32_t UAV_ACK_STALE_MS = 10000;
 
     // Non-blocking periodic ATI7 link/RSSI state-machine timing.
     constexpr uint32_t LINK_POLL_FIRST_DELAY_MS = 4000;
@@ -524,8 +527,46 @@ struct SiKForwarderState {
     uint32_t pollPhaseMs = 0;
     uint32_t lastLinkPollMs = 0;
     bool hasPolledLink = false;
-    char pollRxBuf[192] = {0};
+    char pollRxBuf[384] = {0};
     size_t pollRxLen = 0;
+    uint32_t lastHbTxMs = 0;
+
+    char rxLineBuf[SiKConfig::RX_LINE_MAX_BYTES + 1] = {0};
+    size_t rxLineLen = 0;
+    bool rxLineOverflowed = false;
+    uint32_t lastRxByteMs = 0;
+
+    bool hasUavAck = false;
+    uint32_t lastUavAckRxMs = 0;
+    uint64_t uavAckRxCount = 0;
+    uint64_t uavAckCrcErrors = 0;
+    uint64_t uavAckFramingErrors = 0;
+    uint32_t uavAckSeq = 0;
+    char uavId[24] = "UAV-01";
+    char uavBootId[17] = {0};
+    char uavLinkState[16] = "UNKNOWN";
+    uint32_t uavLastSikSeq = 0;
+    uint64_t uavUniqueRx = 0;
+    uint64_t uavExpectedRx = 0;
+    float uavPdrPct = 0.0f;
+    float uavPlrPct = 0.0f;
+    float uavThroughputBps = 0.0f;
+    uint64_t uavCrcErrors = 0;
+    uint64_t uavFramingErrors = 0;
+    int uavReceivedNodesMask = 0;
+    bool uavGpsFixValid = false;
+    char uavGpsFixType[16] = "NO_FIX";
+    int uavGpsSats = 0;
+    double uavLatDeg = 0.0;
+    double uavLonDeg = 0.0;
+    bool uavAltValid = false;
+    float uavAltM = 0.0f;
+    bool uavRelAltValid = false;
+    float uavRelAltM = 0.0f;
+    bool uavDistance2dValid = false;
+    float uavDistance2dM = 0.0f;
+    bool uavDistance3dValid = false;
+    float uavDistance3dM = 0.0f;
 
     bool rfPollValid = false;
     bool rfConnected = false;
@@ -3609,6 +3650,48 @@ uint32_t computeCrc32(const uint8_t* data, size_t length) {
 }
 
 
+bool parseSiKHexUint32(const char* text, size_t len, uint32_t& outValue) {
+    if (text == nullptr || len != 8) {
+        return false;
+    }
+    uint32_t val = 0;
+    for (size_t i = 0; i < 8; i++) {
+        const char c = text[i];
+        uint32_t nibble = 0;
+        if (c >= '0' && c <= '9') {
+            nibble = static_cast<uint32_t>(c - '0');
+        } else if (c >= 'A' && c <= 'F') {
+            nibble = static_cast<uint32_t>(c - 'A' + 10);
+        } else if (c >= 'a' && c <= 'f') {
+            nibble = static_cast<uint32_t>(c - 'a' + 10);
+        } else {
+            return false;
+        }
+        val = (val << 4) | nibble;
+    }
+    outValue = val;
+    return true;
+}
+
+
+float computeHaversineMeters(double lat1, double lon1, double lat2, double lon2) {
+    constexpr double kEarthRadiusM = 6371000.0;
+    const double p1 = lat1 * (M_PI / 180.0);
+    const double p2 = lat2 * (M_PI / 180.0);
+    const double dp = (lat2 - lat1) * (M_PI / 180.0);
+    const double dl = (lon2 - lon1) * (M_PI / 180.0);
+    const double sdp = sin(dp * 0.5);
+    const double sdl = sin(dl * 0.5);
+    double h = (sdp * sdp) + (cos(p1) * cos(p2) * sdl * sdl);
+    if (h > 1.0) {
+        h = 1.0;
+    } else if (h < 0.0) {
+        h = 0.0;
+    }
+    return static_cast<float>(2.0 * kEarthRadiusM * asin(sqrt(h)));
+}
+
+
 uint8_t getBufferedNodeMask() {
     uint8_t mask = 0;
     for (size_t i = 0; i < Config::NODE_COUNT; i++) {
@@ -3974,6 +4057,7 @@ bool forwardBufferedNodeToSiK(size_t nodeIndex, uint32_t nowMs) {
 
 bool sendSiKHeartbeat(uint32_t nowMs) {
     const uint32_t nextSeq = sikState.seq + 1;
+    const GnssSnapshot ugvSnap = ugvGnssParser.snapshot(nowMs);
 
     JsonDocument outDoc;
     outDoc["v"] = 1;
@@ -3991,6 +4075,15 @@ bool sendSiKHeartbeat(uint32_t nowMs) {
     outDoc["sd_write_errors"] = getSDWriteErrors();
     outDoc["sik_tx_ok"] = sikState.txOkCount;
     outDoc["sik_tx_deferred"] = sikState.txDeferredCount;
+    outDoc["ugv_fix"] = ugvSnap.fixValid;
+    outDoc["ugv_sats"] = ugvSnap.satellitesUsed;
+    if (ugvSnap.fixValid) {
+        outDoc["ugv_lat"] = ugvSnap.latitudeDeg;
+        outDoc["ugv_lon"] = ugvSnap.longitudeDeg;
+        if (ugvSnap.altitudeValid) {
+            outDoc["ugv_alt"] = ugvSnap.altitudeM;
+        }
+    }
     if (sikState.rfPollValid) {
         if (sikState.localRssiValid) {
             outDoc["sik_rssi"] = roundOneDecimal(sikState.localRssiDbm);
@@ -4007,11 +4100,12 @@ bool sendSiKHeartbeat(uint32_t nowMs) {
     }
 
     String jsonPayload;
-    jsonPayload.reserve(256);
+    jsonPayload.reserve(420);
     serializeJson(outDoc, jsonPayload);
 
     if (transmitSiKFrame("sik_hb", -1, 0, 0, nextSeq, nowMs, jsonPayload)) {
         sikState.seq = nextSeq;
+        sikState.lastHbTxMs = nowMs;
         return true;
     }
 
@@ -4079,7 +4173,367 @@ void emitSiKStatus(uint32_t nowMs) {
     }
     record["sik_rf_pkts"] = sikState.rfPkts;
     record["sik_rf_temp_c"] = sikState.rfTempC;
+
+    const bool ackFresh = sikState.hasUavAck &&
+        (static_cast<uint32_t>(nowMs - sikState.lastUavAckRxMs) <= SiKConfig::UAV_ACK_STALE_MS);
+    record["uav_ack_received"] = ackFresh;
+    record["uav_ack_rx_count"] = sikState.uavAckRxCount;
+    record["uav_ack_crc_errors"] = sikState.uavAckCrcErrors;
+    record["uav_ack_framing_errors"] = sikState.uavAckFramingErrors;
+    if (sikState.hasUavAck) {
+        record["uav_ack_age_ms"] = static_cast<uint32_t>(nowMs - sikState.lastUavAckRxMs);
+        record["uav_last_sik_seq"] = sikState.uavLastSikSeq;
+        record["uav_pdr_est_pct"] = sikState.uavPdrPct;
+    } else {
+        record["uav_ack_age_ms"] = nullptr;
+        record["uav_last_sik_seq"] = 0;
+        record["uav_pdr_est_pct"] = nullptr;
+    }
+    if (sikState.uavDistance2dValid) {
+        record["uav_distance_2d_m"] = roundf(sikState.uavDistance2dM * 100.0f) / 100.0f;
+    } else {
+        record["uav_distance_2d_m"] = nullptr;
+    }
+    if (sikState.uavDistance3dValid) {
+        record["uav_distance_3d_m"] = roundf(sikState.uavDistance3dM * 100.0f) / 100.0f;
+    } else {
+        record["uav_distance_3d_m"] = nullptr;
+    }
     emitSystemRecord(record);
+}
+
+
+void processSiKReturnLine(const char* rawLine, size_t lineLen, uint32_t nowMs) {
+    if (rawLine == nullptr || lineLen == 0) {
+        return;
+    }
+    if (strcmp(rawLine, "+++") == 0 ||
+        strcmp(rawLine, "ATO") == 0 ||
+        strcmp(rawLine, "ATI7") == 0 ||
+        strcmp(rawLine, "OK") == 0 ||
+        strstr(rawLine, "L/R RSSI:") != nullptr) {
+        return;
+    }
+
+    const char* start = strstr(rawLine, "@SIK|");
+    if (start == nullptr) {
+        sikState.uavAckFramingErrors++;
+        return;
+    }
+
+    const char* crcStart = start + 5;
+    if (strlen(crcStart) < 10 || crcStart[8] != '|') {
+        sikState.uavAckFramingErrors++;
+        return;
+    }
+
+    uint32_t expectedCrc = 0;
+    if (!parseSiKHexUint32(crcStart, 8, expectedCrc)) {
+        sikState.uavAckFramingErrors++;
+        return;
+    }
+
+    const char* jsonPtr = crcStart + 9;
+    const size_t jsonLen = strlen(jsonPtr);
+    if (jsonLen == 0) {
+        sikState.uavAckFramingErrors++;
+        return;
+    }
+
+    const uint32_t actualCrc = computeCrc32(
+        reinterpret_cast<const uint8_t*>(jsonPtr),
+        jsonLen
+    );
+    if (actualCrc != expectedCrc) {
+        sikState.uavAckCrcErrors++;
+        Serial.printf("[SIK][UAV_ACK_CRC_ERR] len=%lu\n", static_cast<unsigned long>(jsonLen));
+        return;
+    }
+
+    JsonDocument doc;
+    const DeserializationError err = deserializeJson(doc, jsonPtr, jsonLen);
+    if (err || !doc.is<JsonObject>()) {
+        sikState.uavAckFramingErrors++;
+        return;
+    }
+
+    const int ver = doc["v"].is<int>() ? doc["v"].as<int>() : 0;
+    const char* frameType = doc["type"].is<const char*>() ? doc["type"].as<const char*>() : "";
+    if (ver != 1 || strcmp(frameType, "uav_ack") != 0) {
+        return;
+    }
+
+    const char* uavId = doc["uav_id"].is<const char*>() ? doc["uav_id"].as<const char*>() : "UAV-01";
+    const char* uavBoot = doc["uav_boot"].is<const char*>() ? doc["uav_boot"].as<const char*>() : "";
+    const uint32_t ackSeq = doc["ack_seq"].is<uint32_t>() ? doc["ack_seq"].as<uint32_t>() : 0;
+    const char* uavLink = doc["link"].is<const char*>() ? doc["link"].as<const char*>() : "CONNECTED";
+    const uint32_t lastSeq = doc["last_seq"].is<uint32_t>() ? doc["last_seq"].as<uint32_t>() : 0;
+    const uint64_t rxOk = doc["rx_ok"].is<uint64_t>() ? doc["rx_ok"].as<uint64_t>() : 0;
+    const uint64_t rxExp = doc["rx_exp"].is<uint64_t>() ? doc["rx_exp"].as<uint64_t>() : 0;
+    const bool hasPdr = isJsonNumber(doc["pdr"]);
+    const float uavPdr = hasPdr ? doc["pdr"].as<float>() : 0.0f;
+    const bool hasThr = isJsonNumber(doc["thr"]);
+    const float uavThr = hasThr ? doc["thr"].as<float>() : 0.0f;
+    const uint64_t uavCrcErr = doc["crc_e"].is<uint64_t>() ? doc["crc_e"].as<uint64_t>() : 0;
+    const uint64_t uavFrmErr = doc["frm_e"].is<uint64_t>() ? doc["frm_e"].as<uint64_t>() : 0;
+    const int nmask = doc["nmask"].is<int>() ? doc["nmask"].as<int>() : 0;
+
+    sikState.hasUavAck = true;
+    sikState.lastUavAckRxMs = nowMs;
+    sikState.uavAckRxCount++;
+    sikState.uavAckSeq = ackSeq;
+    strncpy(sikState.uavId, uavId, sizeof(sikState.uavId) - 1);
+    sikState.uavId[sizeof(sikState.uavId) - 1] = '\0';
+    strncpy(sikState.uavBootId, uavBoot, sizeof(sikState.uavBootId) - 1);
+    sikState.uavBootId[sizeof(sikState.uavBootId) - 1] = '\0';
+    strncpy(sikState.uavLinkState, uavLink, sizeof(sikState.uavLinkState) - 1);
+    sikState.uavLinkState[sizeof(sikState.uavLinkState) - 1] = '\0';
+    sikState.uavLastSikSeq = lastSeq;
+    sikState.uavUniqueRx = rxOk;
+    sikState.uavExpectedRx = rxExp;
+    sikState.uavPdrPct = uavPdr;
+    sikState.uavPlrPct = hasPdr ? (100.0f - uavPdr) : 0.0f;
+    sikState.uavThroughputBps = uavThr;
+    sikState.uavCrcErrors = uavCrcErr;
+    sikState.uavFramingErrors = uavFrmErr;
+    sikState.uavReceivedNodesMask = nmask;
+
+    const bool rawFix = doc["fix"].is<int>() ? (doc["fix"].as<int>() == 1) : (doc["fix"].is<bool>() && doc["fix"].as<bool>());
+    const char* fixType = doc["ft"].is<const char*>() ? doc["ft"].as<const char*>() : (rawFix ? "GPS_FIX" : "NO_FIX");
+    const int sats = doc["sat"].is<int>() ? doc["sat"].as<int>() : 0;
+    const bool hasLatLon = isJsonNumber(doc["lat"]) && isJsonNumber(doc["lon"]);
+    const double uavLat = hasLatLon ? doc["lat"].as<double>() : 0.0;
+    const double uavLon = hasLatLon ? doc["lon"].as<double>() : 0.0;
+    const bool validCoords = rawFix && hasLatLon &&
+        isfinite(uavLat) && isfinite(uavLon) &&
+        uavLat >= -90.0 && uavLat <= 90.0 &&
+        uavLon >= -180.0 && uavLon <= 180.0 &&
+        (uavLat != 0.0 || uavLon != 0.0);
+
+    sikState.uavGpsFixValid = validCoords;
+    strncpy(sikState.uavGpsFixType, validCoords ? fixType : "NO_FIX", sizeof(sikState.uavGpsFixType) - 1);
+    sikState.uavGpsFixType[sizeof(sikState.uavGpsFixType) - 1] = '\0';
+    sikState.uavGpsSats = sats;
+    sikState.uavLatDeg = validCoords ? uavLat : 0.0;
+    sikState.uavLonDeg = validCoords ? uavLon : 0.0;
+    sikState.uavAltValid = validCoords && isJsonNumber(doc["alt"]);
+    sikState.uavAltM = sikState.uavAltValid ? doc["alt"].as<float>() : 0.0f;
+    sikState.uavRelAltValid = validCoords && isJsonNumber(doc["ralt"]);
+    sikState.uavRelAltM = sikState.uavRelAltValid ? doc["ralt"].as<float>() : 0.0f;
+
+    const GnssSnapshot ugvSnap = ugvGnssParser.snapshot(nowMs);
+    sikState.uavDistance2dValid = false;
+    sikState.uavDistance3dValid = false;
+    if (validCoords && ugvSnap.fixValid) {
+        const float d2d = computeHaversineMeters(uavLat, uavLon, ugvSnap.latitudeDeg, ugvSnap.longitudeDeg);
+        sikState.uavDistance2dValid = true;
+        sikState.uavDistance2dM = d2d;
+        if (sikState.uavAltValid && ugvSnap.altitudeValid) {
+            const float dz = sikState.uavAltM - ugvSnap.altitudeM;
+            sikState.uavDistance3dValid = true;
+            sikState.uavDistance3dM = sqrtf((d2d * d2d) + (dz * dz));
+        } else if (sikState.uavRelAltValid) {
+            sikState.uavDistance3dValid = true;
+            sikState.uavDistance3dM = sqrtf((d2d * d2d) + (sikState.uavRelAltM * sikState.uavRelAltM));
+        }
+    }
+
+    JsonDocument ackRecord;
+    ackRecord["record_type"] = "uav_ack";
+    ackRecord["ugv_id"] = SiKConfig::UGV_ID;
+    ackRecord["uav_id"] = sikState.uavId;
+    if (sikState.uavBootId[0] != '\0') {
+        ackRecord["uav_boot_id"] = sikState.uavBootId;
+    } else {
+        ackRecord["uav_boot_id"] = nullptr;
+    }
+    ackRecord["uav_platform"] = "RASPI5";
+    ackRecord["mode"] = "BIDIRECTIONAL_ACK";
+    ackRecord["ack_seq"] = ackSeq;
+    if (doc["uav_ms"].is<uint32_t>()) {
+        ackRecord["uav_rx_uptime_ms"] = doc["uav_ms"].as<uint32_t>();
+    }
+    ackRecord["uav_link_state"] = sikState.uavLinkState;
+    ackRecord["link_state"] = sikState.uavLinkState;
+    ackRecord["sik_seq"] = lastSeq;
+    ackRecord["unique_rx"] = rxOk;
+    ackRecord["expected_rx_window"] = rxExp;
+    ackRecord["missing_est"] = (rxExp >= rxOk) ? (rxExp - rxOk) : 0ULL;
+    if (hasPdr) {
+        ackRecord["pdr_est_pct"] = roundf(uavPdr * 100.0f) / 100.0f;
+        ackRecord["plr_est_pct"] = roundf((100.0f - uavPdr) * 100.0f) / 100.0f;
+    } else {
+        ackRecord["pdr_est_pct"] = nullptr;
+        ackRecord["plr_est_pct"] = nullptr;
+    }
+    if (hasThr) {
+        ackRecord["throughput_bps"] = roundOneDecimal(uavThr);
+    } else {
+        ackRecord["throughput_bps"] = nullptr;
+    }
+    ackRecord["crc_errors"] = uavCrcErr;
+    ackRecord["framing_errors"] = uavFrmErr;
+    if (isJsonNumber(doc["age_ms"])) {
+        ackRecord["last_rx_age_ms"] = doc["age_ms"].as<uint32_t>();
+    } else {
+        ackRecord["last_rx_age_ms"] = nullptr;
+    }
+    ackRecord["received_nodes_mask"] = nmask;
+    ackRecord["uav_ack_rx_count"] = sikState.uavAckRxCount;
+    ackRecord["uav_ack_crc_errors"] = sikState.uavAckCrcErrors;
+    ackRecord["uav_ack_framing_errors"] = sikState.uavAckFramingErrors;
+
+    ackRecord["fix_valid"] = validCoords;
+    ackRecord["fix_type"] = sikState.uavGpsFixType;
+    ackRecord["satellites_used"] = sats;
+    ackRecord["position_source"] = "FC_MAVLINK";
+    if (validCoords) {
+        ackRecord["latitude_deg"] = round(uavLat * 1000000.0) / 1000000.0;
+        ackRecord["longitude_deg"] = round(uavLon * 1000000.0) / 1000000.0;
+        if (sikState.uavAltValid) {
+            ackRecord["altitude_m"] = roundOneDecimal(sikState.uavAltM);
+        } else {
+            ackRecord["altitude_m"] = nullptr;
+        }
+        if (sikState.uavRelAltValid) {
+            ackRecord["relative_alt_m"] = roundOneDecimal(sikState.uavRelAltM);
+        } else {
+            ackRecord["relative_alt_m"] = nullptr;
+        }
+        if (isJsonNumber(doc["hdop"])) {
+            ackRecord["hdop"] = roundf(doc["hdop"].as<float>() * 100.0f) / 100.0f;
+        } else {
+            ackRecord["hdop"] = nullptr;
+        }
+        if (isJsonNumber(doc["spd"])) {
+            ackRecord["speed_m_s"] = roundf(doc["spd"].as<float>() * 100.0f) / 100.0f;
+        } else {
+            ackRecord["speed_m_s"] = nullptr;
+        }
+        if (isJsonNumber(doc["hdg"])) {
+            ackRecord["course_deg"] = roundOneDecimal(doc["hdg"].as<float>());
+        } else {
+            ackRecord["course_deg"] = nullptr;
+        }
+    } else {
+        ackRecord["latitude_deg"] = nullptr;
+        ackRecord["longitude_deg"] = nullptr;
+        ackRecord["altitude_m"] = nullptr;
+        ackRecord["relative_alt_m"] = nullptr;
+        ackRecord["hdop"] = nullptr;
+        ackRecord["speed_m_s"] = nullptr;
+        ackRecord["course_deg"] = nullptr;
+    }
+
+    ackRecord["ugv_fix_valid"] = ugvSnap.fixValid;
+    if (ugvSnap.fixValid) {
+        ackRecord["ugv_latitude_deg"] = ugvSnap.latitudeDeg;
+        ackRecord["ugv_longitude_deg"] = ugvSnap.longitudeDeg;
+        if (ugvSnap.altitudeValid) {
+            ackRecord["ugv_altitude_m"] = ugvSnap.altitudeM;
+        } else {
+            ackRecord["ugv_altitude_m"] = nullptr;
+        }
+    } else {
+        ackRecord["ugv_latitude_deg"] = nullptr;
+        ackRecord["ugv_longitude_deg"] = nullptr;
+        ackRecord["ugv_altitude_m"] = nullptr;
+    }
+
+    if (sikState.uavDistance2dValid) {
+        ackRecord["distance_2d_m"] = roundf(sikState.uavDistance2dM * 100.0f) / 100.0f;
+    } else {
+        ackRecord["distance_2d_m"] = nullptr;
+    }
+    if (sikState.uavDistance3dValid) {
+        ackRecord["distance_3d_m"] = roundf(sikState.uavDistance3dM * 100.0f) / 100.0f;
+    } else {
+        ackRecord["distance_3d_m"] = nullptr;
+    }
+
+    ackRecord["sik_rf_state"] = sikState.rfLinkState;
+    ackRecord["sik_rssi_valid"] = sikState.localRssiValid || sikState.remoteRssiValid;
+    if (sikState.localRssiValid) {
+        ackRecord["sik_rssi_dbm"] = roundOneDecimal(sikState.localRssiDbm);
+    } else {
+        ackRecord["sik_rssi_dbm"] = nullptr;
+    }
+    if (sikState.remoteRssiValid) {
+        ackRecord["sik_rem_rssi_dbm"] = roundOneDecimal(sikState.remoteRssiDbm);
+    } else {
+        ackRecord["sik_rem_rssi_dbm"] = nullptr;
+    }
+    if (sikState.localNoiseRaw > 0) {
+        ackRecord["sik_noise_dbm"] = roundOneDecimal(sikState.localNoiseDbm);
+    } else {
+        ackRecord["sik_noise_dbm"] = nullptr;
+    }
+    if (sikState.localRssiValid && sikState.localNoiseRaw > 0) {
+        ackRecord["sik_snr_db"] = roundOneDecimal(sikState.localSnrDb);
+    } else {
+        ackRecord["sik_snr_db"] = nullptr;
+    }
+
+    emitSystemRecord(ackRecord);
+
+    Serial.printf("[SIK UAV_ACK] ack=#%lu seq=%lu rx=%llu/%llu pdr=%.2f%% gps=%s(%d) dist2d=%.1fm\n",
+        static_cast<unsigned long>(ackSeq),
+        static_cast<unsigned long>(lastSeq),
+        static_cast<unsigned long long>(rxOk),
+        static_cast<unsigned long long>(rxExp),
+        uavPdr,
+        sikState.uavGpsFixType,
+        sats,
+        sikState.uavDistance2dValid ? sikState.uavDistance2dM : -1.0f);
+}
+
+
+void pollSiKReturnLink(uint32_t nowMs) {
+    size_t readCount = 0;
+    while (Serial1.available() > 0 && readCount < 256U) {
+        const int b = Serial1.read();
+        if (b < 0) {
+            break;
+        }
+        readCount++;
+        sikState.lastRxByteMs = nowMs;
+        const char ch = static_cast<char>(b);
+        if (ch == '\r' || ch == '\0') {
+            continue;
+        }
+        if (ch == '\n') {
+            if (sikState.rxLineOverflowed) {
+                sikState.uavAckFramingErrors++;
+                sikState.rxLineLen = 0;
+                sikState.rxLineOverflowed = false;
+                continue;
+            }
+            if (sikState.rxLineLen > 0) {
+                sikState.rxLineBuf[sikState.rxLineLen] = '\0';
+                processSiKReturnLine(sikState.rxLineBuf, sikState.rxLineLen, nowMs);
+                sikState.rxLineLen = 0;
+            }
+            continue;
+        }
+        if (ch == '@' && sikState.rxLineLen > 0) {
+            if (!sikState.rxLineOverflowed && sikState.rxLineLen >= 16 && strstr(sikState.rxLineBuf, "@SIK|") != nullptr) {
+                sikState.rxLineBuf[sikState.rxLineLen] = '\0';
+                processSiKReturnLine(sikState.rxLineBuf, sikState.rxLineLen, nowMs);
+            }
+            sikState.rxLineBuf[0] = '@';
+            sikState.rxLineLen = 1;
+            sikState.rxLineOverflowed = false;
+            continue;
+        }
+        if (sikState.rxLineOverflowed) {
+            continue;
+        }
+        if (sikState.rxLineLen < SiKConfig::RX_LINE_MAX_BYTES) {
+            sikState.rxLineBuf[sikState.rxLineLen++] = ch;
+        } else {
+            sikState.rxLineOverflowed = true;
+        }
+    }
 }
 
 
@@ -4100,6 +4554,10 @@ bool stepSiKLinkPoll(uint32_t nowMs) {
             if (sikState.txPauseUntilMs != 0) {
                 return false;
             }
+            if (sikState.rxLineLen > 0 &&
+                static_cast<uint32_t>(nowMs - sikState.lastRxByteMs) < 500UL) {
+                return false;
+            }
             const bool dueFirst = !sikState.hasPolledLink && (nowMs >= SiKConfig::LINK_POLL_FIRST_DELAY_MS);
             const bool dueRepeat = sikState.hasPolledLink &&
                 (static_cast<uint32_t>(nowMs - sikState.lastLinkPollMs) >= SiKConfig::LINK_POLL_INTERVAL_MS);
@@ -4114,6 +4572,7 @@ bool stepSiKLinkPoll(uint32_t nowMs) {
         }
 
         case SiKLinkPollPhase::WAIT_PRE_GUARD: {
+            pollSiKReturnLink(nowMs);
             const bool txQuiet = !sikState.hasFirstTx ||
                 (static_cast<uint32_t>(nowMs - sikState.lastTxMs) >= SiKConfig::LINK_POLL_PRE_GUARD_MS);
             const bool guardElapsed =
@@ -4231,6 +4690,10 @@ void runSiKForwarder() {
 
     const uint32_t nowMs = millis();
 
+    if (sikState.pollPhase == SiKLinkPollPhase::IDLE) {
+        pollSiKReturnLink(nowMs);
+    }
+
     if (stepSiKTxDrain(nowMs)) {
         return;
     }
@@ -4253,6 +4716,12 @@ void runSiKForwarder() {
 
     if (sikState.hasFirstTx &&
         static_cast<uint32_t>(nowMs - sikState.lastTxMs) < SiKConfig::MIN_TX_INTERVAL_MS) {
+        return;
+    }
+
+    if (!sikState.hasFirstTx ||
+        static_cast<uint32_t>(nowMs - sikState.lastHbTxMs) >= SiKConfig::FORCED_HB_INTERVAL_MS) {
+        sendSiKHeartbeat(nowMs);
         return;
     }
 

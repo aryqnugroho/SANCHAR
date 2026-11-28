@@ -299,7 +299,11 @@ export function renderMapPanel(summary) {
 
 function deviceShortSubtitle(device) {
   if (device.kind === 'ugv') return 'UGV Gateway · SoftAP';
-  if (device.kind === 'uav') return 'UAV Relay · SiK RX';
+  if (device.kind === 'uav') {
+    return (device.raw?.uav_platform === 'RASPI5' || device.raw?.uav_ack_count > 0)
+      ? 'UAV Raspi 5 · SiK + FC GPS'
+      : 'UAV Relay · SiK RX';
+  }
   return ({1: 'Structural Health', 2: 'Slope Stability', 3: 'Acoustic / Victim'})[Number(device.id)] || 'WSN Sensor';
 }
 
@@ -309,6 +313,17 @@ function buildInspector(device, primaryUgv) {
   const dist = pos && primaryUgv?.pos && device.key !== primaryUgv.key
     ? haversineMeters(pos.lat, pos.lon, primaryUgv.pos.lat, primaryUgv.pos.lon)
     : device.distanceToUgvM;
+  let dist3d = device.raw?.distance_3d_m;
+  if (finite(dist)) {
+    const uavAlt = Number(pos?.alt_m);
+    const ugvAlt = Number(primaryUgv?.pos?.alt_m);
+    const relAlt = Number(pos?.relative_alt_m ?? device.raw?.relative_alt_m);
+    if (finite(pos?.alt_m) && finite(primaryUgv?.pos?.alt_m)) {
+      dist3d = Math.hypot(dist, uavAlt - ugvAlt);
+    } else if (finite(relAlt)) {
+      dist3d = Math.hypot(dist, relAlt);
+    }
+  }
   const feats = formatMetricSummary(device.nodeState);
   const linkToneClass = device.linkState === 'CONNECTED' || device.linkState === 'AP HOST' ? 'teal' : device.linkState === 'DISCONNECTED' ? 'red' : 'gray';
   const sourceText = pos?.sourceKind === 'MEASURED' ? 'GPS Fix' : pos?.sourceKind === 'USER PROVIDED' ? 'Manual Pin' : 'No Fix';
@@ -344,10 +359,12 @@ function buildInspector(device, primaryUgv) {
       ${device.kind === 'uav' && finite(device.raw?.pdr_pct) ? `<div><span>SiK PDR / PLR</span><span class="mono">${fmt(device.raw.pdr_pct, 2)}% / ${fmt(device.raw.plr_pct, 2)}%</span></div>` : ''}
       ${device.kind === 'uav' && finite(device.raw?.throughput_bps) ? `<div><span>Throughput</span><span class="mono">${fmt(device.raw.throughput_bps, 1)} bit/s</span></div>` : ''}
       ${device.kind === 'uav' && finite(device.raw?.crc_errors) ? `<div><span>CRC Err</span><span class="mono">${fmt(device.raw.crc_errors, 0)}</span></div>` : ''}
-      ${finite(pos?.alt_m) ? `<div><span>Altitude</span><span class="mono">${fmt(pos.alt_m, 1)} m</span></div>` : ''}
+      ${finite(pos?.alt_m) ? `<div><span>Altitude (MSL)</span><span class="mono">${fmt(pos.alt_m, 1)} m</span></div>` : ''}
+      ${finite(pos?.relative_alt_m ?? device.raw?.relative_alt_m) ? `<div><span>Relative Alt (AGL)</span><span class="mono">${fmt(pos?.relative_alt_m ?? device.raw?.relative_alt_m, 1)} m</span></div>` : ''}
       ${finite(pos?.satellites_used) ? `<div><span>Sats / HDOP</span><span class="mono">${fmt(pos.satellites_used, 0)} sat · ${fmt(pos.hdop, 2)}</span></div>` : ''}
       ${finite(pos?.speed_m_s) ? `<div><span>Speed / Course</span><span class="mono">${fmt(pos.speed_m_s, 2)} m/s · ${fmt(pos.course_deg, 0)}°</span></div>` : ''}
-      ${finite(dist) ? `<div><span>To ${esc(primaryUgv?.label || 'UGV')}</span><strong class="mono">${formatDistance(dist)}</strong></div>` : ''}
+      ${finite(dist) ? `<div><span>To ${esc(primaryUgv?.label || 'UGV')} (2D)</span><strong class="mono">${formatDistance(dist)}</strong></div>` : ''}
+      ${finite(dist3d) ? `<div><span>Slant Range (3D)</span><strong class="mono">${formatDistance(dist3d)}</strong></div>` : ''}
       ${feats.map(([k, v]) => `<div><span>${esc(k)}</span><code class="mono">${esc(v)}</code></div>`).join('')}
       ${pos?.note && pos.note !== 'Dipilih dari peta' ? `<div><span>Note</span><span>${esc(pos.note)}</span></div>` : ''}
     </div>

@@ -18,7 +18,7 @@ PROGRESS_SECONDS = 1.0
 MAX_STOP_DRAIN_BYTES = 4 * 1024 * 1024
 
 UAV_RECORD_TYPES = {"uav_ready", "sik_rx", "uav_status"}
-SIK_RECORD_TYPES = {"sik_tx", "sik_status", "uav_ready", "sik_rx", "uav_status"}
+SIK_RECORD_TYPES = {"sik_tx", "sik_status", "uav_ready", "sik_rx", "uav_status", "uav_ack"}
 SIK_FIELDS = [
     "logger_timestamp_local",
     "logger_elapsed_s",
@@ -27,9 +27,11 @@ SIK_FIELDS = [
     "rx_uptime_ms",
     "uav_id",
     "uav_boot_id",
+    "uav_platform",
     "ugv_id",
     "ugv_boot_id",
     "sik_seq",
+    "ack_seq",
     "frame_type",
     "status",
     "link_state",
@@ -63,6 +65,12 @@ SIK_FIELDS = [
     "sik_rem_snr_db",
     "sik_rf_pkts",
     "sik_rf_temp_c",
+    "latitude_deg",
+    "longitude_deg",
+    "altitude_m",
+    "relative_alt_m",
+    "distance_2d_m",
+    "distance_3d_m",
     "raw_json",
 ]
 

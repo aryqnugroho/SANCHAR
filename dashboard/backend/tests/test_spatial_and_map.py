@@ -368,3 +368,50 @@ class SpatialAndMapTest(unittest.TestCase):
             app.close()
             server.shutdown()
             server.server_close()
+
+    def test_uav_ack_on_ugv_session_and_manual_pin_distance_fallback(self):
+        sid = self._import_jsonl([
+            {
+                "record_type": "ugv_gps", "ugv_id": "UGV-01", "ugv_boot_id": "UGVBOOT1",
+                "rx_uptime_ms": 1000, "fix_valid": False, "fix_type": "NO_FIX", "satellites_used": 0,
+            },
+            {
+                "record_type": "sik_tx", "ugv_id": "UGV-01", "ugv_boot_id": "UGVBOOT1",
+                "rx_uptime_ms": 2000, "sik_seq": 10, "frame_type": "sik_hb", "frame_bytes": 240,
+                "sik_tx_ok": 10, "sik_tx_deferred": 0, "sik_tx_errors": 0, "throughput_bps": 2100.0,
+                "sik_rf_state": "CONNECTED", "sik_rssi_valid": True, "sik_rssi_dbm": -32.3, "sik_rem_rssi_dbm": -35.4,
+            },
+            {
+                "record_type": "uav_ack", "ugv_id": "UGV-01", "ugv_boot_id": "UGVBOOT1",
+                "uav_id": "UAV-01", "uav_boot_id": "RASPIBOOT1234567", "uav_platform": "RASPI5",
+                "mode": "BIDIRECTIONAL_ACK", "ack_seq": 1, "rx_uptime_ms": 3000,
+                "uav_link_state": "CONNECTED", "link_state": "CONNECTED", "sik_seq": 10,
+                "unique_rx": 10, "expected_rx_window": 10, "pdr_est_pct": 100.0, "plr_est_pct": 0.0,
+                "throughput_bps": 2050.0, "crc_errors": 0, "framing_errors": 0, "last_rx_age_ms": 250,
+                "fix_valid": True, "fix_type": "DGPS", "satellites_used": 25,
+                "latitude_deg": -7.618171, "longitude_deg": 112.846499,
+                "altitude_m": 40.5, "relative_alt_m": 12.0, "hdop": 0.6, "speed_m_s": 0.2, "course_deg": 101.0,
+            },
+        ], "uav_ack_manual_fallback")
+
+        # Without UGV fix or manual pin, UAV GNSS is valid but distance is None (never 0).
+        s_no_ref = summarize(self.store, sid)
+        self.assertEqual(s_no_ref["sik"]["link"]["source"], "UGV_WITH_UAV_ACK")
+        self.assertEqual(s_no_ref["sik"]["link"]["uav_platform"], "RASPI5")
+        self.assertEqual(s_no_ref["sik"]["link"]["uav_ack_count"], 1)
+        self.assertEqual(s_no_ref["sik"]["overview"]["pdr"]["value"], 100.0)
+        self.assertTrue(s_no_ref["spatial"]["uavs"][0]["has_gnss"])
+        self.assertIsNone(s_no_ref["spatial"]["uavs"][0]["distance_to_ugv_m"])
+
+        # Add manual UGV pin -> distance_to_ugv_m and distance_3d_m (AGL_REL) compute automatically.
+        self.store.update_session(sid, metadata={"map_pins": {
+            "ugv_UGV-01": {"lat": -7.619071, "lon": 112.846499, "note": "Base UGV", "source": "USER PROVIDED"}
+        }})
+        s_pin = summarize(self.store, sid)
+        uav = s_pin["spatial"]["uavs"][0]
+        expected_2d = round(haversine_m(-7.618171, 112.846499, -7.619071, 112.846499), 2)
+        self.assertAlmostEqual(uav["distance_to_ugv_m"], expected_2d, places=2)
+        self.assertEqual(uav["distance_source"], "GNSS_TO_MANUAL_UGV_PIN")
+        self.assertEqual(uav["distance_3d_basis"], "AGL_REL")
+        self.assertGreater(uav["distance_3d_m"], uav["distance_to_ugv_m"])
+        self.assertNotIn("goodput", json.dumps(s_pin).lower())

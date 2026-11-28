@@ -110,6 +110,7 @@ def extract_gnss(*dicts):
     lat_raw = _pick(dicts, ("latitude_deg", "lat"))
     lon_raw = _pick(dicts, ("longitude_deg", "lon", "lng"))
     alt_raw = _pick(dicts, ("altitude_m", "alt_m", "alt"))
+    rel_alt_raw = _pick(dicts, ("relative_alt_m", "rel_alt_m", "ralt"))
     fix_raw = _pick(dicts, ("fix_valid", "gps_valid"))
     fix_type = _pick(dicts, ("fix_type",))
     sats_raw = _pick(dicts, ("satellites_used", "sats", "satellites"))
@@ -118,7 +119,7 @@ def extract_gnss(*dicts):
     course_raw = _pick(dicts, ("course_deg", "heading_deg", "heading"))
     pos_source = _pick(dicts, ("position_source",))
     pos_ts = _pick(dicts, ("position_timestamp",))
-    if all(v is None for v in (lat_raw, lon_raw, alt_raw, fix_raw, fix_type, sats_raw, hdop_raw, speed_raw, course_raw)):
+    if all(v is None for v in (lat_raw, lon_raw, alt_raw, rel_alt_raw, fix_raw, fix_type, sats_raw, hdop_raw, speed_raw, course_raw)):
         return None
     lat = number(lat_raw)
     lon = number(lon_raw)
@@ -138,6 +139,7 @@ def extract_gnss(*dicts):
         "lat": lat if fix_valid else None,
         "lon": lon if fix_valid else None,
         "alt_m": number(alt_raw),
+        "relative_alt_m": number(rel_alt_raw),
         "fix_valid": fix_valid,
         "fix_type": fix_type,
         "satellites_used": int(sats) if sats is not None and sats >= 0 else None,
@@ -153,7 +155,7 @@ def normalize(record):
     """Keep identifiers as strings: a hexadecimal boot ID may contain only digits."""
     identity = {
         "boot_id", "ugv_boot_id", "uav_boot_id", "run_id", "src_ip", "node_name",
-        "schema_version", "ugv_id", "cluster_id", "uav_id", "position_source",
+        "schema_version", "ugv_id", "cluster_id", "uav_id", "uav_platform", "position_source",
         "crc32_hex", "frame_type",
     }
     row = {k: ((v if v != "" else None) if k in identity else v if k in JSON_FIELDS else convert(v)) for k, v in record.items()}
