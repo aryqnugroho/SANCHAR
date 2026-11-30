@@ -592,7 +592,7 @@
     align-items: center;
     border: 1px solid var(--line-strong);
     border-radius: var(--radius);
-    background: var(--bg);
+    background: var(--surface-subtle);
     padding: 2px;
     gap: 2px;
     flex-shrink: 0;

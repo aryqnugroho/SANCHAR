@@ -643,6 +643,9 @@ size_t ugvGpsScanStepsDone = 0;
 bool ugvGpsScanSawBytes = false;
 uint32_t ugvGpsBaudSwitchMs = 0;
 uint32_t ugvGpsSavedNvsBaud = 0;
+int ugvGpsRxPin = GpsConfig::RX_PIN;
+int ugvGpsTxPin = GpsConfig::TX_PIN;
+bool ugvGpsPinsSwapped = false;
 
 
 enum class SDRecordType : uint8_t {
@@ -5076,7 +5079,7 @@ size_t findGpsBaudIndex(uint32_t baud) {
     return 0U;
 }
 
-void saveUgvGnssPrefs(bool autoMode, uint32_t baud) {
+void saveUgvGnssPrefs(bool autoMode, uint32_t baud, bool swapped = ugvGpsPinsSwapped) {
     Preferences prefs;
     if (!prefs.begin(GpsConfig::NVS_NAMESPACE, false)) {
         return;
@@ -5085,6 +5088,7 @@ void saveUgvGnssPrefs(bool autoMode, uint32_t baud) {
     prefs.putUChar("build_auto", GpsConfig::AUTO_BAUD_DEFAULT ? 1U : 0U);
     prefs.putUChar("mode", autoMode ? 0U : 1U);
     prefs.putUInt("baud", baud);
+    prefs.putUChar("swap", swapped ? 1U : 0U);
     prefs.end();
     ugvGpsSavedNvsBaud = baud;
 }
@@ -5093,6 +5097,9 @@ void loadUgvGnssPrefs() {
     ugvGpsAutoBaud = GpsConfig::AUTO_BAUD_DEFAULT;
     ugvGpsPreferredBaud = isSupportedGpsBaud(GpsConfig::UART_BAUD) ? GpsConfig::UART_BAUD : 9600UL;
     ugvGpsSavedNvsBaud = 0;
+    ugvGpsPinsSwapped = false;
+    ugvGpsRxPin = GpsConfig::RX_PIN;
+    ugvGpsTxPin = GpsConfig::TX_PIN;
 
     Preferences prefs;
     if (!prefs.begin(GpsConfig::NVS_NAMESPACE, false)) {
@@ -5109,11 +5116,16 @@ void loadUgvGnssPrefs() {
         prefs.putUChar("build_auto", defaultAutoFlag);
         prefs.putUChar("mode", ugvGpsAutoBaud ? 0U : 1U);
         prefs.putUInt("baud", ugvGpsPreferredBaud);
+        prefs.putUChar("swap", 0U);
         ugvGpsSavedNvsBaud = ugvGpsPreferredBaud;
     } else {
         const uint8_t mode = prefs.getUChar("mode", ugvGpsAutoBaud ? 0U : 1U);
         const uint32_t savedBaud = prefs.getUInt("baud", ugvGpsPreferredBaud);
+        const uint8_t savedSwap = prefs.getUChar("swap", 0U);
         ugvGpsAutoBaud = (mode == 0U);
+        ugvGpsPinsSwapped = (savedSwap == 1U);
+        ugvGpsRxPin = ugvGpsPinsSwapped ? GpsConfig::TX_PIN : GpsConfig::RX_PIN;
+        ugvGpsTxPin = ugvGpsPinsSwapped ? GpsConfig::RX_PIN : GpsConfig::TX_PIN;
         if (isSupportedGpsBaud(savedBaud)) {
             ugvGpsPreferredBaud = savedBaud;
             ugvGpsSavedNvsBaud = savedBaud;
@@ -5121,6 +5133,103 @@ void loadUgvGnssPrefs() {
     }
     prefs.end();
     ugvGpsActiveBaud = ugvGpsPreferredBaud;
+}
+
+const char* classifyPinDrive(int gpio) {
+    pinMode(gpio, INPUT_PULLDOWN);
+    delayMicroseconds(80);
+    const int vDown = digitalRead(gpio);
+    pinMode(gpio, INPUT_PULLUP);
+    delayMicroseconds(80);
+    const int vUp = digitalRead(gpio);
+    pinMode(gpio, INPUT);
+    delayMicroseconds(80);
+    if (vDown == HIGH && vUp == HIGH) {
+        return "HIGH";
+    }
+    if (vDown == LOW && vUp == LOW) {
+        return "LOW";
+    }
+    return "FLOAT";
+}
+
+void samplePinGroup(
+    const int* gpios,
+    size_t count,
+    uint32_t sampleMs,
+    const char* drives[],
+    uint32_t edges[]
+) {
+    int lastVals[20] = {0};
+    for (size_t i = 0; i < count && i < 20U; i++) {
+        drives[i] = classifyPinDrive(gpios[i]);
+        edges[i] = 0U;
+    }
+    for (size_t i = 0; i < count && i < 20U; i++) {
+        pinMode(gpios[i], INPUT);
+        lastVals[i] = digitalRead(gpios[i]);
+    }
+    const uint32_t startMs = millis();
+    uint32_t iter = 0;
+    while (static_cast<uint32_t>(millis() - startMs) < sampleMs) {
+        for (size_t i = 0; i < count && i < 20U; i++) {
+            const int v = digitalRead(gpios[i]);
+            if (v != lastVals[i]) {
+                edges[i]++;
+                lastVals[i] = v;
+            }
+        }
+        iter++;
+        if ((iter & 0x1FFU) == 0U) {
+            yield();
+        }
+    }
+}
+
+void probePinActivity(int gpio, uint32_t sampleMs, const char*& outDrive, uint32_t& outEdges) {
+    const int pins[1] = {gpio};
+    const char* drives[1] = {"FLOAT"};
+    uint32_t edges[1] = {0};
+    samplePinGroup(pins, 1U, sampleMs, drives, edges);
+    outDrive = drives[0];
+    outEdges = edges[0];
+}
+
+bool probeUgvGnssBootPins() {
+    const int pins[2] = {GpsConfig::RX_PIN, GpsConfig::TX_PIN};
+    const char* drives[2] = {"FLOAT", "FLOAT"};
+    uint32_t edges[2] = {0U, 0U};
+    samplePinGroup(pins, 2U, 1200UL, drives, edges);
+    Serial.printf(
+        "[GPS_BOOT_PROBE] GPIO%d(drive=%s,edges=%lu) GPIO%d(drive=%s,edges=%lu)\n",
+        GpsConfig::RX_PIN,
+        drives[0],
+        static_cast<unsigned long>(edges[0]),
+        GpsConfig::TX_PIN,
+        drives[1],
+        static_cast<unsigned long>(edges[1])
+    );
+    if (ugvGpsAutoBaud) {
+        if (edges[0] < 10UL && edges[1] >= 20UL) {
+            ugvGpsPinsSwapped = true;
+            ugvGpsRxPin = GpsConfig::TX_PIN;
+            ugvGpsTxPin = GpsConfig::RX_PIN;
+            Serial.printf(
+                "[GPS_BOOT_PROBE] Auto-swapped UART2 -> RX=GPIO%d, TX=GPIO%d (TX/RX reversed on cable)\n",
+                ugvGpsRxPin,
+                ugvGpsTxPin
+            );
+            return true;
+        }
+        if (edges[0] >= 20UL && edges[1] < 10UL) {
+            ugvGpsPinsSwapped = false;
+            ugvGpsRxPin = GpsConfig::RX_PIN;
+            ugvGpsTxPin = GpsConfig::TX_PIN;
+            return true;
+        }
+    }
+    const uint32_t activeEdges = ugvGpsPinsSwapped ? edges[1] : edges[0];
+    return activeEdges >= 10UL;
 }
 
 void applyUgvGnssBaud(uint32_t newBaud, bool resetParser) {
@@ -5152,20 +5261,51 @@ void startUgvGnssBaudScan(uint32_t nowMs, bool keepCurrentFirst) {
     }
 }
 
+void emitUgvGnssRecord(uint32_t nowMs);
+
+void reinitUgvGnssPins(bool swapped, bool saveNvs) {
+    Serial2.end();
+    ugvGpsPinsSwapped = swapped;
+    ugvGpsRxPin = swapped ? GpsConfig::TX_PIN : GpsConfig::RX_PIN;
+    ugvGpsTxPin = swapped ? GpsConfig::RX_PIN : GpsConfig::TX_PIN;
+    Serial2.setRxBufferSize(GpsConfig::RX_BUFFER_BYTES);
+    Serial2.begin(
+        ugvGpsActiveBaud,
+        SERIAL_8N1,
+        ugvGpsRxPin,
+        ugvGpsTxPin
+    );
+    ugvGnssParser.reset();
+    ugvGpsBaudLocked = false;
+    const uint32_t nowMs = millis();
+    ugvGpsProbeMs = nowMs;
+    ugvGpsBaudSwitchMs = nowMs;
+    ugvGpsProbeRetried = false;
+    GnssNmeaParser::sendUbxMonVerPoll(Serial2);
+    if (saveNvs) {
+        saveUgvGnssPrefs(ugvGpsAutoBaud, ugvGpsPreferredBaud, ugvGpsPinsSwapped);
+    }
+    emitUgvGnssRecord(nowMs);
+}
+
 void setupUgvGnss() {
     loadUgvGnssPrefs();
+    const bool rxEdgesDetected = probeUgvGnssBootPins();
     Serial2.setRxBufferSize(GpsConfig::RX_BUFFER_BYTES);
     // ESP32 HardwareSerial::begin signature: (baud, config, rxPin, txPin)
     Serial2.begin(
         ugvGpsActiveBaud,
         SERIAL_8N1,
-        GpsConfig::RX_PIN,
-        GpsConfig::TX_PIN
+        ugvGpsRxPin,
+        ugvGpsTxPin
     );
 
     ugvGpsReady = true;
     ugvGpsBaudLocked = false;
-    ugvGpsBaudScanning = false;
+    ugvGpsBaudScanning = ugvGpsAutoBaud && rxEdgesDetected;
+    ugvGpsScanStepsDone = 0U;
+    ugvGpsScanSawBytes = rxEdgesDetected;
+    ugvGpsScanIndex = findGpsBaudIndex(ugvGpsActiveBaud);
     lastUgvGpsEmitMs = millis();
     ugvGpsProbeMs = lastUgvGpsEmitMs;
     ugvGpsBaudSwitchMs = lastUgvGpsEmitMs;
@@ -5175,11 +5315,12 @@ void setupUgvGnss() {
     Serial.println();
     Serial.println("===== UGV GNSS RECEIVER (UART2) =====");
     Serial.printf("Module / Src  : %s\n", GpsConfig::POSITION_SOURCE);
-    Serial.printf("Baud / Mode   : %lu baud (%s) | RX=GPIO%d | TX=GPIO%d\n",
+    Serial.printf("Baud / Mode   : %lu baud (%s) | RX=GPIO%d | TX=GPIO%d | Swapped=%s\n",
         static_cast<unsigned long>(ugvGpsActiveBaud),
         ugvGpsAutoBaud ? "AUTO" : "MANUAL",
-        GpsConfig::RX_PIN,
-        GpsConfig::TX_PIN);
+        ugvGpsRxPin,
+        ugvGpsTxPin,
+        ugvGpsPinsSwapped ? "true" : "false");
     Serial.println("=====================================");
 }
 
@@ -5214,8 +5355,9 @@ void emitUgvGnssRecord(uint32_t nowMs) {
     record["gps_baud_mode"] = ugvGpsAutoBaud ? "AUTO" : "MANUAL";
     record["gps_baud_locked"] = ugvGpsBaudLocked;
     record["gps_baud_scanning"] = ugvGpsBaudScanning;
-    record["gps_rx_gpio"] = GpsConfig::RX_PIN;
-    record["gps_tx_gpio"] = GpsConfig::TX_PIN;
+    record["gps_rx_gpio"] = ugvGpsRxPin;
+    record["gps_tx_gpio"] = ugvGpsTxPin;
+    record["gps_pins_swapped"] = ugvGpsPinsSwapped;
 
     GnssNmeaParser::writeJsonFields(
         record.as<JsonObject>(),
@@ -5348,10 +5490,14 @@ void runUgvGnss() {
 void printUgvGnssDiag() {
     const uint32_t nowMs = millis();
     const GnssSnapshot snap = ugvGnssParser.snapshot(nowMs);
+    char hexBuf[112];
+    char asciiBuf[40];
+    ugvGnssParser.formatRawSampleHex(hexBuf, sizeof(hexBuf));
+    ugvGnssParser.formatRawSampleAscii(asciiBuf, sizeof(asciiBuf));
 
     Serial.println("[GPS_DIAG] BEGIN UGV");
     Serial.printf(
-        "[GPS_DIAG] source=%s detected=%s exact=%s uart2_baud=%lu baud_mode=%s baud_locked=%s scanning=%s rx_gpio=%d tx_gpio=%d ready=%s\n",
+        "[GPS_DIAG] source=%s detected=%s exact=%s uart2_baud=%lu baud_mode=%s baud_locked=%s scanning=%s rx_gpio=%d tx_gpio=%d swapped=%s ready=%s\n",
         GpsConfig::POSITION_SOURCE,
         snap.detectedModule[0] != '\0' ? snap.detectedModule : "NONE",
         snap.exactModuleDetected ? "true" : "false",
@@ -5359,8 +5505,9 @@ void printUgvGnssDiag() {
         ugvGpsAutoBaud ? "AUTO" : "MANUAL",
         ugvGpsBaudLocked ? "true" : "false",
         ugvGpsBaudScanning ? "true" : "false",
-        GpsConfig::RX_PIN,
-        GpsConfig::TX_PIN,
+        ugvGpsRxPin,
+        ugvGpsTxPin,
+        ugvGpsPinsSwapped ? "true" : "false",
         ugvGpsReady ? "true" : "false"
     );
     Serial.printf(
@@ -5391,12 +5538,143 @@ void printUgvGnssDiag() {
             snap.timestampValid ? snap.positionTimestamp : "N/A"
         );
     }
+    Serial.printf("[GPS_DIAG] raw_hex=%s | raw_ascii=%s\n", hexBuf, asciiBuf);
     if (ugvGnssParser.lastRawSentence()[0] != '\0') {
         Serial.printf("[GPS_DIAG] last_nmea=%s\n", ugvGnssParser.lastRawSentence());
     } else {
         Serial.println("[GPS_DIAG] last_nmea=NONE");
     }
     Serial.println("[GPS_DIAG] END UGV");
+}
+
+void runUgvGnssPinScan() {
+    Serial.println("[GPS_PINSCAN] BEGIN");
+    Serial2.end();
+
+    const int primaryPins[2] = {GpsConfig::RX_PIN, GpsConfig::TX_PIN};
+    const char* primaryDrives[2] = {"FLOAT", "FLOAT"};
+    uint32_t primaryEdges[2] = {0U, 0U};
+    samplePinGroup(primaryPins, 2U, 1200UL, primaryDrives, primaryEdges);
+    Serial.printf("[GPS_PINSCAN] GPIO%d: drive=%s edges=%lu\n",
+        primaryPins[0], primaryDrives[0], static_cast<unsigned long>(primaryEdges[0]));
+    Serial.printf("[GPS_PINSCAN] GPIO%d: drive=%s edges=%lu\n",
+        primaryPins[1], primaryDrives[1], static_cast<unsigned long>(primaryEdges[1]));
+
+    static const int kSparePins[] = {4, 5, 6, 7, 8, 9, 14, 19, 20, 21, 38, 39, 40, 41, 42};
+    constexpr size_t spareCount = sizeof(kSparePins) / sizeof(kSparePins[0]);
+    const char* spareDrives[spareCount];
+    uint32_t spareEdges[spareCount];
+    samplePinGroup(kSparePins, spareCount, 1100UL, spareDrives, spareEdges);
+    for (size_t i = 0; i < spareCount; i++) {
+        if (spareEdges[i] >= 10UL || strcmp(spareDrives[i], "FLOAT") != 0) {
+            Serial.printf("[GPS_PINSCAN] SPARE GPIO%d: drive=%s edges=%lu\n",
+                kSparePins[i], spareDrives[i], static_cast<unsigned long>(spareEdges[i]));
+        }
+    }
+
+    if (primaryEdges[0] < 10UL && primaryEdges[1] >= 20UL) {
+        Serial.printf("[GPS_PINSCAN] Activity on GPIO%d -> auto-swapping UART2 RX=GPIO%d, TX=GPIO%d\n",
+            primaryPins[1], GpsConfig::TX_PIN, GpsConfig::RX_PIN);
+        reinitUgvGnssPins(true, true);
+        if (ugvGpsAutoBaud) {
+            startUgvGnssBaudScan(millis(), true);
+        }
+    } else if (primaryEdges[0] >= 20UL && primaryEdges[1] < 10UL && ugvGpsPinsSwapped) {
+        Serial.printf("[GPS_PINSCAN] Activity on GPIO%d -> restoring UART2 RX=GPIO%d, TX=GPIO%d\n",
+            primaryPins[0], GpsConfig::RX_PIN, GpsConfig::TX_PIN);
+        reinitUgvGnssPins(false, true);
+        if (ugvGpsAutoBaud) {
+            startUgvGnssBaudScan(millis(), true);
+        }
+    } else {
+        Serial2.setRxBufferSize(GpsConfig::RX_BUFFER_BYTES);
+        Serial2.begin(ugvGpsActiveBaud, SERIAL_8N1, ugvGpsRxPin, ugvGpsTxPin);
+        GnssNmeaParser::sendUbxMonVerPoll(Serial2);
+    }
+    Serial.println("[GPS_PINSCAN] END");
+}
+
+void runUgvGnssRawCapture() {
+    uint8_t buf[128];
+    size_t len = 0U;
+    const uint32_t startMs = millis();
+    while (static_cast<uint32_t>(millis() - startMs) < 1500UL && len < sizeof(buf)) {
+        while (Serial2.available() > 0 && len < sizeof(buf)) {
+            const int b = Serial2.read();
+            if (b < 0) {
+                break;
+            }
+            buf[len++] = static_cast<uint8_t>(b);
+            ugvGnssParser.feed(static_cast<char>(b), millis());
+        }
+        delay(2);
+    }
+
+    char hexOut[390];
+    char asciiOut[132];
+    if (len == 0U) {
+        snprintf(hexOut, sizeof(hexOut), "NONE");
+        snprintf(asciiOut, sizeof(asciiOut), "NONE");
+    } else {
+        size_t pos = 0U;
+        for (size_t i = 0U; i < len && pos + 3U < sizeof(hexOut); i++) {
+            const int n = snprintf(hexOut + pos, sizeof(hexOut) - pos, i == 0U ? "%02X" : " %02X", static_cast<unsigned>(buf[i]));
+            if (n <= 0) break;
+            pos += static_cast<size_t>(n);
+        }
+        hexOut[pos < sizeof(hexOut) ? pos : sizeof(hexOut) - 1U] = '\0';
+        for (size_t i = 0U; i < len; i++) {
+            asciiOut[i] = (buf[i] >= 32U && buf[i] <= 126U) ? static_cast<char>(buf[i]) : '.';
+        }
+        asciiOut[len] = '\0';
+    }
+    Serial.printf("[GPS_RAW] baud=%lu rx_gpio=%d rx=%u hex=%s ascii=%s\n",
+        static_cast<unsigned long>(ugvGpsActiveBaud),
+        ugvGpsRxPin,
+        static_cast<unsigned>(len),
+        hexOut,
+        asciiOut);
+}
+
+void sendUbxFrame(Stream& port, uint8_t msgClass, uint8_t msgId, const uint8_t* payload, uint16_t len) {
+    const uint8_t hdr[6] = {
+        0xB5U, 0x62U, msgClass, msgId,
+        static_cast<uint8_t>(len & 0xFFU),
+        static_cast<uint8_t>((len >> 8) & 0xFFU)
+    };
+    uint8_t ckA = 0;
+    uint8_t ckB = 0;
+    for (size_t i = 2U; i < 6U; i++) {
+        ckA = static_cast<uint8_t>(ckA + hdr[i]);
+        ckB = static_cast<uint8_t>(ckB + ckA);
+    }
+    for (uint16_t i = 0U; i < len; i++) {
+        ckA = static_cast<uint8_t>(ckA + payload[i]);
+        ckB = static_cast<uint8_t>(ckB + ckA);
+    }
+    port.write(hdr, sizeof(hdr));
+    if (len > 0U && payload != nullptr) {
+        port.write(payload, len);
+    }
+    const uint8_t cksum[2] = {ckA, ckB};
+    port.write(cksum, sizeof(cksum));
+}
+
+void sendUbxRamEnableMessages() {
+    static const uint8_t kMsgs[][2] = {
+        {0x01U, 0x07U}, // UBX-NAV-PVT
+        {0x01U, 0x04U}, // UBX-NAV-DOP
+        {0xF0U, 0x00U}, // NMEA GxGGA
+        {0xF0U, 0x04U}, // NMEA GxRMC
+        {0xF0U, 0x02U}, // NMEA GxGSA
+    };
+    for (size_t i = 0; i < sizeof(kMsgs) / sizeof(kMsgs[0]); i++) {
+        const uint8_t payload[8] = {kMsgs[i][0], kMsgs[i][1], 0U, 1U, 0U, 0U, 0U, 0U};
+        sendUbxFrame(Serial2, 0x06U, 0x01U, payload, sizeof(payload));
+    }
+    GnssNmeaParser::sendUbxMonVerPoll(Serial2);
+    Serial.printf("[GPS_INIT_UBX] Sent RAM-only NAV-PVT/NAV-DOP/NMEA enable at %lu baud (EEPROM untouched)\n",
+        static_cast<unsigned long>(ugvGpsActiveBaud));
 }
 
 
@@ -5427,6 +5705,19 @@ void handleDiagCommand(const char* cmd) {
         applySiK433OptimizedConfig();
     } else if (strcmp(cmd, "GPS_DIAG") == 0) {
         printUgvGnssDiag();
+    } else if (strcmp(cmd, "GPS_PINSCAN") == 0) {
+        runUgvGnssPinScan();
+    } else if (strcmp(cmd, "GPS_SWAP") == 0) {
+        reinitUgvGnssPins(!ugvGpsPinsSwapped, true);
+        Serial.printf("[GPS_PINSCAN] Toggled UART2 pins -> RX=GPIO%d, TX=GPIO%d (swapped=%s, saved to NVS)\n",
+            ugvGpsRxPin, ugvGpsTxPin, ugvGpsPinsSwapped ? "true" : "false");
+        if (ugvGpsAutoBaud) {
+            startUgvGnssBaudScan(millis(), true);
+        }
+    } else if (strcmp(cmd, "GPS_RAW") == 0) {
+        runUgvGnssRawCapture();
+    } else if (strcmp(cmd, "GPS_INIT_UBX") == 0) {
+        sendUbxRamEnableMessages();
     } else if (strcmp(cmd, "GPS_SCAN") == 0) {
         ugvGpsAutoBaud = true;
         saveUgvGnssPrefs(true, ugvGpsActiveBaud);
@@ -5608,8 +5899,9 @@ void setup() {
     startupRecord["gps_ready"] = ugvGpsReady;
     startupRecord["gps_baud"] = ugvGpsActiveBaud;
     startupRecord["gps_baud_mode"] = ugvGpsAutoBaud ? "AUTO" : "MANUAL";
-    startupRecord["gps_rx_gpio"] = GpsConfig::RX_PIN;
-    startupRecord["gps_tx_gpio"] = GpsConfig::TX_PIN;
+    startupRecord["gps_rx_gpio"] = ugvGpsRxPin;
+    startupRecord["gps_tx_gpio"] = ugvGpsTxPin;
+    startupRecord["gps_pins_swapped"] = ugvGpsPinsSwapped;
     startupRecord["gps_source"] = GpsConfig::POSITION_SOURCE;
     startupRecord["ble_ready"] = bleReady;
     startupRecord["ble_enabled"] = ugvBleTelemetry.isEnabled();
@@ -5643,11 +5935,12 @@ void setup() {
     );
 
     Serial.printf(
-        "GPS UART2 (%s): %lu baud (RX=GPIO%d, TX=GPIO%d)\n",
+        "GPS UART2 (%s): %lu baud (RX=GPIO%d, TX=GPIO%d, Swapped=%s)\n",
         ugvGpsAutoBaud ? "AUTO-BAUD" : "MANUAL",
         static_cast<unsigned long>(ugvGpsActiveBaud),
-        GpsConfig::RX_PIN,
-        GpsConfig::TX_PIN
+        ugvGpsRxPin,
+        ugvGpsTxPin,
+        ugvGpsPinsSwapped ? "true" : "false"
     );
 
     Serial.printf(

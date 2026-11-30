@@ -295,18 +295,38 @@ class BleTransportTest(unittest.TestCase):
                     break
                 time.sleep(0.05)
 
-            for valid_cmd in ("GPS_BAUD 38400", "GPS_BAUD AUTO", "GPS_SCAN"):
+            for valid_cmd in ("GPS_BAUD 38400", "GPS_BAUD AUTO", "GPS_SCAN", "GPS_PINSCAN", "GPS_SWAP", "GPS_RAW", "GPS_INIT_UBX"):
                 status, body = post_cmd(valid_cmd)
                 self.assertEqual(status, 200)
                 self.assertTrue(body["ok"])
                 self.assertEqual(body["command"], valid_cmd)
 
-            self.assertEqual(stream.writes, [b"GPS_BAUD 38400\n", b"GPS_BAUD AUTO\n", b"GPS_SCAN\n"])
+            self.assertEqual(
+                stream.writes,
+                [
+                    b"GPS_BAUD 38400\n",
+                    b"GPS_BAUD AUTO\n",
+                    b"GPS_SCAN\n",
+                    b"GPS_PINSCAN\n",
+                    b"GPS_SWAP\n",
+                    b"GPS_RAW\n",
+                    b"GPS_INIT_UBX\n",
+                ],
+            )
 
             for bad_cmd in ("GPS_BAUD 12345", "RM_RF", "SIK_APPLY_433_OPT"):
                 with self.assertRaises(urllib.error.HTTPError) as bad_ctx:
                     post_cmd(bad_cmd)
                 self.assertEqual(bad_ctx.exception.code, 400)
+                err_payload = json.loads(bad_ctx.exception.read().decode("utf-8"))
+                self.assertIn("error", err_payload)
+
+            with self.assertRaises(urllib.error.HTTPError) as not_found_ctx:
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/nonexistent_route", timeout=5):
+                    pass
+            self.assertEqual(not_found_ctx.exception.code, 404)
+            self.assertEqual(not_found_ctx.exception.headers.get("Content-Type"), "application/json; charset=utf-8")
+            self.assertIn("error", json.loads(not_found_ctx.exception.read().decode("utf-8")))
 
             app.capture.stop()
         finally:

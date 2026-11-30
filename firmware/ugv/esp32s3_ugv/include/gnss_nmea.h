@@ -104,6 +104,7 @@ public:
         ubxCkA_ = 0;
         ubxCkB_ = 0;
         ubxTextLen_ = 0;
+        rawSampleLen_ = 0;
     }
 
     /**
@@ -120,6 +121,9 @@ public:
      */
     void feed(char ch, uint32_t nowMs) {
         rxBytes_++;
+        if (rawSampleLen_ < RAW_SAMPLE_MAX) {
+            rawSample_[rawSampleLen_++] = static_cast<uint8_t>(ch);
+        }
         if (feedUbxByte(static_cast<uint8_t>(ch), nowMs)) {
             return;
         }
@@ -381,9 +385,54 @@ public:
         return hasSentence_ ? static_cast<uint32_t>(nowMs - lastSentenceMs_) : 0UL;
     }
 
+    size_t rawSampleLen() const {
+        return rawSampleLen_;
+    }
+
+    void formatRawSampleHex(char* out, size_t outSize) const {
+        if (out == nullptr || outSize == 0U) {
+            return;
+        }
+        if (rawSampleLen_ == 0U) {
+            snprintf(out, outSize, "NONE");
+            return;
+        }
+        size_t pos = 0U;
+        for (size_t i = 0U; i < rawSampleLen_ && pos + 3U < outSize; i++) {
+            const int n = snprintf(
+                out + pos,
+                outSize - pos,
+                i == 0U ? "%02X" : " %02X",
+                static_cast<unsigned>(rawSample_[i])
+            );
+            if (n <= 0) {
+                break;
+            }
+            pos += static_cast<size_t>(n);
+        }
+        out[pos < outSize ? pos : (outSize - 1U)] = '\0';
+    }
+
+    void formatRawSampleAscii(char* out, size_t outSize) const {
+        if (out == nullptr || outSize == 0U) {
+            return;
+        }
+        if (rawSampleLen_ == 0U) {
+            snprintf(out, outSize, "NONE");
+            return;
+        }
+        size_t i = 0U;
+        for (; i < rawSampleLen_ && i + 1U < outSize; i++) {
+            const uint8_t b = rawSample_[i];
+            out[i] = (b >= 32U && b <= 126U) ? static_cast<char>(b) : '.';
+        }
+        out[i] = '\0';
+    }
+
 private:
     static constexpr size_t MAX_LINE_BYTES = 120U;
     static constexpr size_t MAX_FIELDS = 24U;
+    static constexpr size_t RAW_SAMPLE_MAX = 32U;
     static constexpr float KNOTS_TO_M_S = 0.514444f;
     static constexpr uint32_t UTC_FRESH_TIMEOUT_MS = 10000UL;
     static constexpr uint64_t MIN_VALID_UNIX_MS = 1577836800000ULL;
@@ -394,6 +443,8 @@ private:
     size_t lineLen_ = 0;
     bool collecting_ = false;
     bool lineOverflowed_ = false;
+    uint8_t rawSample_[RAW_SAMPLE_MAX] = {0};
+    size_t rawSampleLen_ = 0;
 
     uint64_t rxBytes_ = 0;
     uint32_t sentencesOk_ = 0;

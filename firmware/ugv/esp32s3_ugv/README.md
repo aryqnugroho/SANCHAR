@@ -18,10 +18,12 @@ Firmware ini mendukung modul GPS standar NMEA (NEO-6M / NEO-M8N) maupun modul GP
 
 ### Perintah Cepat via USB Serial (`115200` baud, `\n`), BLE NUS, atau Dashboard Live
 
-- `GPS_DIAG` — Cek baud rate aktif, mode (`AUTO`/`MANUAL`), protokol terdeteksi (`NMEA`/`UBX`/`NMEA+UBX`), jumlah byte RX, dan error checksum.
+- `GPS_DIAG` — Cek baud rate aktif, mode (`AUTO`/`MANUAL`), protokol terdeteksi (`NMEA`/`UBX`/`NMEA+UBX`), jumlah byte RX, `raw_hex`, dan error checksum.
 - `GPS_BAUD AUTO` — Aktifkan pemindaian baud otomatis (`9600, 38400, 57600, 115200, 19200, 4800, 230400`) dan simpan ke NVS.
 - `GPS_BAUD <rate>` — Setel baud manual ke salah satu nilai `4800`, `9600`, `19200`, `38400`, `57600`, `115200`, `230400` dan simpan ke NVS.
 - `GPS_SCAN` — Paksa pemindaian ulang seluruh kandidat baud rate saat itu juga.
+- `GPS_PINSCAN` — Pindai kondisi elektrik (`HIGH`/`LOW`/`FLOAT`) dan pulsa pada `GPIO16`/`GPIO15` serta pin cadangan; otomatis menukar RX/TX jika sinyal aktif ada di `GPIO15`.
+- `GPS_SWAP` / `GPS_RAW` / `GPS_INIT_UBX` — Tukar pin RX/TX (`GPIO16<->GPIO15`), dump hex mentah UART2, atau kirim aktivasi RAM-only `UBX-NAV-PVT/DOP` + NMEA tanpa menulis EEPROM GPS.
 
 ### Mengubah Default Baud Rate saat Compile (Opsional)
 

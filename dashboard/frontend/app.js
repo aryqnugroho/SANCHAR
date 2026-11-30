@@ -112,9 +112,24 @@ function resetFilters() {S.filters={};S.filterDraft={from:'',to:''};}
 
 async function api(path, options={}) {
   const result=await fetch(path,{...options,headers:{...(options.body && typeof options.body==='string'?{'Content-Type':'application/json'}:{}),...options.headers}});
-  const content=await result.json();
-  if (!result.ok) throw new Error(content.error || `Permintaan gagal (${result.status})`);
-  return content;
+  const raw=await result.text();
+  let content=null;
+  if (raw) {
+    try { content=JSON.parse(raw); }
+    catch {
+      if (result.status===404 && path==='/api/live/command') {
+        throw new Error('Endpoint /api/live/command belum aktif — restart python dashboard/run_dashboard.py.');
+      }
+      throw new Error(`Respons server bukan JSON valid (HTTP ${result.status}). Pastikan run_dashboard.py versi terbaru aktif.`);
+    }
+  }
+  if (!result.ok) {
+    if (result.status===404 && path==='/api/live/command') {
+      throw new Error('Endpoint /api/live/command belum aktif — restart python dashboard/run_dashboard.py.');
+    }
+    throw new Error(content?.error || `Permintaan gagal (${result.status})`);
+  }
+  return content ?? {};
 }
 const params = extra => new URLSearchParams({...S.filters,...extra}).toString();
 function syncUrl() { history.replaceState(null,'',`#${S.view}?${new URLSearchParams({...S.filters,...(S.id?{session:S.id}:{})})}`); }
@@ -1054,9 +1069,11 @@ GPS_SCAN</pre>
           <tr><td><code>SIK_PAUSE</code></td><td>UGV</td><td>Menjeda pengiriman frame SiK dari UGV selama <code>10 detik</code> untuk pengujian diagnostik atau inspeksi kabel tanpa banjir data.</td></tr>
           <tr><td><code>SIK_APPLY_433_OPT</code></td><td>UGV</td><td>Menerapkan profil optimal 433 MHz (<code>ATS10=20</code>, <code>ATS15=131</code>, <code>AT&amp;W</code>, <code>ATZ</code>) lalu memverifikasi ulang lewat <code>ATI5</code>.</td></tr>
           <tr><td><code>SIK_PINSCAN</code></td><td>UAV-01</td><td>Memindai pin GPIO aman secara pasif (mode <code>INPUT</code>) dan mengendus sinyal UART RX untuk memastikan kabel TX radio SiK terhubung ke <code>GPIO16 (RX2)</code> atau <code>GPIO18 (D18)</code>.</td></tr>
-          <tr><td><code>GPS_DIAG</code></td><td>UGV</td><td>Menampilkan ringkasan diagnostik receiver GNSS (baud aktif, mode <code>AUTO/MANUAL</code>, protokol <code>NMEA/UBX</code>, byte RX, checksum error, tipe fix, satelit, HDOP).</td></tr>
+          <tr><td><code>GPS_DIAG</code></td><td>UGV</td><td>Menampilkan ringkasan diagnostik receiver GNSS (baud aktif, mode <code>AUTO/MANUAL</code>, protokol <code>NMEA/UBX</code>, byte RX, <code>raw_hex</code>, checksum error, tipe fix, satelit, HDOP).</td></tr>
           <tr><td><code>GPS_BAUD &lt;rate|AUTO&gt;</code></td><td>UGV</td><td>Mengganti baud rate <code>UART2</code> GPS secara langsung (<code>4800</code>, <code>9600</code>, <code>19200</code>, <code>38400</code>, <code>57600</code>, <code>115200</code>, <code>230400</code>, atau <code>AUTO</code>) dan menyimpannya ke NVS.</td></tr>
           <tr><td><code>GPS_SCAN</code></td><td>UGV</td><td>Memicu pemindaian ulang seluruh kandidat baud rate GPS (<code>4800–230400</code>) seketika tanpa reboot UGV.</td></tr>
+          <tr><td><code>GPS_PINSCAN</code></td><td>UGV</td><td>Memindai level elektrik (<code>HIGH/LOW/FLOAT</code>) &amp; transisi pulsa pada <code>GPIO16/GPIO15</code> serta pin cadangan; otomatis menukar RX/TX jika sinyal aktif terdeteksi di <code>GPIO15</code>.</td></tr>
+          <tr><td><code>GPS_SWAP</code> / <code>GPS_RAW</code> / <code>GPS_INIT_UBX</code></td><td>UGV</td><td>Menukar pin <code>RX/TX UART2</code> (<code>GPIO16&harr;GPIO15</code>), menangkap dump heksadesimal 128 B mentah, atau mengirim aktivasi sementara (<em>RAM-only</em>, EEPROM tidak diubah) <code>UBX-NAV-PVT/DOP</code> + NMEA.</td></tr>
         </tbody>
       </table></div>
       <div class="docs-callout amber"><strong>Catatan Perangkat Keras USB Serial (CH9102 vs CH343)</strong>Jangan mencolokkan USB langsung ke modul radio SiK ketika pin UART-nya sedang terhubung ke ESP32. Pada board UAV dengan chip <strong>CH9102</strong>, setelah <em>flashing</em> mungkin dibutuhkan pulsa reset RTS singkat (<code>dtr=False, rts=True &rarr; 150 ms &rarr; rts=False</code>) agar ESP32 mulai memancarkan stream <code>UAV_JSON:</code>; sedangkan chip <strong>CH343</strong> pada ESP32-S3 UGV dapat dibuka tanpa memicu reset.</div>`
@@ -1334,7 +1351,9 @@ function buildGpsBaudModalHtml(gpsHw) {
       <select id="gps-baud-select">${opts.map(([v,lbl])=>`<option value="${v}" ${curSelected===v?'selected':''}>${lbl}</option>`).join('')}</select>
     </label>
     <div class="pin-presets">
-      <button type="button" class="btn small" data-action="gps-scan-now">${icon('refresh')}<span>Scan Auto-Baud Sekarang</span></button>
+      <button type="button" class="btn small" data-action="gps-scan-now">${icon('refresh')}<span>Scan Auto-Baud</span></button>
+      <button type="button" class="btn small" data-action="gps-pinscan-now">${icon('signal')}<span>Pindai Pin (GPS_PINSCAN)</span></button>
+      <button type="button" class="btn small" data-action="gps-swap-now">${icon('link')}<span>Tukar TX/RX (GPS_SWAP)</span></button>
       <button type="button" class="btn small" data-action="gps-diag-now">${icon('info')}<span>Kirim GPS_DIAG</span></button>
     </div>`;
 }
@@ -1685,6 +1704,22 @@ document.addEventListener('click',async event=>{
         target.disabled=false;
         break;
       }
+      case 'gps-pinscan-now':{
+        target.disabled=true;
+        await api('/api/live/command',{method:'POST',body:JSON.stringify({command:'GPS_PINSCAN'})});
+        toast('Perintah GPS_PINSCAN dikirim ke UGV (memeriksa GPIO16/GPIO15 & auto-swap).');
+        target.disabled=false;
+        await refresh({sessions:false});
+        break;
+      }
+      case 'gps-swap-now':{
+        target.disabled=true;
+        await api('/api/live/command',{method:'POST',body:JSON.stringify({command:'GPS_SWAP'})});
+        toast('Perintah GPS_SWAP dikirim ke UGV (RX/TX UART2 ditukar).');
+        target.disabled=false;
+        await refresh({sessions:false});
+        break;
+      }
       case 'save-map-pins':{
         const pins={};
         for(const row of document.querySelectorAll('[data-pin-row]')){
@@ -1809,7 +1844,9 @@ refreshPorts({silent:true});
 const events=new EventSource('/api/events');
 let previousSignature='';
 events.addEventListener('update',event=>{
-  const update=JSON.parse(event.data),signature=JSON.stringify(update);S.live=update.live;
+  let update;
+  try { update=JSON.parse(event.data); } catch { return; }
+  const signature=JSON.stringify(update);S.live=update.live;
   if(signature===previousSignature)return;
   previousSignature=signature;
   if(S.live.session_id)S.sessions=S.sessions.map(s=>s.id===S.live.session_id?{...s,status:S.live.status,

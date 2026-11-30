@@ -202,7 +202,10 @@ class ArchiveWriter:
 
 class CaptureService:
     SUPPORTED_GPS_BAUDS = {4800, 9600, 19200, 38400, 57600, 115200, 230400}
-    ALLOWED_COMMANDS = {"GPS_DIAG", "GPS_SCAN", "GPS_BAUD", "GPS_BAUD AUTO", "SIK_DIAG", "SIK_PAUSE", "BLE_STATUS"}
+    ALLOWED_COMMANDS = {
+        "GPS_DIAG", "GPS_SCAN", "GPS_PINSCAN", "GPS_SWAP", "GPS_RAW", "GPS_INIT_UBX",
+        "GPS_BAUD", "GPS_BAUD AUTO", "SIK_DIAG", "SIK_PAUSE", "BLE_STATUS",
+    }
 
     def __init__(self, store, serial_factory=None, port_provider=None, ble_factory=None, ble_scanner=None):
         self.store, self.settings = store, store.settings

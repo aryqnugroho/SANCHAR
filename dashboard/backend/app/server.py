@@ -321,6 +321,12 @@ def make_handler(application):
             if self.command != "HEAD":
                 self.wfile.write(body)
 
+        def send_error(self, code, message=None, explain=None):
+            if str(getattr(self, "path", "")).startswith("/api/"):
+                detail = str(message or explain or f"HTTP {code}").strip()
+                return self.respond({"error": detail, "status": code}, status=code)
+            return super().send_error(code, message, explain)
+
         def body_json(self):
             size = int(self.headers.get("Content-Length", 0))
             if size > 65536 or size < 0:

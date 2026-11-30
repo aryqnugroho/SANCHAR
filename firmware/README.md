@@ -80,13 +80,17 @@ Pastikan mode berada pada `AUTO` (bawaan firmware). Saat byte mulai masuk di `UA
 Kirim perintah berikut (diakhiri baris baru `\n`) melalui Serial Monitor `COM31` (`115200 baud`) atau karakteristik BLE NUS RX:
 
 ```text
-GPS_DIAG          # Tampilkan status baud aktif, mode (AUTO/MANUAL), protokol (NMEA/UBX), byte RX, & error
+GPS_DIAG          # Tampilkan status baud aktif, mode (AUTO/MANUAL), protokol (NMEA/UBX), byte RX, raw_hex, & error
 GPS_BAUD 38400    # Paksa mode MANUAL pada 38400 baud dan simpan ke NVS
 GPS_BAUD 57600    # Paksa mode MANUAL pada 57600 baud dan simpan ke NVS
 GPS_BAUD 115200   # Paksa mode MANUAL pada 115200 baud dan simpan ke NVS
 GPS_BAUD 9600     # Kembalikan ke 9600 baud MANUAL
 GPS_BAUD AUTO     # Aktifkan kembali mode Auto-Baud otomatis (tersimpan di NVS)
 GPS_SCAN          # Paksa scan ulang semua kandidat baud rate sekarang juga
+GPS_PINSCAN       # Pindai level elektrik (HIGH/LOW/FLOAT) & pulsa GPIO16/15 + pin cadangan; auto-swap jika TX/RX terbalik
+GPS_SWAP          # Tukar manual pin RX/TX UART2 (GPIO16 <-> GPIO15) dan simpan ke NVS
+GPS_RAW           # Tangkap hingga 128 B mentah (hex & ASCII) langsung dari UART2 selama 1,5 detik
+GPS_INIT_UBX      # Kirim aktivasi RAM-only (EEPROM modul tidak diubah) untuk UBX-NAV-PVT/DOP & NMEA GGA/RMC/GSA
 ```
 
 Contoh cepat mengirim perintah lewat PowerShell/Python ke `COM31` (pastikan Dashboard tidak sedang membuka `COM31`):
