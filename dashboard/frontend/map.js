@@ -68,6 +68,7 @@ const M = {
   renderedInspectorKey: null,
   pickTarget: null,
   offlineTilesSeen: false,
+  tileEpoch: 0,
   summary: null,
   callbacks: {},
   redraw: null,
@@ -196,23 +197,27 @@ function fetchTile(provider, z, x, y, onReady) {
           entry.state = 'ready';
           entry.img = img;
           entry.url = url;
+          M.tileEpoch += 1;
           onReady();
         };
         img.onerror = () => {
           URL.revokeObjectURL(url);
           entry.state = 'offline';
+          M.tileEpoch += 1;
           onReady();
         };
         img.src = url;
       } else {
         entry.state = 'offline';
         M.offlineTilesSeen = true;
+        M.tileEpoch += 1;
         onReady();
       }
     })
     .catch(() => {
       entry.state = 'offline';
       M.offlineTilesSeen = true;
+      M.tileEpoch += 1;
       onReady();
     });
   return entry;
@@ -281,7 +286,8 @@ export function renderMapPanel(summary) {
         <select id="map-provider" class="map-provider-select" aria-label="Pilih sumber peta">
           ${MAP_PROVIDERS.map(p => `<option value="${p.id}" ${M.provider === p.id ? 'selected' : ''}>${esc(p.label)}</option>`).join('')}
         </select>
-        <button class="btn small" data-action="map-pin-modal">Manage Pins</button>
+        <button type="button" class="btn small" data-action="load-default-node-pins">Muat Pin Node</button>
+        <button type="button" class="btn small" data-action="map-pin-modal">Manage Pins</button>
       </div>
     </div>
     <div class="map-layout">
@@ -567,62 +573,66 @@ export function mountMaps(summary, callbacks = {}) {
 
     const canvas = stage.querySelector('.map-canvas');
     if (canvas) {
-      if (canvas.width !== Math.round(width * dpr) || canvas.height !== Math.round(height * dpr)) {
-        canvas.width = Math.round(width * dpr);
-        canvas.height = Math.round(height * dpr);
-      }
-      const ctx = canvas.getContext('2d');
-      ctx.save();
-      ctx.scale(dpr, dpr);
-      ctx.fillStyle = M.provider === 'esri_sat' ? '#1c2329' : (isDark ? '#16181a' : '#f1f1ed');
-      ctx.fillRect(0, 0, width, height);
+      const canvasKey = `${width}x${height}@${dpr}:${isDark ? 'd' : 'l'}:${M.provider}:${M.zoom}:${M.lat.toFixed(7)}:${M.lon.toFixed(7)}:${M.tileEpoch}`;
+      if (canvas.__sancharKey !== canvasKey) {
+        if (canvas.width !== Math.round(width * dpr) || canvas.height !== Math.round(height * dpr)) {
+          canvas.width = Math.round(width * dpr);
+          canvas.height = Math.round(height * dpr);
+        }
+        const ctx = canvas.getContext('2d');
+        ctx.save();
+        ctx.scale(dpr, dpr);
+        ctx.fillStyle = M.provider === 'esri_sat' ? '#1c2329' : (isDark ? '#16181a' : '#f1f1ed');
+        ctx.fillRect(0, 0, width, height);
 
-      const cx = lonToWorldX(M.lon, M.zoom);
-      const cy = latToWorldY(M.lat, M.zoom);
-      const topLeftX = cx - width / 2;
-      const topLeftY = cy - height / 2;
-      const startTx = Math.floor(topLeftX / TILE_SIZE);
-      const endTx = Math.floor((topLeftX + width) / TILE_SIZE);
-      const startTy = Math.floor(topLeftY / TILE_SIZE);
-      const endTy = Math.floor((topLeftY + height) / TILE_SIZE);
+        const cx = lonToWorldX(M.lon, M.zoom);
+        const cy = latToWorldY(M.lat, M.zoom);
+        const topLeftX = cx - width / 2;
+        const topLeftY = cy - height / 2;
+        const startTx = Math.floor(topLeftX / TILE_SIZE);
+        const endTx = Math.floor((topLeftX + width) / TILE_SIZE);
+        const startTy = Math.floor(topLeftY / TILE_SIZE);
+        const endTy = Math.floor((topLeftY + height) / TILE_SIZE);
 
-      const provMeta = MAP_PROVIDERS.find(p => p.id === M.provider) || MAP_PROVIDERS[0];
-      const fetchZ = Math.min(M.zoom, provMeta.maxNativeZoom || 19);
-      const overScale = Math.pow(2, M.zoom - fetchZ);
+        const provMeta = MAP_PROVIDERS.find(p => p.id === M.provider) || MAP_PROVIDERS[0];
+        const fetchZ = Math.min(M.zoom, provMeta.maxNativeZoom || 19);
+        const overScale = Math.pow(2, M.zoom - fetchZ);
 
-      for (let ty = startTy; ty <= endTy; ty++) {
-        for (let tx = startTx; tx <= endTx; tx++) {
-          const px = Math.floor(tx * TILE_SIZE - topLeftX);
-          const py = Math.floor(ty * TILE_SIZE - topLeftY);
-          if (M.provider === 'offline_grid') {
-            drawGridTile(ctx, px, py, TILE_SIZE, M.provider);
-            continue;
-          }
-          if (overScale === 1) {
-            const tile = fetchTile(M.provider, M.zoom, tx, ty, () => M.redraw?.());
-            if (tile.state === 'ready' && tile.img) {
-              ctx.drawImage(tile.img, px, py, TILE_SIZE, TILE_SIZE);
-            } else {
+        for (let ty = startTy; ty <= endTy; ty++) {
+          for (let tx = startTx; tx <= endTx; tx++) {
+            const px = Math.floor(tx * TILE_SIZE - topLeftX);
+            const py = Math.floor(ty * TILE_SIZE - topLeftY);
+            if (M.provider === 'offline_grid') {
               drawGridTile(ctx, px, py, TILE_SIZE, M.provider);
+              continue;
             }
-          } else {
-            const ntx = Math.floor(tx / overScale);
-            const nty = Math.floor(ty / overScale);
-            const tile = fetchTile(M.provider, fetchZ, ntx, nty, () => M.redraw?.());
-            if (tile.state === 'ready' && tile.img) {
-              const subTx = tx - ntx * overScale;
-              const subTy = ty - nty * overScale;
-              const srcW = tile.img.width / overScale;
-              const srcH = tile.img.height / overScale;
-              ctx.imageSmoothingEnabled = true;
-              ctx.drawImage(tile.img, subTx * srcW, subTy * srcH, srcW, srcH, px, py, TILE_SIZE, TILE_SIZE);
+            if (overScale === 1) {
+              const tile = fetchTile(M.provider, M.zoom, tx, ty, () => M.redraw?.());
+              if (tile.state === 'ready' && tile.img) {
+                ctx.drawImage(tile.img, px, py, TILE_SIZE, TILE_SIZE);
+              } else {
+                drawGridTile(ctx, px, py, TILE_SIZE, M.provider);
+              }
             } else {
-              drawGridTile(ctx, px, py, TILE_SIZE, M.provider);
+              const ntx = Math.floor(tx / overScale);
+              const nty = Math.floor(ty / overScale);
+              const tile = fetchTile(M.provider, fetchZ, ntx, nty, () => M.redraw?.());
+              if (tile.state === 'ready' && tile.img) {
+                const subTx = tx - ntx * overScale;
+                const subTy = ty - nty * overScale;
+                const srcW = tile.img.width / overScale;
+                const srcH = tile.img.height / overScale;
+                ctx.imageSmoothingEnabled = true;
+                ctx.drawImage(tile.img, subTx * srcW, subTy * srcH, srcW, srcH, px, py, TILE_SIZE, TILE_SIZE);
+              } else {
+                drawGridTile(ctx, px, py, TILE_SIZE, M.provider);
+              }
             }
           }
         }
+        ctx.restore();
+        canvas.__sancharKey = canvasKey;
       }
-      ctx.restore();
     }
 
     const activeDevices = resolveDevices(M.summary);
@@ -786,10 +796,39 @@ export function cancelPickOnMap() {
   M.redraw?.();
 }
 
-export function buildPinModalHtml(summary, focusKey = null) {
+export function buildPinModalHtml(summary, focusKey = null, savedPins = null) {
   const devices = resolveDevices(summary);
   const pins = summary?.spatial?.manual_pins || {};
-  return `<p>Atur koordinat referensi lapangan (WGS84 desimal) untuk simulasi peta sebelum modul GPS fisik terpasang. Seluruh titik dari form ini diberi label eksplisit <strong>USER PROVIDED</strong> dan tersimpan pada metadata sesi.</p>
+  const defaultPins = savedPins?.default_pins || {};
+  const presets = savedPins?.presets || {};
+  const recentSessions = savedPins?.recent_sessions || [];
+  const autoApply = savedPins?.auto_apply_nodes !== false;
+  const defaultNodeCount = Object.keys(defaultPins).filter(k => k.startsWith('node_')).length;
+  const presetEntries = Object.entries(presets);
+  const sourceOptions = [
+    `<option value="default">${defaultNodeCount ? `Pin Node Default Tersimpan (${defaultNodeCount} node)` : 'Pin Node Default Tersimpan (kosong)'}</option>`,
+    presetEntries.length
+      ? `<optgroup label="Preset Lokasi Tersimpan">${presetEntries.map(([pname, pval]) => `<option value="preset:${esc(pname)}">${esc(pname)} (${Object.keys(pval?.pins || {}).length} pin)</option>`).join('')}</optgroup>`
+      : '',
+    recentSessions.length
+      ? `<optgroup label="Salin dari Sesi Sebelumnya">${recentSessions.map(s => `<option value="session:${esc(s.id)}">${esc(s.name)} (${fmt(s.node_pin_count, 0)} node / ${fmt(s.total_pin_count, 0)} pin)</option>`).join('')}</optgroup>`
+      : '',
+  ].join('');
+  return `<p>Atur koordinat referensi lapangan (WGS84 desimal) sebelum modul GPS fisik terpasang. Pin <strong>Node 1–3</strong> otomatis disinkronkan ke memori aplikasi agar langsung tersedia saat sesi pengujian baru dimulai, dan tetap diberi label eksplisit <strong>USER PROVIDED</strong>.</p>
+    <div class="pin-reuse-bar">
+      <label class="pin-auto-toggle">
+        <input type="checkbox" id="pin-auto-apply-nodes" ${autoApply ? 'checked' : ''}>
+        <span>Otomatis muat pin Node (1–3) tersimpan saat sesi live baru dimulai</span>
+      </label>
+      <div class="pin-reuse-controls">
+        <select id="pin-reuse-source" aria-label="Pilih sumber pin tersimpan">${sourceOptions}</select>
+        <button type="button" class="btn small primary" data-pin-reuse="nodes">Muat Node Saja</button>
+        <button type="button" class="btn small" data-pin-reuse="all">Muat Semua Pin</button>
+        <input type="text" id="pin-preset-name" maxlength="60" placeholder="Nama preset baru..." aria-label="Nama preset lokasi baru">
+        <button type="button" class="btn small" data-action="save-pin-preset">Simpan Preset</button>
+        <button type="button" class="btn small danger" id="btn-delete-pin-preset" data-action="delete-pin-preset" disabled>Hapus Preset</button>
+      </div>
+    </div>
     <div class="pin-presets">
       <button type="button" class="btn small" data-pin-preset="campus">Contoh Cluster (Bandung)</button>
       <button type="button" class="btn small danger" data-pin-preset="clear">Hapus Semua Pin</button>

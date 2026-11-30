@@ -1,5 +1,6 @@
 """Loopback-only HTTP API and static client, using the Python standard library."""
 import csv
+import gzip
 import html
 import io
 import json
@@ -20,7 +21,7 @@ from .analysis import summarize
 from .capture import CaptureService
 from .config import Settings
 from .importers import ImportService
-from .store import Store
+from .store import Store, filter_node_pins, sanitize_map_pins
 
 MAP_TILE_PROVIDERS = {
     "osm": "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
@@ -71,42 +72,14 @@ def _fetch_map_tile(settings, provider, z, x, y):
         return None, None, "OFFLINE"
 
 
-def _sanitize_map_pins(raw):
-    if raw is None:
-        return {}
-    if not isinstance(raw, dict):
-        raise ValueError("map_pins harus berupa objek.")
-    if len(raw) > 32:
-        raise ValueError("Jumlah pin manual melebihi batas (32).")
-    cleaned = {}
-    for key, item in raw.items():
-        if not re.fullmatch(r"(node_[1-9]\d*|(ugv|uav)_[A-Za-z0-9][A-Za-z0-9_-]{0,31})", str(key)):
-            raise ValueError(f"Kunci perangkat pin tidak valid: {key}")
-        if item is None:
-            continue
-        if not isinstance(item, dict):
-            raise ValueError(f"Data pin {key} harus berupa objek.")
-        try:
-            lat = float(item.get("lat"))
-            lon = float(item.get("lon"))
-        except (TypeError, ValueError):
-            raise ValueError(f"Koordinat lat/lon {key} harus berupa angka.")
-        if not (math.isfinite(lat) and math.isfinite(lon) and -90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0):
-            raise ValueError(f"Koordinat lat/lon {key} di luar rentang bumi.")
-        cleaned[str(key)] = {
-            "lat": round(lat, 7),
-            "lon": round(lon, 7),
-            "note": str(item.get("note") or "")[:120],
-            "source": "USER PROVIDED",
-        }
-    return cleaned
+_sanitize_map_pins = sanitize_map_pins
 
 
 class ConflictError(RuntimeError):
     """Raised when a session cannot be deleted while live capture is active."""
 
 
-def is_deletable_session_dir(settings, source_path):
+def is_deletable_session_dir(settings, source_path, roots=None):
     """Allow permanent disk deletion only for strict subdirectories of managed capture/import roots."""
     if not source_path:
         return False
@@ -119,7 +92,8 @@ def is_deletable_session_dir(settings, source_path):
         return False
     if not target.is_dir():
         return False
-    roots = (settings.results.resolve(), (settings.data / "imports").resolve())
+    if roots is None:
+        roots = (settings.results.resolve(), (settings.data / "imports").resolve())
     return any(target != root and target.is_relative_to(root) for root in roots)
 
 
@@ -135,7 +109,7 @@ class Application:
         self.cache = OrderedDict()
         self.cache_lock = threading.Lock()
 
-    def summary(self, sid, filters):
+    def _summary_entry(self, sid, filters):
         revision = self.store.session(sid)["revision"]
         key = (sid, revision, json.dumps(filters, sort_keys=True))
         with self.cache_lock:
@@ -143,11 +117,56 @@ class Application:
                 self.cache.move_to_end(key)
                 return self.cache[key]
         result = summarize(self.store, sid, filters)
+        encoded = json.dumps(redact(result), ensure_ascii=False, allow_nan=False).encode()
+        entry = {"summary": result, "json": encoded, "gzip": None}
         with self.cache_lock:
-            self.cache[key] = result
+            self.cache[key] = entry
             while len(self.cache) > 12:
                 self.cache.popitem(last=False)
-        return result
+        return entry
+
+    def summary(self, sid, filters):
+        return self._summary_entry(sid, filters)["summary"]
+
+    def summary_payload(self, sid, filters, accept_gzip=False):
+        entry = self._summary_entry(sid, filters)
+        if accept_gzip and len(entry["json"]) >= 1024:
+            if entry["gzip"] is None:
+                compressed = gzip.compress(entry["json"], compresslevel=5)
+                with self.cache_lock:
+                    if entry["gzip"] is None:
+                        entry["gzip"] = compressed
+            return entry["gzip"], True
+        return entry["json"], False
+
+    def get_saved_map_pins(self):
+        profiles = self.store.get_saved_map_pin_profiles()
+        recent = []
+        for item in self.store.sessions_with_map_pins(limit=12):
+            pins = item["map_pins"]
+            recent.append({
+                "id": item["id"],
+                "name": item["name"],
+                "captured_at": item["captured_at"],
+                "node_pin_count": sum(1 for k in pins if k.startswith("node_")),
+                "total_pin_count": len(pins),
+                "map_pins": pins,
+            })
+        return {
+            "auto_apply_nodes": profiles["auto_apply_nodes"],
+            "default_pins": profiles["default_pins"],
+            "presets": profiles["presets"],
+            "recent_sessions": recent,
+        }
+
+    def update_saved_map_pins(self, data):
+        self.store.update_saved_map_pin_profiles(
+            auto_apply_nodes=data["auto_apply_nodes"] if "auto_apply_nodes" in data else None,
+            default_pins=data["default_pins"] if "default_pins" in data else None,
+            save_preset=data["save_preset"] if "save_preset" in data else None,
+            delete_preset=data["delete_preset"] if "delete_preset" in data else None,
+        )
+        return self.get_saved_map_pins()
 
     def delete_session(self, sid, delete_files=False):
         session = self.store.session(sid)
@@ -303,11 +322,23 @@ def make_handler(application):
                 return
             super().log_message(fmt, *args)
 
-        def respond(self, body, status=200, content_type="application/json; charset=utf-8", headers=None):
+        def _accepts_gzip(self):
+            return "gzip" in (self.headers.get("Accept-Encoding") or "").lower()
+
+        def respond(self, body, status=200, content_type="application/json; charset=utf-8", headers=None, precompressed=False):
+            extra_headers = dict(headers or {})
             if isinstance(body, (dict, list)):
                 body = json.dumps(redact(body), ensure_ascii=False, allow_nan=False).encode()
             elif isinstance(body, str):
                 body = body.encode()
+            is_compressible = content_type.startswith(("application/json", "application/javascript", "text/javascript", "image/svg+xml", "text/"))
+            if precompressed:
+                extra_headers.setdefault("Content-Encoding", "gzip")
+                extra_headers.setdefault("Vary", "Accept-Encoding")
+            elif is_compressible and len(body) >= 1024 and self._accepts_gzip():
+                body = gzip.compress(body, compresslevel=5)
+                extra_headers["Content-Encoding"] = "gzip"
+                extra_headers["Vary"] = "Accept-Encoding"
             self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
@@ -315,7 +346,7 @@ def make_handler(application):
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("X-Frame-Options", "DENY")
             self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'")
-            for key, value in (headers or {}).items():
+            for key, value in extra_headers.items():
                 self.send_header(key, value)
             self.end_headers()
             if self.command != "HEAD":
@@ -353,10 +384,16 @@ def make_handler(application):
                     return self.events()
                 if path == "/api/sessions" and self.command == "GET":
                     sessions = app.store.sessions()
+                    refcounts = app.store.source_path_refcounts()
+                    roots = (app.settings.results.resolve(), (app.settings.data / "imports").resolve())
                     for item in sessions:
                         sp = item.get("source_path")
-                        item["can_delete_files"] = is_deletable_session_dir(app.settings, sp) and app.store.source_path_refcount(sp, exclude_session_id=item["id"]) == 0
+                        item["can_delete_files"] = is_deletable_session_dir(app.settings, sp, roots=roots) and refcounts.get(sp, 0) <= 1
                     return self.respond(sessions)
+                if path == "/api/map/pins/saved" and self.command == "GET":
+                    return self.respond(app.get_saved_map_pins())
+                if path == "/api/map/pins/saved" and self.command == "PUT":
+                    return self.respond(app.update_saved_map_pins(self.body_json()))
                 if path == "/api/serial/ports" and self.command == "GET":
                     return self.respond(app.capture.ports())
                 if path == "/api/ble/devices" and self.command == "GET":
@@ -410,7 +447,10 @@ def make_handler(application):
                             metadata["user_notes"] = str(data.get("notes") or "")[:5000]
                             metadata["notes_origin"] = "USER PROVIDED"
                         if "map_pins" in data:
-                            metadata["map_pins"] = _sanitize_map_pins(data.get("map_pins"))
+                            sanitized_pins = sanitize_map_pins(data.get("map_pins"))
+                            metadata["map_pins"] = sanitized_pins
+                            if filter_node_pins(sanitized_pins):
+                                app.store.sync_default_node_pins(sanitized_pins)
                         app.store.update_session(sid, name=name, metadata=metadata)
                         return self.respond(app.store.session(sid))
                     if self.command == "DELETE" and operation is None:
@@ -427,7 +467,10 @@ def make_handler(application):
                             return self.respond(app.store.records(sid, query, offset, limit))
                         if operation == "export":
                             return self.export(sid, query)
-                        return self.respond(app.summary(sid, query) if operation == "analysis" else session)
+                        if operation == "analysis":
+                            payload, is_gz = app.summary_payload(sid, query, accept_gzip=self._accepts_gzip())
+                            return self.respond(payload, precompressed=is_gz)
+                        return self.respond(session)
                 match = re.fullmatch(r"/api/map/tile/([a-z_]+)/(\d{1,2})/(\d+)/(\d+)\.png", path)
                 if match and self.command in {"GET", "HEAD"}:
                     provider, z, x, y = match[1], int(match[2]), int(match[3]), int(match[4])
@@ -470,8 +513,8 @@ def make_handler(application):
             try:
                 while not app.stopped.is_set():
                     live = app.capture.status()
-                    sessions = app.store.sessions()
-                    current = json.dumps({"live": live, "sessions": [{"id": s["id"], "revision": s["revision"]} for s in sessions]}, sort_keys=True)
+                    sessions = app.store.session_revisions()
+                    current = json.dumps({"live": live, "sessions": sessions}, sort_keys=True)
                     if current != previous:
                         self.wfile.write(("event: update\ndata: " + current + "\n\n").encode())
                         previous = current

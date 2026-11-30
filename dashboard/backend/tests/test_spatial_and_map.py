@@ -1,3 +1,4 @@
+import gzip
 import json
 import tempfile
 import threading
@@ -9,6 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from dashboard.backend.app.analysis import haversine_m, summarize
+from dashboard.backend.app.capture import CaptureService
 from dashboard.backend.app.config import Settings
 from dashboard.backend.app.importers import ImportService
 from dashboard.backend.app.parsers import normalize
@@ -504,3 +506,132 @@ class SpatialAndMapTest(unittest.TestCase):
         self.assertLess(n1["series"]["rssi"][0][0], 1.0)
         self.assertGreater(n1["series"]["rssi"][1][0], 15.0)
         self.assertNotIn("goodput", json.dumps(summary).lower())
+
+    def test_saved_map_pins_bootstrap_presets_auto_load_and_gzip(self):
+        # Historical session with manual pins already saved before app_settings exists.
+        sid_hist = self._import_jsonl([
+            {"record_type": "udp_rx", "node_id": 1, "boot_id": "N1", "ugv_boot_id": "U1", "status": "ACCEPTED", "seq": 1, "packet_bytes": 64, "rx_uptime_ms": 1000},
+            {"record_type": "udp_rx", "node_id": 2, "boot_id": "N2", "ugv_boot_id": "U1", "status": "ACCEPTED", "seq": 1, "packet_bytes": 64, "rx_uptime_ms": 1100},
+        ], "hist_pins_seed")
+        self.store.update_session(sid_hist, metadata={"map_pins": {
+            "node_1": {"lat": -7.6181, "lon": 112.8461, "note": "Titik Gedung A", "source": "USER PROVIDED"},
+            "node_2": {"lat": -7.6184, "lon": 112.8465, "note": "Titik Lereng B", "source": "USER PROVIDED"},
+            "ugv_1": {"lat": -7.6182, "lon": 112.8462, "note": "Pos Start", "source": "USER PROVIDED"},
+        }})
+
+        # Retroactive bootstrap should find node_1/node_2 automatically (excluding ugv_1 from default node pins).
+        app = Application(self.settings)
+        server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app))
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            base = f"http://127.0.0.1:{server.server_port}"
+            with urllib.request.urlopen(f"{base}/api/map/pins/saved") as resp:
+                saved = json.loads(resp.read().decode())
+            self.assertTrue(saved["auto_apply_nodes"])
+            self.assertEqual(set(saved["default_pins"].keys()), {"node_1", "node_2"})
+            self.assertEqual(len(saved["recent_sessions"]), 1)
+            self.assertEqual(saved["recent_sessions"][0]["node_pin_count"], 2)
+            self.assertEqual(saved["recent_sessions"][0]["total_pin_count"], 3)
+
+            # PATCH /api/sessions/<sid> auto-syncs node_3 into default_pins without wiping node_1/node_2.
+            patch_req = urllib.request.Request(
+                f"{base}/api/sessions/{sid_hist}",
+                data=json.dumps({"map_pins": {"node_3": {"lat": -7.6189, "lon": 112.8469, "note": "Victim Node"}}}).encode(),
+                method="PATCH",
+                headers={"Content-Type": "application/json"},
+            )
+            with urllib.request.urlopen(patch_req) as resp:
+                self.assertEqual(json.loads(resp.read().decode())["metadata"]["map_pins"]["node_3"]["source"], "USER PROVIDED")
+
+            with urllib.request.urlopen(f"{base}/api/map/pins/saved") as resp:
+                saved_after_patch = json.loads(resp.read().decode())
+            self.assertEqual(set(saved_after_patch["default_pins"].keys()), {"node_1", "node_2", "node_3"})
+
+            # Save named preset, reject empty preset name, then delete preset.
+            put_preset = urllib.request.Request(
+                f"{base}/api/map/pins/saved",
+                data=json.dumps({
+                    "save_preset": {
+                        "name": "Lapangan Timur",
+                        "pins": {"node_1": {"lat": -7.619, "lon": 112.847, "note": "Zona Timur"}},
+                    }
+                }).encode(),
+                method="PUT",
+                headers={"Content-Type": "application/json"},
+            )
+            with urllib.request.urlopen(put_preset) as resp:
+                res_preset = json.loads(resp.read().decode())
+            self.assertIn("Lapangan Timur", res_preset["presets"])
+
+            bad_preset = urllib.request.Request(
+                f"{base}/api/map/pins/saved",
+                data=json.dumps({"save_preset": {"name": "   ", "pins": {"node_1": {"lat": -7.6, "lon": 112.8}}}}).encode(),
+                method="PUT",
+                headers={"Content-Type": "application/json"},
+            )
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(bad_preset)
+            self.assertEqual(ctx.exception.code, 400)
+            ctx.exception.close()
+
+            del_preset = urllib.request.Request(
+                f"{base}/api/map/pins/saved",
+                data=json.dumps({"delete_preset": "Lapangan Timur"}).encode(),
+                method="PUT",
+                headers={"Content-Type": "application/json"},
+            )
+            with urllib.request.urlopen(del_preset) as resp:
+                self.assertNotIn("Lapangan Timur", json.loads(resp.read().decode())["presets"])
+
+            # Store fast lookup methods and gzipped analysis endpoint.
+            revs = app.store.session_revisions()
+            self.assertTrue(any(r["id"] == sid_hist for r in revs))
+            self.assertGreaterEqual(len(app.store.source_path_refcounts()), 1)
+
+            req_gz = urllib.request.Request(
+                f"{base}/api/sessions/{sid_hist}/analysis",
+                headers={"Accept-Encoding": "gzip"},
+            )
+            with urllib.request.urlopen(req_gz) as resp:
+                self.assertEqual(resp.headers.get("Content-Encoding"), "gzip")
+                raw_gz = resp.read()
+                decoded = json.loads(gzip.decompress(raw_gz).decode("utf-8"))
+            self.assertEqual(decoded["session"]["id"], sid_hist)
+            self.assertNotIn("goodput", json.dumps(decoded).lower())
+
+            # CaptureService.start() auto-loads node_1..3 when auto_apply_nodes is True, and skips when False.
+            class DummyBle:
+                in_waiting = 0
+                def read(self, size=1): return b""
+                def write(self, data): return len(data)
+                def close(self): pass
+
+            cap = CaptureService(app.store, ble_factory=lambda *a, **kw: DummyBle())
+            st1 = cap.start(port="AA:BB:CC:DD:EE:01", name="Live Auto Pin On", transport="ble")
+            try:
+                sess1 = app.store.session(st1["session_id"])
+                self.assertEqual(sess1["metadata"].get("map_pins_origin"), "AUTO_LOADED_SAVED_NODES")
+                self.assertEqual(set(sess1["metadata"].get("map_pins", {}).keys()), {"node_1", "node_2", "node_3"})
+                self.assertEqual(sess1["metadata"]["map_pins"]["node_1"]["source"], "USER PROVIDED")
+            finally:
+                cap.stop()
+
+            toggle_off = urllib.request.Request(
+                f"{base}/api/map/pins/saved",
+                data=json.dumps({"auto_apply_nodes": False}).encode(),
+                method="PUT",
+                headers={"Content-Type": "application/json"},
+            )
+            with urllib.request.urlopen(toggle_off) as resp:
+                self.assertFalse(json.loads(resp.read().decode())["auto_apply_nodes"])
+
+            st2 = cap.start(port="AA:BB:CC:DD:EE:01", name="Live Auto Pin Off", transport="ble")
+            try:
+                sess2 = app.store.session(st2["session_id"])
+                self.assertFalse(sess2["metadata"].get("map_pins"))
+            finally:
+                cap.stop()
+        finally:
+            server.shutdown()
+            server.server_close()

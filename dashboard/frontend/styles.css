@@ -1215,11 +1215,11 @@
     .topbar-main { padding: 8px 12px; gap: 6px; }
     .topnav-wrap { display: none; }
     .topbar-left { width: 100%; justify-content: flex-start; flex-wrap: wrap; gap: 6px; }
-    .mp-serial-bar { width: 100%; justify-content: space-between; gap: 4px; }
+    .mp-serial-bar { width: 100%; justify-content: space-between; gap: 4px; flex-wrap: wrap; }
     .mp-sep { display: none; }
     .mp-status { font-size: 11.5px; }
     .mp-transport-btn { min-height: 30px; height: 30px; padding: 0 7px; font-size: 10.5px; }
-    .mp-port-select { flex: 1 1 0; max-width: none; min-width: 0; }
+    .mp-port-select { flex: 1 1 90px; max-width: none; min-width: 0; }
     .topbar-right { width: 100%; justify-content: space-between; }
     #session-select { flex: 1 1 0; max-width: none; min-width: 0; }
     /* Visually hide button labels on mobile while preserving full screen-reader accessibility */

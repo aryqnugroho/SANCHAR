@@ -1,10 +1,50 @@
 import json
+import math
+import re
 import sqlite3
 import uuid
 from contextlib import contextmanager
 
 from .config import local_timestamp
 from .parsers import number
+
+MAP_PIN_PROFILES_KEY = "map_pin_profiles"
+_PIN_KEY_RE = re.compile(r"(node_[1-9]\d*|(ugv|uav)_[A-Za-z0-9][A-Za-z0-9_-]{0,31})")
+
+
+def sanitize_map_pins(raw):
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ValueError("map_pins harus berupa objek.")
+    if len(raw) > 32:
+        raise ValueError("Jumlah pin manual melebihi batas (32).")
+    cleaned = {}
+    for key, item in raw.items():
+        if not _PIN_KEY_RE.fullmatch(str(key)):
+            raise ValueError(f"Kunci perangkat pin tidak valid: {key}")
+        if item is None:
+            continue
+        if not isinstance(item, dict):
+            raise ValueError(f"Data pin {key} harus berupa objek.")
+        try:
+            lat = float(item.get("lat"))
+            lon = float(item.get("lon"))
+        except (TypeError, ValueError):
+            raise ValueError(f"Koordinat lat/lon {key} harus berupa angka.")
+        if not (math.isfinite(lat) and math.isfinite(lon) and -90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0):
+            raise ValueError(f"Koordinat lat/lon {key} di luar rentang bumi.")
+        cleaned[str(key)] = {
+            "lat": round(lat, 7),
+            "lon": round(lon, 7),
+            "note": str(item.get("note") or "")[:120],
+            "source": "USER PROVIDED",
+        }
+    return cleaned
+
+
+def filter_node_pins(pins):
+    return {k: dict(v, source="USER PROVIDED") for k, v in sanitize_map_pins(pins).items() if k.startswith("node_")}
 
 
 class Store:
@@ -15,6 +55,7 @@ class Store:
         with self.connect() as db:
             db.executescript("""
                 PRAGMA journal_mode=WAL;
+                PRAGMA synchronous=NORMAL;
                 CREATE TABLE IF NOT EXISTS sessions (
                     id TEXT PRIMARY KEY, name TEXT NOT NULL, source_path TEXT,
                     fingerprint TEXT UNIQUE, mode TEXT NOT NULL, status TEXT NOT NULL,
@@ -49,21 +90,34 @@ class Store:
                     fingerprint TEXT,
                     dismissed_at TEXT
                 );
+                CREATE TABLE IF NOT EXISTS app_settings (
+                    key TEXT PRIMARY KEY,
+                    value_json TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
                 CREATE INDEX IF NOT EXISTS idx_records_time ON records(session_id,ugv_boot,rx_ms);
                 CREATE INDEX IF NOT EXISTS idx_records_type ON records(session_id,record_type,node_id);
                 CREATE INDEX IF NOT EXISTS idx_provenance_record ON provenance(record_id);
+                CREATE INDEX IF NOT EXISTS idx_sessions_source_path ON sessions(source_path);
             """)
 
     @contextmanager
-    def connect(self):
-        db = sqlite3.connect(self.path, timeout=20)
+    def connect(self, readonly=False):
+        db = sqlite3.connect(self.path, timeout=20, isolation_level=None if readonly else "")
         db.row_factory = sqlite3.Row
-        db.execute("PRAGMA foreign_keys=ON")
+        db.execute("PRAGMA busy_timeout=5000")
+        if readonly:
+            db.execute("PRAGMA query_only=ON")
+        else:
+            db.execute("PRAGMA synchronous=NORMAL")
+            db.execute("PRAGMA foreign_keys=ON")
         try:
             yield db
-            db.commit()
+            if not readonly:
+                db.commit()
         except BaseException:
-            db.rollback()
+            if not readonly:
+                db.rollback()
             raise
         finally:
             db.close()
@@ -85,7 +139,7 @@ class Store:
             db.execute(f"UPDATE sessions SET {','.join(k+'=?' for k in values)},revision=revision+1 WHERE id=?", (*values.values(), identifier))
 
     def session(self, identifier):
-        with self.connect() as db:
+        with self.connect(readonly=True) as db:
             row = db.execute("SELECT * FROM sessions WHERE id=?", (identifier,)).fetchone()
         if row is None:
             raise KeyError("Sesi tidak ditemukan.")
@@ -98,13 +152,29 @@ class Store:
         return result
 
     def sessions(self):
-        with self.connect() as db:
+        with self.connect(readonly=True) as db:
             rows = db.execute("""SELECT s.*, (SELECT COUNT(*) FROM records r WHERE r.session_id=s.id) AS record_count
                 FROM sessions s WHERE status <> 'importing'
                 ORDER BY CASE WHEN mode='live' AND status IN ('waiting','recording','reconnecting','stopping','draining') THEN 0 ELSE 1 END,
                     CASE WHEN captured_at IS NULL THEN 1 ELSE 0 END,
                     julianday(captured_at) DESC, created_at DESC""").fetchall()
         return [self.decode_session(row) for row in rows]
+
+    def session_revisions(self):
+        """Lightweight session id+revision poll for SSE without COUNT(*) or JSON decoding."""
+        with self.connect(readonly=True) as db:
+            rows = db.execute(
+                "SELECT id, revision FROM sessions WHERE status <> 'importing' ORDER BY created_at DESC, id"
+            ).fetchall()
+        return [{"id": row["id"], "revision": int(row["revision"])} for row in rows]
+
+    def source_path_refcounts(self):
+        """Return {source_path: count} across all indexed sessions in one query."""
+        with self.connect(readonly=True) as db:
+            rows = db.execute(
+                "SELECT source_path, COUNT(*) AS cnt FROM sessions WHERE source_path IS NOT NULL AND source_path <> '' GROUP BY source_path"
+            ).fetchall()
+        return {row["source_path"]: int(row["cnt"]) for row in rows}
 
     def fingerprint_exists(self, fingerprint):
         with self.connect() as db:
@@ -171,21 +241,36 @@ class Store:
 
     def records(self, session_id, filters=None, offset=0, limit=100):
         where, args = self.query(session_id, filters)
-        with self.connect() as db:
+        with self.connect(readonly=True) as db:
             total = db.execute("SELECT COUNT(*) FROM records WHERE " + where, args).fetchone()[0]
             rows = db.execute("SELECT * FROM records WHERE " + where + " ORDER BY id LIMIT ? OFFSET ?", (*args, limit, offset)).fetchall()
+            sources_by_record = {}
+            record_ids = [row["id"] for row in rows]
+            if record_ids:
+                placeholders = ",".join("?" for _ in record_ids)
+                for src in db.execute(
+                    f"""SELECT p.record_id,f.name,f.path,p.row_index,p.line_start,p.line_end
+                        FROM provenance p JOIN files f ON f.id=p.file_id WHERE p.record_id IN ({placeholders})""",
+                    record_ids,
+                ):
+                    sources_by_record.setdefault(src["record_id"], []).append({
+                        "name": src["name"],
+                        "path": src["path"],
+                        "row_index": src["row_index"],
+                        "line_start": src["line_start"],
+                        "line_end": src["line_end"],
+                    })
             result = []
             for row in rows:
                 item = json.loads(row["data"])
                 item["_id"] = row["id"]
-                item["_sources"] = [dict(s) for s in db.execute("""SELECT f.name,f.path,p.row_index,p.line_start,p.line_end
-                    FROM provenance p JOIN files f ON f.id=p.file_id WHERE p.record_id=?""", (row["id"],))]
+                item["_sources"] = sources_by_record.get(row["id"], [])
                 result.append(item)
         return {"total": total, "rows": result, "offset": offset, "limit": limit}
 
     def iter_data(self, session_id, filters=None):
         where, args = self.query(session_id, filters)
-        with self.connect() as db:
+        with self.connect(readonly=True) as db:
             for row in db.execute("SELECT data FROM records WHERE " + where + " ORDER BY id", args):
                 yield json.loads(row[0])
 
@@ -238,9 +323,145 @@ class Store:
     def source_path_refcount(self, source_path, exclude_session_id=None):
         if not source_path:
             return 0
-        with self.connect() as db:
+        with self.connect(readonly=True) as db:
             if exclude_session_id:
                 row = db.execute("SELECT COUNT(*) FROM sessions WHERE source_path=? AND id<>?", (str(source_path), exclude_session_id)).fetchone()
             else:
                 row = db.execute("SELECT COUNT(*) FROM sessions WHERE source_path=?", (str(source_path),)).fetchone()
         return int(row[0]) if row else 0
+
+    def get_setting(self, key, default=None):
+        with self.connect(readonly=True) as db:
+            row = db.execute("SELECT value_json FROM app_settings WHERE key=?", (str(key),)).fetchone()
+        if row is None:
+            return default
+        try:
+            return json.loads(row["value_json"])
+        except (TypeError, ValueError):
+            return default
+
+    def set_setting(self, key, value):
+        payload = json.dumps(value, ensure_ascii=False)
+        with self.connect() as db:
+            db.execute(
+                "INSERT OR REPLACE INTO app_settings(key,value_json,updated_at) VALUES(?,?,?)",
+                (str(key), payload, local_timestamp()),
+            )
+        return value
+
+    def sessions_with_map_pins(self, limit=12):
+        """Return recent sessions whose metadata already carries at least one manual map pin."""
+        with self.connect(readonly=True) as db:
+            rows = db.execute("""SELECT id, name, captured_at, created_at, metadata
+                FROM sessions
+                WHERE status <> 'importing' AND metadata LIKE '%"map_pins"%'
+                ORDER BY CASE WHEN captured_at IS NULL THEN 1 ELSE 0 END,
+                    julianday(captured_at) DESC, created_at DESC""").fetchall()
+        found = []
+        for row in rows:
+            try:
+                meta = json.loads(row["metadata"])
+            except (TypeError, ValueError):
+                continue
+            pins = meta.get("map_pins")
+            if isinstance(pins, dict) and pins:
+                try:
+                    clean_pins = sanitize_map_pins(pins)
+                except ValueError:
+                    continue
+                if not clean_pins:
+                    continue
+                found.append({
+                    "id": row["id"],
+                    "name": row["name"],
+                    "captured_at": row["captured_at"] or row["created_at"],
+                    "map_pins": clean_pins,
+                })
+                if len(found) >= limit:
+                    break
+        return found
+
+    def get_saved_map_pin_profiles(self):
+        raw = self.get_setting(MAP_PIN_PROFILES_KEY)
+        stored = raw if isinstance(raw, dict) else {}
+        auto_apply = bool(stored.get("auto_apply_nodes", True))
+        explicit = bool(stored.get("default_pins_explicit", False))
+        try:
+            default_pins = sanitize_map_pins(stored.get("default_pins") or {})
+        except ValueError:
+            default_pins = {}
+
+        if not explicit and not default_pins:
+            for item in self.sessions_with_map_pins(limit=8):
+                node_only = filter_node_pins(item["map_pins"])
+                if node_only:
+                    default_pins = node_only
+                    break
+
+        presets = {}
+        raw_presets = stored.get("presets") or {}
+        if isinstance(raw_presets, dict):
+            for pname, pval in raw_presets.items():
+                clean_name = str(pname or "").strip()[:60]
+                if not clean_name or not isinstance(pval, dict):
+                    continue
+                try:
+                    clean_pins = sanitize_map_pins(pval.get("pins") or {})
+                except ValueError:
+                    continue
+                if clean_pins:
+                    presets[clean_name] = {
+                        "pins": clean_pins,
+                        "updated_at": str(pval.get("updated_at") or ""),
+                    }
+        return {
+            "auto_apply_nodes": auto_apply,
+            "default_pins": default_pins,
+            "default_pins_explicit": explicit,
+            "presets": presets,
+        }
+
+    def update_saved_map_pin_profiles(self, *, auto_apply_nodes=None, default_pins=None, save_preset=None, delete_preset=None):
+        current = self.get_saved_map_pin_profiles()
+        updated = {
+            "auto_apply_nodes": current["auto_apply_nodes"] if auto_apply_nodes is None else bool(auto_apply_nodes),
+            "default_pins": dict(current["default_pins"]),
+            "default_pins_explicit": bool(current.get("default_pins_explicit", False)),
+            "presets": dict(current["presets"]),
+        }
+        if default_pins is not None:
+            updated["default_pins"] = sanitize_map_pins(default_pins)
+            updated["default_pins_explicit"] = True
+        if save_preset is not None:
+            if not isinstance(save_preset, dict):
+                raise ValueError("save_preset harus berupa objek.")
+            preset_name = str(save_preset.get("name") or "").strip()[:60]
+            if not preset_name:
+                raise ValueError("Nama preset pin tidak boleh kosong.")
+            preset_pins = sanitize_map_pins(save_preset.get("pins") or {})
+            if not preset_pins:
+                raise ValueError("Preset harus memiliki minimal satu pin valid.")
+            if preset_name not in updated["presets"] and len(updated["presets"]) >= 24:
+                raise ValueError("Jumlah preset pin mencapai batas (24). Hapus preset lama terlebih dahulu.")
+            updated["presets"][preset_name] = {
+                "pins": preset_pins,
+                "updated_at": local_timestamp(),
+            }
+        if delete_preset is not None:
+            updated["presets"].pop(str(delete_preset).strip()[:60], None)
+        self.set_setting(MAP_PIN_PROFILES_KEY, updated)
+        return updated
+
+    def sync_default_node_pins(self, pins):
+        node_pins = filter_node_pins(pins)
+        if not node_pins:
+            return
+        current = self.get_saved_map_pin_profiles()
+        merged = {**filter_node_pins(current.get("default_pins") or {}), **node_pins}
+        self.update_saved_map_pin_profiles(default_pins=merged)
+
+    def initial_live_map_pins(self):
+        profiles = self.get_saved_map_pin_profiles()
+        if not profiles.get("auto_apply_nodes", True):
+            return {}
+        return filter_node_pins(profiles.get("default_pins") or {})

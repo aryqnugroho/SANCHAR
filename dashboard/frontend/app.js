@@ -97,7 +97,7 @@ const S = {
   id:initial.get('session'),filters:Object.fromEntries([...initial].filter(([k])=>k!=='session')),
   sessions:[],summary:null,live:{active:false},ports:[],bleDevices:[],bleScanning:false,transport:'serial',loading:true,error:null,offset:0,records:[],total:0,
   recordType:'',search:'',docSearch:'',nodeTab:1,compareIds:[],comparisons:[],comparisonError:'',form:{port:'',blePort:'',name:'',duration:''},job:null,
-  theme:applyTheme(localStorage.getItem(THEME_KEY)),mpOptionsOpen:false,disconnectArmed:false,portsRefreshing:false,connectError:'',activeDocId:'doc-concepts',
+  theme:applyTheme(localStorage.getItem(THEME_KEY)),mpOptionsOpen:false,disconnectArmed:false,portsRefreshing:false,connectError:'',activeDocId:'doc-concepts',savedPins:null,
 };
 S.filterDraft={from:S.filters.from||'',to:S.filters.to||''};
 const seriesStroke = (nodeId) => S.theme==='dark' ? (NODE[nodeId]?.darkColor || '#8fd1a9') : (NODE[nodeId]?.color || '#186346');
@@ -105,7 +105,7 @@ const sikStroke = (role) => {
   if (S.theme==='dark') return ({ugv:'#c4f542',uav:'#9bb8e8',noise:'#e2c98f',iat:'#9bb8e8'})[role] || '#8fd1a9';
   return ({ugv:'#186346',uav:'#295880',noise:'#8c5610',iat:'#295880'})[role] || '#186346';
 };
-let refreshTimer, toastTimer, jobTimer, disconnectArmTimer, chartDrag=null, refreshPromise=null, refreshPending=false, sessionsPending=false;
+let refreshTimer, toastTimer, jobTimer, disconnectArmTimer, chartDrag=null, refreshPromise=null, refreshPending=false, sessionsPending=false, lastAnalysisAt=0;
 const selectionKey=()=>JSON.stringify([S.id,S.filters]);
 const recordsKey=()=>JSON.stringify([selectionKey(),S.view,S.offset,S.recordType,S.search]);
 function resetFilters() {S.filters={};S.filterDraft={from:'',to:''};}
@@ -738,7 +738,7 @@ function distanceAnalysisSection() {
     blocks.push(card(
       'Hop 1 · Analisis Jarak Node WSN ↔ UGV (Siap Pin Manual)',
       'Node belum memakai modul GPS — gunakan Pin Manual lokasi titik pengujian',
-      `<div class="card-inner">${empty('Menunggu Pin Manual lokasi Node 1/2/3', pinDesc, 'map', `<button type="button" class="btn small primary" data-action="map-pin-modal">${icon('map')} Pasang Pin Manual Node di Peta</button>`)}</div>`
+      `<div class="card-inner">${empty('Menunggu Pin Manual lokasi Node 1/2/3', pinDesc, 'map', `<button type="button" class="btn small primary" data-action="load-default-node-pins">${icon('map')} Muat Pin Node Tersimpan</button> <button type="button" class="btn small" data-action="map-pin-modal">${icon('edit')} Atur Manual</button>`)}</div>`
     ));
   }
 
@@ -1357,10 +1357,73 @@ function buildGpsBaudModalHtml(gpsHw) {
       <button type="button" class="btn small" data-action="gps-diag-now">${icon('info')}<span>Kirim GPS_DIAG</span></button>
     </div>`;
 }
+async function loadSavedPins() {
+  S.savedPins=await api('/api/map/pins/saved');
+  return S.savedPins;
+}
+function resolveSavedPinSource(sourceVal) {
+  const sp=S.savedPins||{};
+  if(!sourceVal||sourceVal==='default'){
+    const def=sp.default_pins||{};
+    if(Object.keys(def).length)return {pins:def,label:'Pin Node Default Tersimpan'};
+    const fallback=sp.recent_sessions?.[0];
+    return {pins:fallback?.map_pins||{},label:fallback?`Sesi ${fallback.name}`:'Belum ada pin tersimpan'};
+  }
+  if(sourceVal.startsWith('preset:')){
+    const name=sourceVal.slice(7);
+    return {pins:sp.presets?.[name]?.pins||{},label:`Preset "${name}"`};
+  }
+  if(sourceVal.startsWith('session:')){
+    const sid=sourceVal.slice(8);
+    const match=(sp.recent_sessions||[]).find(s=>s.id===sid);
+    return {pins:match?.map_pins||{},label:match?`Sesi "${match.name}"`:'Sesi tersimpan'};
+  }
+  return {pins:{},label:'Pin tersimpan'};
+}
+function collectPinModalInputs() {
+  const pins={};
+  for(const row of document.querySelectorAll('[data-pin-row]')){
+    const key=row.dataset.pinRow;
+    const latRaw=row.querySelector('[data-pin-lat]')?.value.trim()||'';
+    const lonRaw=row.querySelector('[data-pin-lon]')?.value.trim()||'';
+    const note=row.querySelector('[data-pin-note]')?.value.trim()||'';
+    if(!latRaw&&!lonRaw)continue;
+    const lat=Number(latRaw),lon=Number(lonRaw);
+    if(!Number.isFinite(lat)||!Number.isFinite(lon)||lat<-90||lat>90||lon<-180||lon>180){
+      throw new Error(`Koordinat ${key} tidak valid.`);
+    }
+    pins[key]={lat,lon,note};
+  }
+  return pins;
+}
+function populatePinModalInputs(pins, onlyNodes=false) {
+  let filled=0;
+  document.querySelectorAll('[data-pin-row]').forEach(row=>{
+    const key=row.dataset.pinRow;
+    if(onlyNodes&&!key.startsWith('node_'))return;
+    const item=pins?.[key];
+    const latEl=row.querySelector('[data-pin-lat]'),lonEl=row.querySelector('[data-pin-lon]'),noteEl=row.querySelector('[data-pin-note]');
+    if(item){
+      if(latEl)latEl.value=item.lat??'';
+      if(lonEl)lonEl.value=item.lon??'';
+      if(noteEl)noteEl.value=item.note||'';
+      filled+=1;
+    }
+  });
+  return filled;
+}
+async function openPinModal(focusKey=null, selectedSource=null) {
+  await loadSavedPins().catch(()=>{});
+  modal('Pin Referensi Lokasi (USER PROVIDED)',buildPinModalHtml(S.summary,focusKey,S.savedPins),button('Tutup','modal-close')+button('Simpan pin peta','save-map-pins','check','primary'));
+  const sel=$('#pin-reuse-source'),delBtn=$('#btn-delete-pin-preset');
+  if(sel&&selectedSource&&[...sel.options].some(o=>o.value===selectedSource))sel.value=selectedSource;
+  if(delBtn&&sel)delBtn.disabled=!sel.value.startsWith('preset:');
+}
 async function saveMapPins(pins, toastMsg='Pin lokasi referensi disimpan (USER PROVIDED).') {
   if(!S.id)return;
   await api(`/api/sessions/${S.id}`,{method:'PATCH',body:JSON.stringify({map_pins:pins})});
   await refresh({sessions:false});
+  loadSavedPins().catch(()=>{});
   toast(toastMsg);
 }
 async function saveSinglePin(key, pin) {
@@ -1401,6 +1464,7 @@ function refresh({sessions=true}={}) {
         if(S.id){
           const response=await api(`/api/sessions/${S.id}/analysis?${params()}`);
           if(key!==selectionKey()){refreshPending=true;continue;}
+          lastAnalysisAt=Date.now();
           S.summary=response;await loadRecords();
           if(key!==selectionKey()){refreshPending=true;continue;}
         }else S.summary=null;
@@ -1410,7 +1474,12 @@ function refresh({sessions=true}={}) {
   })().finally(()=>{refreshPromise=null;});
   return refreshPromise;
 }
-function scheduleRefresh() {clearTimeout(refreshTimer);refreshTimer=setTimeout(()=>refresh(),300);}
+function scheduleRefresh({sessions=true,minIntervalMs=0}={}) {
+  sessionsPending ||= sessions;
+  clearTimeout(refreshTimer);
+  const waitMs=minIntervalMs?Math.max(300,minIntervalMs-(Date.now()-lastAnalysisAt)):300;
+  refreshTimer=setTimeout(()=>refresh({sessions:sessionsPending}),waitMs);
+}
 function navigate(view) {
   const changed = S.view !== (titles[view] ? view : 'overview');
   S.view=titles[view]?view:'overview';S.offset=0;S.records=[];
@@ -1519,7 +1588,7 @@ document.addEventListener('click',async event=>{
   if(S.mpOptionsOpen && popover && !event.target.closest('#mp-options-popover,[data-action="mp-options"]')){
     S.mpOptionsOpen=false;renderMpPopover();renderHeader();
   }
-  const target=event.target.closest('[data-action],[data-view],[data-monitor-tab],[data-session],[data-session-edit],[data-session-delete],[data-record-index],[data-node-tab],[data-node-detail],[data-jump-node],[data-snapshot],[data-doc-jump],[data-map-focus],[data-map-pick],[data-map-pick-cancel],[data-map-fit],[data-map-pin-delete],[data-pin-clear-row],[data-pin-preset]');
+  const target=event.target.closest('[data-action],[data-view],[data-monitor-tab],[data-session],[data-session-edit],[data-session-delete],[data-record-index],[data-node-tab],[data-node-detail],[data-jump-node],[data-snapshot],[data-doc-jump],[data-map-focus],[data-map-pick],[data-map-pick-cancel],[data-map-fit],[data-map-pin-delete],[data-pin-clear-row],[data-pin-preset],[data-pin-reuse]');
   if(!target||target.disabled)return;
   try{
     if(target.dataset.view){S.mpOptionsOpen=false;renderMpPopover();return navigate(target.dataset.view);}
@@ -1570,6 +1639,14 @@ document.addEventListener('click',async event=>{
         else if(preset){if(latEl)latEl.value=preset[0];if(lonEl)lonEl.value=preset[1];if(noteEl)noteEl.value=preset[2];}
       });
       return;
+    }
+    if(target.dataset.pinReuse){
+      const onlyNodes=target.dataset.pinReuse==='nodes';
+      const sourceVal=$('#pin-reuse-source')?.value||'default';
+      const {pins,label}=resolveSavedPinSource(sourceVal);
+      const count=populatePinModalInputs(pins,onlyNodes);
+      if(!count)return toast(`Tidak ada pin ${onlyNodes?'Node ':''}pada ${label}.`);
+      return toast(`${count} pin ${onlyNodes?'Node ':''}dimuat dari ${label}. Klik Simpan pin peta untuk menerapkan.`);
     }
     switch(target.dataset.action){
       case 'menu':$('[data-action=menu]').setAttribute('aria-expanded','true');$('#sidebar').classList.add('open');$('#sidebar-scrim').hidden=false;updateNavigation();$('#sidebar .nav-item')?.focus();break;
@@ -1672,7 +1749,40 @@ document.addEventListener('click',async event=>{
         toast(res.files_deleted?'Sesi dan folder file log telah dihapus.':(res.note||'Sesi dihapus dari riwayat pengujian.'));
         break;
       }
-      case 'map-pin-modal':{if(!S.summary)return toast('Pilih pengujian terlebih dahulu.');modal('Pin Referensi Lokasi (USER PROVIDED)',buildPinModalHtml(S.summary,target.dataset.pinKey||null),button('Tutup','modal-close')+button('Simpan pin peta','save-map-pins','check','primary'));break;}
+      case 'map-pin-modal':{if(!S.summary)return toast('Pilih pengujian terlebih dahulu.');await openPinModal(target.dataset.pinKey||null);break;}
+      case 'load-default-node-pins':{
+        if(!S.summary)return toast('Pilih pengujian terlebih dahulu.');
+        await loadSavedPins();
+        const {pins,label}=resolveSavedPinSource('default');
+        const nodePins=Object.fromEntries(Object.entries(pins).filter(([k])=>k.startsWith('node_')));
+        const keys=Object.keys(nodePins);
+        if(!keys.length){
+          await openPinModal();
+          return toast('Belum ada pin Node tersimpan. Isi koordinat lalu klik Simpan pin peta.');
+        }
+        const merged={...(S.summary?.spatial?.manual_pins||{}),...nodePins};
+        await saveMapPins(merged,`${keys.length} pin Node dimuat ke sesi aktif (${label}).`);
+        break;
+      }
+      case 'save-pin-preset':{
+        const presetName=$('#pin-preset-name')?.value.trim()||'';
+        if(!presetName)return toast('Masukkan nama preset lokasi terlebih dahulu.');
+        const currentPins=collectPinModalInputs();
+        if(!Object.keys(currentPins).length)return toast('Isi minimal satu koordinat pin sebelum menyimpan preset.');
+        S.savedPins=await api('/api/map/pins/saved',{method:'PUT',body:JSON.stringify({save_preset:{name:presetName,pins:currentPins}})});
+        await openPinModal(null,`preset:${presetName}`);
+        toast(`Preset "${presetName}" disimpan.`);
+        break;
+      }
+      case 'delete-pin-preset':{
+        const sourceVal=$('#pin-reuse-source')?.value||'';
+        if(!sourceVal.startsWith('preset:'))return;
+        const presetName=sourceVal.slice(7);
+        S.savedPins=await api('/api/map/pins/saved',{method:'PUT',body:JSON.stringify({delete_preset:presetName})});
+        await openPinModal(null,'default');
+        toast(`Preset "${presetName}" dihapus.`);
+        break;
+      }
       case 'gps-baud-modal':{
         if(!S.live?.active)return toast('Koneksi live UGV belum aktif.');
         const gpsHw=S.summary?.hardware?.ugv_gps||{};
@@ -1721,17 +1831,7 @@ document.addEventListener('click',async event=>{
         break;
       }
       case 'save-map-pins':{
-        const pins={};
-        for(const row of document.querySelectorAll('[data-pin-row]')){
-          const key=row.dataset.pinRow;
-          const latRaw=row.querySelector('[data-pin-lat]')?.value.trim()||'';
-          const lonRaw=row.querySelector('[data-pin-lon]')?.value.trim()||'';
-          const note=row.querySelector('[data-pin-note]')?.value.trim()||'';
-          if(!latRaw&&!lonRaw)continue;
-          const lat=Number(latRaw),lon=Number(lonRaw);
-          if(!Number.isFinite(lat)||!Number.isFinite(lon)||lat<-90||lat>90||lon<-180||lon>180)return toast(`Koordinat ${key} tidak valid.`);
-          pins[key]={lat,lon,note};
-        }
+        const pins=collectPinModalInputs();
         $('#modal').close();
         await saveMapPins(pins,Object.keys(pins).length?'Pin lokasi referensi disimpan (USER PROVIDED).':'Seluruh pin manual telah dihapus.');
         break;
@@ -1747,6 +1847,12 @@ document.addEventListener('change',async event=>{
     else if(id==='node-filter'||id==='run-filter'){S.filters[id==='node-filter'?'node':'run']=value;S.offset=0;await refresh({sessions:false});}
     else if(id==='record-type'){S.recordType=value;S.offset=0;await loadRecords();render();}
     else if(id==='map-provider'){setMapProvider(value);}
+    else if(id==='pin-reuse-source'){const btn=$('#btn-delete-pin-preset');if(btn)btn.disabled=!value.startsWith('preset:');}
+    else if(id==='pin-auto-apply-nodes'){
+      const checked=Boolean(event.target.checked);
+      S.savedPins=await api('/api/map/pins/saved',{method:'PUT',body:JSON.stringify({auto_apply_nodes:checked})});
+      toast(checked?'Pin Node tersimpan akan otomatis dimuat saat sesi live baru dimulai.':'Auto-load pin Node pada sesi live baru dinonaktifkan.');
+    }
     else if(id==='compare-a'||id==='compare-b'){
       const index = id==='compare-a' ? 0 : 1;
       const ids = [...S.compareIds];
@@ -1846,6 +1952,7 @@ let previousSignature='';
 events.addEventListener('update',event=>{
   let update;
   try { update=JSON.parse(event.data); } catch { return; }
+  const wasLiveActive=Boolean(S.live?.active);
   const signature=JSON.stringify(update);S.live=update.live;
   if(signature===previousSignature)return;
   previousSignature=signature;
@@ -1854,7 +1961,8 @@ events.addEventListener('update',event=>{
     last_data_at:S.live.last_record_at??s.last_data_at,ended_at:S.live.ended_at??s.ended_at}:s);
   const selected=update.sessions.find(s=>s.id===S.id);
   const newSession=update.sessions.some(s=>!S.sessions.some(known=>known.id===s.id));
-  if(newSession||!selected||selected.revision!==S.summary?.session.revision)scheduleRefresh();
+  if(newSession||!selected||(wasLiveActive&&!S.live?.active))scheduleRefresh({sessions:true});
+  else if(selected.revision!==S.summary?.session.revision)scheduleRefresh({sessions:false,minIntervalMs:S.live?.active?1000:0});
   else if(S.view==='overview'||S.view==='sessions')render();
   else{renderHeader();renderSidebar();}
 });

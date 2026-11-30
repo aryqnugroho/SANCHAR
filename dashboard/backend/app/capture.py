@@ -343,7 +343,15 @@ class CaptureService:
             stamp = datetime.now().astimezone().strftime("%Y%m%d_%H%M%S_%f")
             folder = self.settings.results / stamp
             folder.mkdir(parents=True, exist_ok=False)
-            sid = self.store.create_session(name or f"Pengujian UGV/UAV · {stamp}", folder, mode="live", status="waiting")
+            initial_pins = self.store.initial_live_map_pins()
+            initial_metadata = {"map_pins": initial_pins, "map_pins_origin": "AUTO_LOADED_SAVED_NODES"} if initial_pins else None
+            sid = self.store.create_session(
+                name or f"Pengujian UGV/UAV · {stamp}",
+                folder,
+                mode="live",
+                status="waiting",
+                metadata=initial_metadata,
+            )
             self.current = {"session_id": sid, "folder": str(folder), "name": name or f"Pengujian {stamp}",
                 "status": "waiting", "transport": transport, "port": port,
                 "ble_name": chosen.get("name") if (transport == "ble" and chosen) else None,
@@ -378,6 +386,8 @@ class CaptureService:
         sid = self.current["session_id"]
         seen = Counter()
         processed, row_index = 0, 0
+        last_committed_processed = 0
+        last_committed_status = None
         last_flush = last_progress = time.monotonic()
         try:
             with self.store.connect() as db, (writer.folder / "serial_raw.jsonl").open(encoding="utf-8") as source:
@@ -417,17 +427,24 @@ class CaptureService:
                         self.producer_done.wait(0.02)
                     now = time.monotonic()
                     if now - last_flush >= INDEX_FLUSH_SECONDS:
-                        writer.flush_index()
+                        has_new_records = processed > last_committed_processed
                         with self.lock:
                             self.current.update(records=processed,
                                 index_pending_records=max(0, self.current["records_received"] - processed),
                                 spool_pending_bytes=max(0, (writer.folder / "serial_raw.jsonl").stat().st_size - source.tell()))
-                        if now - last_progress >= PROGRESS_SECONDS:
-                            self._progress(db)
-                            last_progress = now
-                        else:
-                            db.execute("UPDATE sessions SET revision=revision+1 WHERE id=?", (sid,))
-                            db.commit()
+                            cur_status = self.current.get("status")
+                        status_changed = cur_status != last_committed_status
+                        if has_new_records or status_changed:
+                            if has_new_records:
+                                writer.flush_index()
+                            if now - last_progress >= PROGRESS_SECONDS or status_changed:
+                                self._progress(db)
+                                last_progress = now
+                                last_committed_status = cur_status
+                            else:
+                                db.execute("UPDATE sessions SET revision=revision+1 WHERE id=?", (sid,))
+                                db.commit()
+                            last_committed_processed = processed
                         last_flush = now
                 writer.flush_index()
                 with self.lock:
