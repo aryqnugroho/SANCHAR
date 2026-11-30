@@ -201,12 +201,16 @@ class ArchiveWriter:
 
 
 class CaptureService:
+    SUPPORTED_GPS_BAUDS = {4800, 9600, 19200, 38400, 57600, 115200, 230400}
+    ALLOWED_COMMANDS = {"GPS_DIAG", "GPS_SCAN", "GPS_BAUD", "GPS_BAUD AUTO", "SIK_DIAG", "SIK_PAUSE", "BLE_STATUS"}
+
     def __init__(self, store, serial_factory=None, port_provider=None, ble_factory=None, ble_scanner=None):
         self.store, self.settings = store, store.settings
         self.lock = threading.RLock()
         self.stop_event = threading.Event()
         self.producer_done = threading.Event()
         self.thread, self.current = None, None
+        self._active_connection = None
         self.worker_error = None
         self.serial_factory, self.port_provider = serial_factory, port_provider
         self.ble_factory, self.ble_scanner = ble_factory, ble_scanner
@@ -240,6 +244,34 @@ class CaptureService:
     def status(self):
         with self.lock:
             return {**self.current, "active": bool(self.thread and self.thread.is_alive())} if self.current else {"active": False, "status": "idle"}
+
+    def send_command(self, command):
+        cmd = " ".join(str(command or "").strip().upper().split())
+        valid = cmd in self.ALLOWED_COMMANDS
+        if not valid and cmd.startswith("GPS_BAUD "):
+            arg = cmd[len("GPS_BAUD "):].strip()
+            try:
+                valid = int(arg) in self.SUPPORTED_GPS_BAUDS
+            except ValueError:
+                valid = False
+        if not valid:
+            raise ValueError(
+                "Perintah tidak dikenali. Gunakan GPS_DIAG, GPS_SCAN, GPS_BAUD AUTO, atau GPS_BAUD <4800|9600|19200|38400|57600|115200|230400>."
+            )
+        with self.lock:
+            if not (self.thread and self.thread.is_alive()) or self._active_connection is None:
+                raise ValueError("Tidak ada koneksi live UGV aktif (USB atau BLE).")
+            conn = self._active_connection
+            transport = self.current.get("transport") if self.current else None
+            port = self.current.get("port") if self.current else None
+        try:
+            conn.write((cmd + "\n").encode("ascii"))
+            flush_fn = getattr(conn, "flush", None)
+            if callable(flush_fn):
+                flush_fn()
+        except (OSError, ValueError) as error:
+            raise ValueError(f"Gagal mengirim perintah ke perangkat: {error}") from error
+        return {"ok": True, "command": cmd, "transport": transport, "port": port}
 
     def set_status(self, state, message=None, **extra):
         # The UART reader must never wait for a database transaction.
@@ -475,6 +507,8 @@ class CaptureService:
                         try:
                             factory = self.ble_factory or BleLineStream
                             connection = factory(target)
+                            with self.lock:
+                                self._active_connection = connection
                             self.set_status(
                                 "waiting" if first_monotonic is None else "reconnecting",
                                 "Tersambung via BLE NUS; menunggu record UGV.",
@@ -514,6 +548,8 @@ class CaptureService:
                                     connection.rts = False
                                     connection.open()
                                 self.set_status("waiting" if first_monotonic is None else "reconnecting", "Port terbuka; menunggu record UGV/UAV.", port=target)
+                                with self.lock:
+                                    self._active_connection = connection
                                 writer.event("port_opened", f"Serial {target} @ 115200")
                             except (OSError, ValueError) as error:
                                 raise ValueError(f"Port {target} tidak dapat dibuka. Tutup logger/monitor lain. {error}") from error
@@ -533,6 +569,8 @@ class CaptureService:
                         with self.lock:
                             self.current["partial_lines"] += 1
                             self.current["raw_lines"] = writer.raw_count
+                    with self.lock:
+                        self._active_connection = None
                     connection.close()
                     connection = None
                     self.set_status("reconnecting", "Koneksi terputus; raw tersimpan. Menunggu UGV kembali.",
@@ -567,6 +605,8 @@ class CaptureService:
         except Exception as error:
             final_state, final_message = "failed", str(error)
         finally:
+            with self.lock:
+                self._active_connection = None
             if connection:
                 connection.close()
             if writer:

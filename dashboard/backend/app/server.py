@@ -367,6 +367,9 @@ def make_handler(application):
                 if path == "/api/live/stop" and self.command == "POST":
                     self.body_json()
                     return self.respond(app.capture.stop())
+                if path == "/api/live/command" and self.command == "POST":
+                    data = self.body_json()
+                    return self.respond(app.capture.send_command(data.get("command")))
                 if path == "/api/repository/scan" and self.command == "POST":
                     self.body_json()
                     return self.respond(app.imports.scan(), 202)

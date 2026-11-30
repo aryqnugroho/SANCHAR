@@ -1198,70 +1198,118 @@ def summarize_hardware(records, storage, spatial):
         latest_boot = gps_recs[-1].get("ugv_boot_id")
         boot_recs = [r for r in gps_recs if r.get("ugv_boot_id") == latest_boot] if latest_boot else gps_recs
         latest_gps = boot_recs[-1]
-        rx_vals = [int(number(r.get("gps_rx_bytes"))) for r in boot_recs if number(r.get("gps_rx_bytes")) is not None]
-        nmea_vals = [int(number(r.get("gps_nmea_ok"))) for r in boot_recs if number(r.get("gps_nmea_ok")) is not None]
-        err_vals = [int(number(r.get("gps_checksum_err"))) for r in boot_recs if number(r.get("gps_checksum_err")) is not None]
+        latest_baud = latest_gps.get("gps_baud")
+        active_recs = []
+        for r in reversed(boot_recs):
+            if latest_baud is not None and r.get("gps_baud") != latest_baud:
+                break
+            active_recs.append(r)
+        active_recs.reverse()
+        rx_vals = [int(number(r.get("gps_rx_bytes"))) for r in active_recs if number(r.get("gps_rx_bytes")) is not None]
+        nmea_vals = [int(number(r.get("gps_nmea_ok"))) for r in active_recs if number(r.get("gps_nmea_ok")) is not None]
+        ubx_vals = [int(number(r.get("gps_ubx_ok"))) for r in active_recs if number(r.get("gps_ubx_ok")) is not None]
+        err_vals = [int(number(r.get("gps_checksum_err"))) for r in active_recs if number(r.get("gps_checksum_err")) is not None]
         rx_bytes = max(rx_vals) if rx_vals else None
         nmea_ok = max(nmea_vals) if nmea_vals else None
+        ubx_ok = max(ubx_vals) if ubx_vals else None
         checksum_err = max(err_vals) if err_vals else None
     else:
-        latest_gps, rx_bytes, nmea_ok, checksum_err = None, None, None, None
+        latest_gps, rx_bytes, nmea_ok, ubx_ok, checksum_err = None, None, None, None, None
 
     ugv_spatial = (spatial.get("ugvs") or [{}])[0]
     ugv_gnss = ugv_spatial.get("gnss") or {}
     baud = latest_gps.get("gps_baud") if latest_gps else None
+    baud_mode = latest_gps.get("gps_baud_mode") if latest_gps else None
+    baud_locked = latest_gps.get("gps_baud_locked") if latest_gps else None
+    baud_scanning = bool(latest_gps.get("gps_baud_scanning")) if latest_gps else False
+    protocol = latest_gps.get("gps_protocol") if latest_gps else None
     rx_gpio = latest_gps.get("gps_rx_gpio") if latest_gps else None
     tx_gpio = latest_gps.get("gps_tx_gpio") if latest_gps else None
     raw_source = _clean_gps_source((latest_gps.get("position_source") if latest_gps else None) or ugv_gnss.get("position_source"))
+    valid_frames = (nmea_ok or 0) + (ubx_ok or 0)
+    baud_num = int(number(baud)) if number(baud) is not None else None
+    baud_suffix = f" · {baud_num} baud" if baud_num is not None else ""
+
+    def _frames_label(nmea_cnt, ubx_cnt):
+        n_ok, u_ok = (nmea_cnt or 0), (ubx_cnt or 0)
+        if n_ok > 0 and u_ok > 0:
+            return f"{n_ok} NMEA / {u_ok} UBX"
+        if u_ok > 0:
+            return f"{u_ok} UBX"
+        return f"{n_ok} NMEA"
 
     if latest_gps is None and not ugv_spatial.get("has_gnss"):
         ugv_gps = {
             "state": "NOT_MEASURED", "detected": None, "label": "NOT MEASURED", "short_label": "N/A",
             "detail": "No ugv_gps record",
-            "source": None, "baud": baud, "rx_gpio": rx_gpio, "tx_gpio": tx_gpio,
-            "rx_bytes": None, "nmea_ok": None, "checksum_err": None,
+            "source": None, "baud": baud, "baud_mode": baud_mode, "baud_locked": baud_locked, "baud_scanning": False,
+            "protocol": protocol, "rx_gpio": rx_gpio, "tx_gpio": tx_gpio,
+            "rx_bytes": None, "nmea_ok": None, "ubx_ok": None, "checksum_err": None,
             "fix_valid": None, "fix_type": None, "satellites_used": None,
         }
     elif (latest_gps and latest_gps.get("fix_valid") is True) or ugv_spatial.get("has_gnss"):
         fix_type = (latest_gps or {}).get("fix_type") or ugv_gnss.get("fix_type") or "GPS_FIX"
         sats = (latest_gps or {}).get("satellites_used") if (latest_gps and latest_gps.get("satellites_used") is not None) else ugv_gnss.get("satellites_used")
         src_prefix = f"{raw_source} · " if raw_source else ""
-        uart_text = f"{src_prefix}{rx_bytes} B · {nmea_ok} NMEA" if rx_bytes is not None and nmea_ok is not None else (f"{raw_source} · GNSS active" if raw_source else "GNSS active")
+        uart_text = (
+            f"{src_prefix}{rx_bytes} B · {_frames_label(nmea_ok, ubx_ok)}{baud_suffix}"
+            if rx_bytes is not None and valid_frames > 0
+            else (f"{raw_source} · GNSS active" if raw_source else "GNSS active")
+        )
         ugv_gps = {
             "state": "FIX", "detected": True,
             "label": f"{fix_type} Fix{f' ({int(sats)} sat)' if sats is not None else ''}",
             "short_label": f"{fix_type} Fix",
             "detail": uart_text,
-            "source": raw_source, "baud": baud, "rx_gpio": rx_gpio, "tx_gpio": tx_gpio,
-            "rx_bytes": rx_bytes, "nmea_ok": nmea_ok, "checksum_err": checksum_err,
+            "source": raw_source, "baud": baud, "baud_mode": baud_mode, "baud_locked": baud_locked, "baud_scanning": False,
+            "protocol": protocol, "rx_gpio": rx_gpio, "tx_gpio": tx_gpio,
+            "rx_bytes": rx_bytes, "nmea_ok": nmea_ok, "ubx_ok": ubx_ok, "checksum_err": checksum_err,
             "fix_valid": True, "fix_type": fix_type, "satellites_used": sats,
         }
-    elif rx_bytes is not None and rx_bytes > 0 and (nmea_ok or 0) > 0:
+    elif rx_bytes is not None and rx_bytes > 0 and valid_frames > 0:
         src_prefix = f"{raw_source} · " if raw_source else ""
         ugv_gps = {
             "state": "SEARCHING", "detected": True,
             "label": "Searching Fix", "short_label": "Searching",
-            "detail": f"{src_prefix}{rx_bytes} B · {nmea_ok} NMEA",
-            "source": raw_source, "baud": baud, "rx_gpio": rx_gpio, "tx_gpio": tx_gpio,
-            "rx_bytes": rx_bytes, "nmea_ok": nmea_ok, "checksum_err": checksum_err,
+            "detail": f"{src_prefix}{rx_bytes} B · {_frames_label(nmea_ok, ubx_ok)}{baud_suffix}",
+            "source": raw_source, "baud": baud, "baud_mode": baud_mode, "baud_locked": baud_locked, "baud_scanning": False,
+            "protocol": protocol, "rx_gpio": rx_gpio, "tx_gpio": tx_gpio,
+            "rx_bytes": rx_bytes, "nmea_ok": nmea_ok, "ubx_ok": ubx_ok, "checksum_err": checksum_err,
+            "fix_valid": False, "fix_type": latest_gps.get("fix_type") or "NO_FIX", "satellites_used": latest_gps.get("satellites_used"),
+        }
+    elif baud_scanning and valid_frames == 0:
+        ugv_gps = {
+            "state": "SCANNING", "detected": bool(rx_bytes and rx_bytes > 0),
+            "label": "Auto-Baud Scan", "short_label": "Scanning",
+            "detail": f"Scanning {baud_num or 9600} baud · {rx_bytes or 0} B RX · 0 valid",
+            "source": raw_source, "baud": baud, "baud_mode": baud_mode or "AUTO", "baud_locked": False, "baud_scanning": True,
+            "protocol": protocol, "rx_gpio": rx_gpio, "tx_gpio": tx_gpio,
+            "rx_bytes": rx_bytes or 0, "nmea_ok": nmea_ok or 0, "ubx_ok": ubx_ok or 0, "checksum_err": checksum_err,
             "fix_valid": False, "fix_type": latest_gps.get("fix_type") or "NO_FIX", "satellites_used": latest_gps.get("satellites_used"),
         }
     elif rx_bytes is not None and rx_bytes > 0:
+        invalid_hint = (
+            f"{rx_bytes} B RX · 0 valid ({baud_num or 9600} baud · cek TX/RX, 5V, atau GPS_BAUD)"
+            if rx_bytes < 16
+            else f"{rx_bytes} B RX · 0 NMEA/UBX ({baud_num or 9600} baud · coba GPS_SCAN / GPS_BAUD)"
+        )
         ugv_gps = {
             "state": "UART_INVALID", "detected": True,
             "label": "UART Invalid", "short_label": "Baud Err",
-            "detail": f"{rx_bytes} B RX · 0 NMEA ({baud or 9600} baud)",
-            "source": raw_source, "baud": baud, "rx_gpio": rx_gpio, "tx_gpio": tx_gpio,
-            "rx_bytes": rx_bytes, "nmea_ok": nmea_ok or 0, "checksum_err": checksum_err,
+            "detail": invalid_hint,
+            "source": raw_source, "baud": baud, "baud_mode": baud_mode, "baud_locked": False, "baud_scanning": False,
+            "protocol": protocol, "rx_gpio": rx_gpio, "tx_gpio": tx_gpio,
+            "rx_bytes": rx_bytes, "nmea_ok": nmea_ok or 0, "ubx_ok": ubx_ok or 0, "checksum_err": checksum_err,
             "fix_valid": False, "fix_type": latest_gps.get("fix_type") or "NO_FIX", "satellites_used": latest_gps.get("satellites_used"),
         }
     else:
         ugv_gps = {
             "state": "NOT_DETECTED", "detected": False,
             "label": "Not Detected", "short_label": "Not Detected",
-            "detail": f"0 B · UART2 RX{rx_gpio if rx_gpio is not None else 16}/TX{tx_gpio if tx_gpio is not None else 15}",
-            "source": None, "baud": baud, "rx_gpio": rx_gpio, "tx_gpio": tx_gpio,
-            "rx_bytes": rx_bytes if rx_bytes is not None else 0, "nmea_ok": nmea_ok or 0, "checksum_err": checksum_err or 0,
+            "detail": f"0 B · UART2 RX{rx_gpio if rx_gpio is not None else 16}/TX{tx_gpio if tx_gpio is not None else 15}{baud_suffix}",
+            "source": None, "baud": baud, "baud_mode": baud_mode, "baud_locked": False, "baud_scanning": False,
+            "protocol": protocol, "rx_gpio": rx_gpio, "tx_gpio": tx_gpio,
+            "rx_bytes": rx_bytes if rx_bytes is not None else 0, "nmea_ok": nmea_ok or 0, "ubx_ok": ubx_ok or 0, "checksum_err": checksum_err or 0,
             "fix_valid": False, "fix_type": latest_gps.get("fix_type") or "NO_FIX", "satellites_used": latest_gps.get("satellites_used"),
         }
     return {"microsd": microsd, "ugv_gps": ugv_gps}
@@ -1480,7 +1528,10 @@ def summarize(store, sid, filters=None):
         ug["gps_source"] = hardware["ugv_gps"]["source"]
         ug["gps_rx_bytes"] = hardware["ugv_gps"]["rx_bytes"]
         ug["gps_nmea_ok"] = hardware["ugv_gps"]["nmea_ok"]
+        ug["gps_ubx_ok"] = hardware["ugv_gps"]["ubx_ok"]
         ug["gps_baud"] = hardware["ugv_gps"]["baud"]
+        ug["gps_baud_mode"] = hardware["ugv_gps"]["baud_mode"]
+        ug["gps_protocol"] = hardware["ugv_gps"]["protocol"]
         ug["gps_rx_gpio"] = hardware["ugv_gps"]["rx_gpio"]
         ug["gps_tx_gpio"] = hardware["ugv_gps"]["tx_gpio"]
     return {

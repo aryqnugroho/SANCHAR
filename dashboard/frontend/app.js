@@ -24,7 +24,7 @@ const NODE = {1:{name:'SHM',color:'#186346',darkColor:'#8fd1a9',bg:'#eef6f2'},2:
 const ZONES = ['NO_NODE','NODE1_ONLY','NODE2_ONLY','NODE1_NODE2','NODE3_ONLY','NODE1_NODE3','NODE2_NODE3','ALL_NODES'];
 const stateLabels = {completed:'Selesai',recording:'Merekam',waiting:'Menunggu perangkat',reconnecting:'Koneksi terputus',interrupted:'Terhenti',failed:'Gagal',stopping:'Menghentikan',draining:'Menyelesaikan indeks'};
 const linkTone = state => ({CONNECTED:'teal',AVAILABLE:'teal',BOTH:'teal',UAV_RX:'teal',TX_SENT:'teal',ACCEPTED:'teal',UGV_RF_ATI7:'teal','3D':'teal','2D':'teal',DGPS:'teal',GPS_FIX:'teal',MATCH:'teal',DEGRADED:'amber',STALE:'amber',TX_ONLY:'amber',UGV_TX:'amber',OUT_OF_ORDER:'amber',NO_FIX:'amber',REVIEW_DIFFERENCE:'amber',DISCONNECTED:'red',CRC_ERROR:'red',FRAMING_ERROR:'red',FRAME_OVERFLOW:'red'})[state] || 'gray';
-const hwTone = state => ({CONNECTED:'teal',FIX:'teal',SEARCHING:'amber',UART_INVALID:'amber',ERROR:'amber',NOT_DETECTED:'red'})[state] || 'gray';
+const hwTone = state => ({CONNECTED:'teal',FIX:'teal',SEARCHING:'amber',SCANNING:'amber',UART_INVALID:'amber',ERROR:'amber',NOT_DETECTED:'red'})[state] || 'gray';
 function fmtBitrate(bps) {
   if (!finite(bps)) return {val:'N/A', unit:''};
   return Number(bps) >= 1000 ? {val:num(Number(bps)/1000, 2), unit:'kbps'} : {val:num(bps, 1), unit:'bit/s'};
@@ -476,13 +476,16 @@ function realLinkPanel(kpiBandHtml = '') {
   const liveTag = isLive ?badge('LIVE · '+(S.live.device_role||'UART'),'teal',true):badge('Sesi tersimpan','gray');
   const rssiFoot=sikRssi.valid?`SiK RSSI: UGV ${finite(sikRssi.ugv_rssi_dbm)?num(sikRssi.ugv_rssi_dbm,1)+' dBm':'N/A'} · UAV ${finite(sikRssi.uav_rssi_dbm)?num(sikRssi.uav_rssi_dbm,1)+' dBm':'N/A'}${finite(sikRssi.snr_db)?' · SNR '+num(sikRssi.snr_db,1)+' dB':''}`:'';
   const gpsTitle = gpsHw.source ? `GPS · ${esc(gpsHw.source)}` : 'GPS Module';
+  const gpsBaudBtn = (isLive && S.live.device_role !== 'UAV')
+    ? `<button type="button" class="btn small subtle" data-action="gps-baud-modal" title="Ubah baud rate GPS UART2 UGV (USB/BLE)">Atur Baud</button>`
+    : '';
   const hwBar = kpiBandHtml ? `<div class="hw-status-bar" aria-label="Deteksi perangkat keras fisik ESP32-S3 UGV">
     <div class="hw-status-item">
       <div class="hw-status-head"><span class="hw-status-label">MicroSD · SPI GPIO10–13</span>${badge(sdHw.label,hwTone(sdHw.state),true)}</div>
       <div class="hw-status-detail">${esc(sdHw.detail)}</div>
     </div>
     <div class="hw-status-item">
-      <div class="hw-status-head"><span class="hw-status-label">${gpsTitle} · UART2 RX${gpsHw.rx_gpio??16}/TX${gpsHw.tx_gpio??15}</span>${badge(gpsHw.label,hwTone(gpsHw.state),true)}</div>
+      <div class="hw-status-head"><span class="hw-status-label">${gpsTitle} · UART2 RX${gpsHw.rx_gpio??16}/TX${gpsHw.tx_gpio??15}</span>${badge(gpsHw.label,hwTone(gpsHw.state),true)}${gpsBaudBtn}</div>
       <div class="hw-status-detail">${esc(gpsHw.detail)}</div>
     </div>
   </div>` : '';
@@ -955,16 +958,48 @@ function methodologyView() {
     },
     {
       id:'doc-sd-gnss', tag:'Penyimpanan & Spasial',
-      title:'Ketahanan MicroSD, Fiksasi GNSS/GPS, & Rumus Geodetik Haversine',
-      keywords:'microsd sd_status sd_ready sd_queue_dropped sd_write_errors full_log gnss gps neo-6m neo-m8n fix_valid no_fix 2d 3d user provided measured haversine',
+      title:'Ketahanan MicroSD, Fiksasi GNSS/GPS, Baud Rate M8N, & Haversine',
+      keywords:'microsd sd_status sd_ready sd_queue_dropped sd_write_errors full_log gnss gps neo-6m neo-m8n fix_valid no_fix 2d 3d user provided measured haversine baud baudrate baud err uart invalid 38400 57600 115200 9600 19200 4800 230400 auto-baud ubx ubx-nav-pvt ubx-nav-dop flight controller pixhawk gps_baud gps_scan gps_diag nvs preferences',
       body:`<h3>Isolasi Task MicroSD (<code>sd_status</code>)</h3>
       <p>Pencatatan <code>FULL_LOG</code> pada UGV dijalankan oleh task FreeRTOS terpisah. Apabila kartu MicroSD belum terpasang atau gagal di-mount (<code>sd_ready = false</code>), UGV menaikkan penghitung <code>sd_queue_dropped</code> atau <code>sd_write_errors</code> secara transparan <strong>tanpa menghentikan penerimaan paket UDP dari node maupun pengiriman radio SiK ke UAV</strong>.</p>
       <h3>Status GNSS &amp; Perhitungan Jarak Peta</h3>
       <ul>
         <li><strong>Status Fiksasi (<code>data.gnss</code>):</strong> <code>fix_valid = true/false</code> dengan tipe <code>NO_FIX</code>, <code>2D</code>, atau <code>3D</code>. Selama modul GPS belum mengunci satelit, posisi ditampilkan jujur sebagai <code>NOT MEASURED</code> (bukan koordinat <code>0, 0</code>).</li>
-        <li><strong>Pemisahan Provenance Peta:</strong> Koordinat hasil bacaan NMEA diberi label <code>MEASURED (GNSS FIX)</code>, sedangkan titik referensi yang ditandai pengguna melalui dashboard diberi label eksplisit <code>USER PROVIDED (PIN MANUAL)</code> tanpa memodifikasi berkas log mentah.</li>
+        <li><strong>Pemisahan Provenance Peta:</strong> Koordinat hasil bacaan NMEA atau UBX diberi label <code>MEASURED (GNSS FIX)</code>, sedangkan titik referensi yang ditandai pengguna melalui dashboard diberi label eksplisit <code>USER PROVIDED (PIN MANUAL)</code> tanpa memodifikasi berkas log mentah.</li>
       </ul>
-      <code class="formula">d = 2R · arcsin(√(sin²(Δφ/2) + cos(φ₁)·cos(φ₂)·sin²(Δλ/2)))   [R = 6.371.000 m · Haversine WGS84]</code>`
+      <code class="formula">d = 2R · arcsin(√(sin²(Δφ/2) + cos(φ₁)·cos(φ₂)·sin²(Δλ/2)))   [R = 6.371.000 m · Haversine WGS84]</code>
+      <h3>Pengaturan &amp; Cara Mengganti Baud Rate GPS UGV (NEO-6M / NEO-M8N Flight Controller)</h3>
+      <p>Modul GPS <strong>M8N bawaan Flight Controller</strong> (Pixhawk, ArduPilot, PX4, BN-880, Radiolink) sering menggunakan baud rate <code>38400</code>, <code>57600</code>, atau <code>115200</code> (bukan <code>9600</code>) dan banyak yang dikonfigurasi hanya mengirim frame biner <strong>UBX</strong> (<code>UBX-NAV-PVT</code> + <code>UBX-NAV-DOP</code>) dengan NMEA dimatikan. Firmware ESP32-S3 UGV kini mendukung <strong>Auto-Baud Non-Blocking</strong> serta dekoder <strong>NMEA-0183 + UBX</strong> secara <em>read-only</em> tanpa mengubah konfigurasi EEPROM modul GPS sehingga modul tetap aman dikembalikan ke Flight Controller.</p>
+      <div class="docs-table-wrap"><table class="docs-table">
+        <thead><tr><th>Baud Rate (UART2)</th><th>Keterangan &amp; Modul Umum</th></tr></thead>
+        <tbody>
+          <tr><td><code>AUTO</code> (Default)</td><td>Memindai otomatis <code>9600 &rarr; 38400 &rarr; 57600 &rarr; 115200 &rarr; 19200 &rarr; 4800 &rarr; 230400</code> (<code>2,5 detik</code> per kandidat), mengunci saat menerima <code>&ge; 2</code> NMEA atau <code>&ge; 1</code> UBX valid, lalu menyimpannya ke NVS ESP32-S3.</td></tr>
+          <tr><td><code>9600</code></td><td>Bawaan pabrik u-blox NEO-6M / NEO-M8N standar NMEA.</td></tr>
+          <tr><td><code>38400</code> / <code>57600</code> / <code>115200</code></td><td>Baud rate paling umum pada GPS M8N Flight Controller (ArduPilot/PX4/INAV/Betaflight).</td></tr>
+          <tr><td><code>4800</code> / <code>19200</code> / <code>230400</code></td><td>Opsi tambahan untuk modul NMEA lama maupun receiver rate tinggi.</td></tr>
+        </tbody>
+      </table></div>
+      <p><strong>4 Cara Mengganti Baud Rate GPS UGV di Masa Depan:</strong></p>
+      <ol>
+        <li><strong>Otomatis (<code>AUTO</code>, Tanpa Konfigurasi):</strong> Cukup hubungkan GPS ke <code>UART2</code> (<code>RX=GPIO16</code>, <code>TX=GPIO15</code>, daya <strong><code>5V</code></strong> dan <code>GND</code>). Ketika byte mulai mengalir, firmware mendeteksi baud dan protokol (<code>NMEA</code> / <code>UBX</code>) secara otomatis.</li>
+        <li><strong>Langsung dari Dashboard Live (USB maupun BLE):</strong> Saat sesi live UGV aktif, klik tombol <strong>Atur Baud</strong> pada kartu status <code>GPS · UART2 RX16/TX15</code> di halaman <strong>Ringkasan</strong>, pilih <code>AUTO</code> atau angka baud spesifik, lalu klik <strong>Terapkan Baud Rate</strong>.</li>
+        <li><strong>Melalui Perintah Serial USB (<code>115200</code>, akhiran <code>\\n</code>) atau BLE NUS RX:</strong> Perubahan langsung aktif dan otomatis tersimpan ke NVS agar tetap diingat setelah reboot.</li>
+      </ol>
+      <pre class="docs-pre"># Cek baud aktif, protokol (NMEA/UBX), jumlah byte RX, dan error checksum
+GPS_DIAG
+
+# Paksa baud rate spesifik (tersimpan di NVS lintas reboot)
+GPS_BAUD 38400
+GPS_BAUD 57600
+GPS_BAUD 115200
+GPS_BAUD 9600
+
+# Kembalikan ke mode Auto-Baud atau paksa scan ulang semua kandidat baud sekarang
+GPS_BAUD AUTO
+GPS_SCAN</pre>
+      <ol start="4">
+        <li><strong>Melalui Kode Firmware / <code>platformio.ini</code> (Compile-Time Default):</strong> Untuk menetapkan nilai bawaan baru saat <em>flashing</em>, ubah <code>GpsConfig::UART_BAUD</code> dan <code>AUTO_BAUD_DEFAULT</code> di <code>firmware/ugv/esp32s3_ugv/src/main.cpp</code>, atau tambahkan flag build di <code>firmware/ugv/esp32s3_ugv/platformio.ini</code> (<code>-DGPS_UART_BAUD=38400</code> dan opsional <code>-DGPS_AUTO_BAUD_DEFAULT=false</code>), lalu unggah lewat <code>pio run -d firmware/ugv/esp32s3_ugv -t upload --upload-port COM31</code>. Nilai compile-time baru otomatis menyinkronkan NVS pada boot pertama.</li>
+      </ol>`
     },
     {
       id:'doc-scenarios', tag:'Metodologi Pengujian',
@@ -1019,7 +1054,9 @@ function methodologyView() {
           <tr><td><code>SIK_PAUSE</code></td><td>UGV</td><td>Menjeda pengiriman frame SiK dari UGV selama <code>10 detik</code> untuk pengujian diagnostik atau inspeksi kabel tanpa banjir data.</td></tr>
           <tr><td><code>SIK_APPLY_433_OPT</code></td><td>UGV</td><td>Menerapkan profil optimal 433 MHz (<code>ATS10=20</code>, <code>ATS15=131</code>, <code>AT&amp;W</code>, <code>ATZ</code>) lalu memverifikasi ulang lewat <code>ATI5</code>.</td></tr>
           <tr><td><code>SIK_PINSCAN</code></td><td>UAV-01</td><td>Memindai pin GPIO aman secara pasif (mode <code>INPUT</code>) dan mengendus sinyal UART RX untuk memastikan kabel TX radio SiK terhubung ke <code>GPIO16 (RX2)</code> atau <code>GPIO18 (D18)</code>.</td></tr>
-          <tr><td><code>GPS_DIAG</code></td><td>UGV</td><td>Menampilkan ringkasan diagnostik receiver GNSS NEO-M8N (jumlah byte NMEA, checksum error, tipe fix, satelit, HDOP, dan kalimat NMEA terakhir).</td></tr>
+          <tr><td><code>GPS_DIAG</code></td><td>UGV</td><td>Menampilkan ringkasan diagnostik receiver GNSS (baud aktif, mode <code>AUTO/MANUAL</code>, protokol <code>NMEA/UBX</code>, byte RX, checksum error, tipe fix, satelit, HDOP).</td></tr>
+          <tr><td><code>GPS_BAUD &lt;rate|AUTO&gt;</code></td><td>UGV</td><td>Mengganti baud rate <code>UART2</code> GPS secara langsung (<code>4800</code>, <code>9600</code>, <code>19200</code>, <code>38400</code>, <code>57600</code>, <code>115200</code>, <code>230400</code>, atau <code>AUTO</code>) dan menyimpannya ke NVS.</td></tr>
+          <tr><td><code>GPS_SCAN</code></td><td>UGV</td><td>Memicu pemindaian ulang seluruh kandidat baud rate GPS (<code>4800–230400</code>) seketika tanpa reboot UGV.</td></tr>
         </tbody>
       </table></div>
       <div class="docs-callout amber"><strong>Catatan Perangkat Keras USB Serial (CH9102 vs CH343)</strong>Jangan mencolokkan USB langsung ke modul radio SiK ketika pin UART-nya sedang terhubung ke ESP32. Pada board UAV dengan chip <strong>CH9102</strong>, setelah <em>flashing</em> mungkin dibutuhkan pulsa reset RTS singkat (<code>dtr=False, rts=True &rarr; 150 ms &rarr; rts=False</code>) agar ESP32 mulai memancarkan stream <code>UAV_JSON:</code>; sedangkan chip <strong>CH343</strong> pada ESP32-S3 UGV dapat dibuka tanpa memicu reset.</div>`
@@ -1132,7 +1169,7 @@ python3 ~/sanchar_uav/sanchar_uav_daemon.py</pre>
         <thead><tr><th>Perangkat</th><th>Subsistem / Bus</th><th>Pemetaan Pin &amp; Aturan Kelistrikan</th></tr></thead>
         <tbody>
           <tr><td><strong>UGV · ESP32-S3</strong></td><td>Radio SiK 433 MHz (<code>UART1</code>, <code>57600</code> baud)</td><td><code>GPIO17 (TX1)</code> &rarr; TELEM Pin 2 (<code>RX</code> radio) &middot; <code>GPIO18 (RX1)</code> &larr; TELEM Pin 3 (<code>TX</code> radio)<br>TELEM Pin 1 &rarr; <strong><code>5V</code></strong> (jangan <code>3V3</code>) &middot; Pin 6 &rarr; <code>GND</code> &middot; Pin 4/5 (<code>CTS/RTS</code>) <strong>tidak dihubungkan</strong>.</td></tr>
-          <tr><td><strong>UGV · ESP32-S3</strong></td><td>GNSS NEO-M8N (<code>UART2</code>, <code>9600</code> baud)</td><td><code>GPIO16 (RX2)</code> &larr; <code>TX</code> GNSS &middot; <code>GPIO15 (TX2)</code> &rarr; <code>RX</code> GNSS &middot; Daya &amp; <code>GND</code>.</td></tr>
+          <tr><td><strong>UGV · ESP32-S3</strong></td><td>GNSS NEO-6M / M8N FC (<code>UART2</code>, Auto-Baud <code>4800–230400</code>, NMEA &amp; UBX)</td><td><code>GPIO16 (RX2)</code> &larr; <code>TX</code> GNSS &middot; <code>GPIO15 (TX2)</code> &rarr; <code>RX</code> GNSS &middot; <strong><code>5V</code></strong> (wajib untuk modul M8N Flight Controller) &amp; <code>GND</code>. Pin kompas <code>SCL/SDA</code> dibiarkan tidak terhubung.</td></tr>
           <tr><td><strong>UGV · ESP32-S3</strong></td><td>MicroSD (<code>SPI2</code>) &amp; Daya Lapangan</td><td><code>CS = GPIO10</code>, <code>SCK = GPIO12</code>, <code>MOSI = GPIO11</code>, <code>MISO = GPIO13</code>, <code>3V3</code>, <code>GND</code>.<br>USB Serial (<code>CH343</code>) untuk flashing/kabel; UBEC <code>5V</code> untuk operasi nirkabel BLE.</td></tr>
           <tr><td><strong>UAV · Raspberry Pi 5</strong></td><td>Radio SiK + Flight Controller</td><td><strong>SiK 433 MHz:</strong> adaptor USB FTDI langsung ke port USB Raspi 5 (<code>/dev/serial/by-id/usb-FTDI_*</code> @ <code>57600</code>).<br><strong>Flight Controller:</strong> UART GPIO Raspi <code>/dev/ttyAMA0</code> (Pin 8 <code>TXD</code> / Pin 10 <code>RXD</code> + <code>GND</code>) &rarr; <code>mavlink-routerd</code> &rarr; <code>tcp:127.0.0.1:5760</code>.</td></tr>
           <tr><td><strong>UAV-01 · ESP32 DevKit V1</strong></td><td>SiK Cadangan RX-Only (<code>CH9102</code>)</td><td><code>GPIO17 (TX2)</code> &rarr; TELEM Pin 2 (<code>RX</code>) &middot; <code>GPIO16 (RX2)</code> atau <code>GPIO18 (D18)</code> &larr; TELEM Pin 3 (<code>TX</code>, auto-detect saat boot) &middot; <code>5V</code> &amp; <code>GND</code>. Wi-Fi &amp; BT tetap mati.</td></tr>
@@ -1150,6 +1187,7 @@ python3 ~/sanchar_uav/sanchar_uav_daemon.py</pre>
           <tr><td>Raspi 5: <code>SiK USB serial device not found</code></td><td>Adaptor FTDI belum terbaca atau memakai kabel USB pengisi daya tanpa jalur data.</td><td>Cek <code>ls -l /dev/serial/by-id/* /dev/ttyUSB*</code>; pastikan konektor USB terpasang rapat memakai kabel data.</td></tr>
           <tr><td>Raspi 5: <code>--diag</code> gagal (<code>at_ok=False</code>)</td><td>UGV masih aktif mengirim frame <code>@SIK</code> saat <code>+++</code> dikirim, atau baud radio belum <code>57600</code>.</td><td>Kirim perintah <code>SIK_PAUSE</code> lewat serial <code>COM31</code> untuk mengheningkan TX UGV selama <code>10 detik</code>, lalu jalankan <code>--diag</code> ulang.</td></tr>
           <tr><td><code>fix=NO_FIX(0)</code> atau jarak <code>dist=N/A</code> di Raspi 5 / Peta</td><td>Antena GPS masih indoor atau <code>mavlink-routerd</code> belum aktif, atau GPS UGV belum fix.</td><td>Cek <code>ps aux | grep mavlink-routerd</code> dan uji di ruang terbuka. Untuk jarak uji indoor sementara, pakai flag <code>--ugv-lat --ugv-lon</code> di Raspi 5 atau pin manual pada Peta Dashboard.</td></tr>
+          <tr><td>GPS UGV tampil <code>UART Invalid</code> / <code>Baud Err</code></td><td><strong>Jika RX &ge; 16 B:</strong> baud rate modul M8N FC (umumnya <code>38400/57600/115200</code>) tidak cocok atau memakai protokol biner UBX.<br><strong>Jika RX mentok <code>0–1 B</code>:</strong> kabel <code>TX/RX</code> tertukar, tidak tersambung silang, atau modul FC M8N kekurangan daya (memakai <code>3V3</code> bukan <code>5V</code>).</td><td>Pastikan pin <code>TX</code> GPS masuk ke <code>GPIO16 (RX2)</code> dan <code>RX</code> GPS ke <code>GPIO15 (TX2)</code> serta daya dari rel <strong><code>5V</code></strong>. Flash firmware UGV terbaru (Auto-Baud + UBX), atau ubah baud langsung lewat tombol <strong>Atur Baud</strong> / perintah <code>GPS_SCAN</code> / <code>GPS_BAUD 38400</code>.</td></tr>
         </tbody>
       </table></div>`
     },
@@ -1270,6 +1308,35 @@ function render() {
   if(!chartDrag&&S.view==='overview'&&S.summary){mountMaps(S.summary,{onSavePin:saveSinglePin,onDeletePin:deleteSinglePin});}
   if(!chartDrag&&S.view==='methodology'){requestAnimationFrame(syncDocsScrollSpy);}
   if(id){const restore=document.getElementById(id);if(restore&&!restore.disabled){restore.focus({preventScroll:true});try{restore.setSelectionRange(start,end);}catch{}}}
+}
+function buildGpsBaudModalHtml(gpsHw) {
+  const curBaud = gpsHw?.baud ? String(gpsHw.baud) : '9600';
+  const curMode = gpsHw?.baud_mode || 'AUTO';
+  const curSelected = curMode === 'AUTO' ? 'AUTO' : curBaud;
+  const opts = [
+    ['AUTO', 'AUTO (Auto-Detect 4800–230400 baud)'],
+    ['4800', '4800 baud (Manual)'],
+    ['9600', '9600 baud (Manual · Default NEO-6M/M8N)'],
+    ['19200', '19200 baud (Manual)'],
+    ['38400', '38400 baud (Manual · Umum FC M8N)'],
+    ['57600', '57600 baud (Manual · Umum FC M8N)'],
+    ['115200', '115200 baud (Manual · FC High-Rate)'],
+    ['230400', '230400 baud (Manual)'],
+  ];
+  return `<p>Ubah baud rate <code>UART2</code> GPS UGV (<code>RX=GPIO${esc(gpsHw?.rx_gpio??16)}</code>, <code>TX=GPIO${esc(gpsHw?.tx_gpio??15)}</code>) tanpa memutus perekaman live. Pilihan tersimpan di NVS ESP32-S3.</p>
+    <div class="recording-meta-grid">
+      <div><span>Status GPS</span><strong>${esc(gpsHw?.label||'N/A')}</strong></div>
+      <div><span>Baud &amp; Mode Aktif</span><strong class="mono">${esc(curBaud)} (${esc(curMode)})</strong></div>
+      <div><span>Protokol / RX</span><strong class="mono">${esc(gpsHw?.protocol||'NONE')} · ${num(gpsHw?.rx_bytes??0)} B</strong></div>
+      <div><span>Detail</span><span>${esc(gpsHw?.detail||'—')}</span></div>
+    </div>
+    <label>Mode / Baud Rate Target
+      <select id="gps-baud-select">${opts.map(([v,lbl])=>`<option value="${v}" ${curSelected===v?'selected':''}>${lbl}</option>`).join('')}</select>
+    </label>
+    <div class="pin-presets">
+      <button type="button" class="btn small" data-action="gps-scan-now">${icon('refresh')}<span>Scan Auto-Baud Sekarang</span></button>
+      <button type="button" class="btn small" data-action="gps-diag-now">${icon('info')}<span>Kirim GPS_DIAG</span></button>
+    </div>`;
 }
 async function saveMapPins(pins, toastMsg='Pin lokasi referensi disimpan (USER PROVIDED).') {
   if(!S.id)return;
@@ -1587,6 +1654,37 @@ document.addEventListener('click',async event=>{
         break;
       }
       case 'map-pin-modal':{if(!S.summary)return toast('Pilih pengujian terlebih dahulu.');modal('Pin Referensi Lokasi (USER PROVIDED)',buildPinModalHtml(S.summary,target.dataset.pinKey||null),button('Tutup','modal-close')+button('Simpan pin peta','save-map-pins','check','primary'));break;}
+      case 'gps-baud-modal':{
+        if(!S.live?.active)return toast('Koneksi live UGV belum aktif.');
+        const gpsHw=S.summary?.hardware?.ugv_gps||{};
+        modal('Pengaturan Baud Rate GPS UGV (UART2)',buildGpsBaudModalHtml(gpsHw),button('Batal','modal-close')+button('Terapkan Baud Rate','apply-gps-baud','check','primary'));
+        break;
+      }
+      case 'apply-gps-baud':{
+        const val=($('#gps-baud-select')?.value||'AUTO').trim();
+        const cmd=val==='AUTO'?'GPS_BAUD AUTO':`GPS_BAUD ${val}`;
+        target.disabled=true;
+        await api('/api/live/command',{method:'POST',body:JSON.stringify({command:cmd})});
+        $('#modal').close();
+        toast(`Perintah ${cmd} dikirim ke UGV.`);
+        await refresh({sessions:false});
+        break;
+      }
+      case 'gps-scan-now':{
+        target.disabled=true;
+        await api('/api/live/command',{method:'POST',body:JSON.stringify({command:'GPS_SCAN'})});
+        toast('Perintah GPS_SCAN dikirim ke UGV.');
+        target.disabled=false;
+        await refresh({sessions:false});
+        break;
+      }
+      case 'gps-diag-now':{
+        target.disabled=true;
+        await api('/api/live/command',{method:'POST',body:JSON.stringify({command:'GPS_DIAG'})});
+        toast('Perintah GPS_DIAG dikirim ke UGV.');
+        target.disabled=false;
+        break;
+      }
       case 'save-map-pins':{
         const pins={};
         for(const row of document.querySelectorAll('[data-pin-row]')){

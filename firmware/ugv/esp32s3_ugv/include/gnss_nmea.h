@@ -36,19 +36,75 @@ struct GnssSnapshot {
     uint64_t rxBytes = 0;
     uint32_t sentencesOk = 0;
     uint32_t checksumErrors = 0;
+    uint32_t ubxFramesOk = 0;
+    uint32_t ubxChecksumErrors = 0;
+    const char* protocol = "NONE";
     char detectedModule[24] = {0};
     bool exactModuleDetected = false;
 };
 
 /**
- * Incremental, talker-agnostic NMEA-0183 parser for u-blox NEO-6M ($GP) and
- * NEO-M8N ($GN, $GP, $GL, $GA, $GB) receivers with zero heap allocations.
+ * Incremental, talker-agnostic NMEA-0183 and u-blox UBX (NAV-PVT, NAV-DOP, MON-VER)
+ * parser for u-blox NEO-6M ($GP) and NEO-M8N receivers with zero heap allocations.
  */
 class GnssNmeaParser {
 
 public:
     explicit GnssNmeaParser(uint32_t fixTimeoutMs = 5000UL)
         : fixTimeoutMs_(fixTimeoutMs) {}
+
+    /**
+     * Reset parser state and counters while preserving configured fix timeout.
+     */
+    void reset() {
+        lineLen_ = 0;
+        collecting_ = false;
+        lineOverflowed_ = false;
+        rxBytes_ = 0;
+        sentencesOk_ = 0;
+        checksumErrors_ = 0;
+        ubxFramesOk_ = 0;
+        ubxChecksumErrors_ = 0;
+        hasSentence_ = false;
+        lastSentenceMs_ = 0;
+        lastRawSentence_[0] = '\0';
+        hasFix_ = false;
+        hasValidFixEver_ = false;
+        lastValidFixMs_ = 0;
+        ggaQuality_ = 0;
+        hasGsaSample_ = false;
+        lastGsaMs_ = 0;
+        gsaFixMode_ = 1;
+        latitudeDeg_ = 0.0;
+        longitudeDeg_ = 0.0;
+        altitudeValid_ = false;
+        altitudeM_ = 0.0f;
+        satellitesUsed_ = 0;
+        hdopValid_ = false;
+        hdop_ = 0.0f;
+        speedValid_ = false;
+        speedMS_ = 0.0f;
+        courseValid_ = false;
+        courseDeg_ = 0.0f;
+        timestampValid_ = false;
+        positionTimestamp_[0] = '\0';
+        utcAnchorValid_ = false;
+        utcAnchorEpochMs_ = 0;
+        utcAnchorMonoMs_ = 0;
+        exactModule_[0] = '\0';
+        exactModuleDetected_ = false;
+        seenMultiGnssTalker_ = false;
+        seenGpTalker_ = false;
+        seenUbxNav_ = false;
+        ubxState_ = 0;
+        ubxClass_ = 0;
+        ubxId_ = 0;
+        ubxPayloadLen_ = 0;
+        ubxPayloadIdx_ = 0;
+        ubxCkA_ = 0;
+        ubxCkB_ = 0;
+        ubxTextLen_ = 0;
+    }
 
     /**
      * Send a non-blocking UBX-MON-VER poll frame so u-blox modules (NEO-6M, NEO-7M, NEO-M8N, etc.)
@@ -64,7 +120,9 @@ public:
      */
     void feed(char ch, uint32_t nowMs) {
         rxBytes_++;
-        feedUbxByte(static_cast<uint8_t>(ch));
+        if (feedUbxByte(static_cast<uint8_t>(ch), nowMs)) {
+            return;
+        }
 
         if (ch == '\r') {
             return;
@@ -130,6 +188,9 @@ public:
         out.rxBytes = rxBytes_;
         out.sentencesOk = sentencesOk_;
         out.checksumErrors = checksumErrors_;
+        out.ubxFramesOk = ubxFramesOk_;
+        out.ubxChecksumErrors = ubxChecksumErrors_;
+        out.protocol = detectedProtocol();
         out.exactModuleDetected = exactModuleDetected_;
         const char* mod = detectedModule();
         if (mod[0] != '\0') {
@@ -275,6 +336,23 @@ public:
         return exactModuleDetected_;
     }
 
+    uint32_t validFrameCount() const {
+        return sentencesOk_ + ubxFramesOk_;
+    }
+
+    const char* detectedProtocol() const {
+        if (sentencesOk_ > 0U && ubxFramesOk_ > 0U) {
+            return "NMEA+UBX";
+        }
+        if (sentencesOk_ > 0U) {
+            return "NMEA";
+        }
+        if (ubxFramesOk_ > 0U) {
+            return "UBX";
+        }
+        return "NONE";
+    }
+
     const char* detectedModule() const {
         if (exactModule_[0] != '\0') {
             return exactModule_;
@@ -284,6 +362,9 @@ public:
         }
         if (seenGpTalker_) {
             return "GPS NMEA";
+        }
+        if (seenUbxNav_) {
+            return "u-blox UBX";
         }
         return "";
     }
@@ -317,6 +398,8 @@ private:
     uint64_t rxBytes_ = 0;
     uint32_t sentencesOk_ = 0;
     uint32_t checksumErrors_ = 0;
+    uint32_t ubxFramesOk_ = 0;
+    uint32_t ubxChecksumErrors_ = 0;
     bool hasSentence_ = false;
     uint32_t lastSentenceMs_ = 0;
     char lastRawSentence_[96] = {0};
@@ -351,10 +434,16 @@ private:
     bool exactModuleDetected_ = false;
     bool seenMultiGnssTalker_ = false;
     bool seenGpTalker_ = false;
+    bool seenUbxNav_ = false;
 
     uint8_t ubxState_ = 0;
+    uint8_t ubxClass_ = 0;
+    uint8_t ubxId_ = 0;
     uint16_t ubxPayloadLen_ = 0;
     uint16_t ubxPayloadIdx_ = 0;
+    uint8_t ubxCkA_ = 0;
+    uint8_t ubxCkB_ = 0;
+    uint8_t ubxPayload_[160] = {0};
     char ubxTextBuf_[160] = {0};
     size_t ubxTextLen_ = 0;
 
@@ -414,48 +503,247 @@ private:
         }
     }
 
-    void feedUbxByte(uint8_t b) {
+    static uint16_t readU16Le(const uint8_t* p) {
+        return static_cast<uint16_t>(p[0]) | (static_cast<uint16_t>(p[1]) << 8);
+    }
+
+    static int32_t readI32Le(const uint8_t* p) {
+        const uint32_t u =
+            static_cast<uint32_t>(p[0]) |
+            (static_cast<uint32_t>(p[1]) << 8) |
+            (static_cast<uint32_t>(p[2]) << 16) |
+            (static_cast<uint32_t>(p[3]) << 24);
+        return static_cast<int32_t>(u);
+    }
+
+    void processUbxNavPvt(uint32_t nowMs) {
+        if (ubxPayloadLen_ < 92U || sizeof(ubxPayload_) < 92U) {
+            return;
+        }
+        seenUbxNav_ = true;
+
+        const uint16_t year = readU16Le(ubxPayload_ + 4U);
+        const uint8_t month = ubxPayload_[6U];
+        const uint8_t day = ubxPayload_[7U];
+        const uint8_t hour = ubxPayload_[8U];
+        const uint8_t minute = ubxPayload_[9U];
+        const uint8_t sec = ubxPayload_[10U];
+        const uint8_t valid = ubxPayload_[11U];
+        const int32_t nano = readI32Le(ubxPayload_ + 16U);
+
+        const uint8_t fixType = ubxPayload_[20U];
+        const uint8_t flags = ubxPayload_[21U];
+        const uint8_t numSV = ubxPayload_[23U];
+
+        const double lon = static_cast<double>(readI32Le(ubxPayload_ + 24U)) * 1e-7;
+        const double lat = static_cast<double>(readI32Le(ubxPayload_ + 28U)) * 1e-7;
+        const float hMslM = static_cast<float>(readI32Le(ubxPayload_ + 36U)) * 0.001f;
+        const float gSpeedMs = static_cast<float>(readI32Le(ubxPayload_ + 60U)) * 0.001f;
+        const float headMotDeg = static_cast<float>(readI32Le(ubxPayload_ + 64U)) * 1e-5f;
+
+        satellitesUsed_ = static_cast<int>(numSV);
+
+        if ((valid & 0x03U) == 0x03U &&
+            year >= 2020U && year <= 2099U &&
+            month >= 1U && month <= 12U) {
+            const int maxDay = daysInMonth(static_cast<int>(year), static_cast<int>(month));
+            if (day >= 1U && static_cast<int>(day) <= maxDay &&
+                hour <= 23U && minute <= 59U && sec <= 59U) {
+                snprintf(
+                    positionTimestamp_,
+                    sizeof(positionTimestamp_),
+                    "%04u-%02u-%02uT%02u:%02u:%02uZ",
+                    static_cast<unsigned>(year),
+                    static_cast<unsigned>(month),
+                    static_cast<unsigned>(day),
+                    static_cast<unsigned>(hour),
+                    static_cast<unsigned>(minute),
+                    static_cast<unsigned>(sec)
+                );
+                timestampValid_ = true;
+
+                const int64_t days = civilToDays(static_cast<int64_t>(year), month, day);
+                if (days >= 0) {
+                    const int64_t secOfDay =
+                        static_cast<int64_t>(hour) * 3600LL +
+                        static_cast<int64_t>(minute) * 60LL +
+                        static_cast<int64_t>(sec);
+                    const int64_t epochMs =
+                        days * 86400000LL +
+                        secOfDay * 1000LL +
+                        (static_cast<int64_t>(nano) / 1000000LL);
+                    if (epochMs >= static_cast<int64_t>(MIN_VALID_UNIX_MS)) {
+                        utcAnchorValid_ = true;
+                        utcAnchorEpochMs_ = static_cast<uint64_t>(epochMs);
+                        utcAnchorMonoMs_ = nowMs;
+                    }
+                }
+            }
+        }
+
+        const bool ok =
+            ((flags & 0x01U) != 0U) &&
+            (fixType >= 2U && fixType <= 4U) &&
+            isfinite(lat) && isfinite(lon) &&
+            lat >= -90.0 && lat <= 90.0 &&
+            lon >= -180.0 && lon <= 180.0;
+
+        if (ok) {
+            latitudeDeg_ = lat;
+            longitudeDeg_ = lon;
+            hasFix_ = true;
+            hasValidFixEver_ = true;
+            lastValidFixMs_ = nowMs;
+
+            if (isfinite(hMslM)) {
+                altitudeM_ = hMslM;
+                altitudeValid_ = true;
+            } else {
+                altitudeValid_ = false;
+            }
+
+            if (isfinite(gSpeedMs) && gSpeedMs >= 0.0f) {
+                speedMS_ = gSpeedMs;
+                speedValid_ = true;
+            } else {
+                speedValid_ = false;
+            }
+
+            if (isfinite(headMotDeg)) {
+                float normCourse = fmodf(headMotDeg, 360.0f);
+                if (normCourse < 0.0f) {
+                    normCourse += 360.0f;
+                }
+                courseDeg_ = normCourse;
+                courseValid_ = true;
+            } else {
+                courseValid_ = false;
+            }
+
+            ggaQuality_ = ((flags & 0x02U) != 0U) ? 2 : 1;
+            gsaFixMode_ = (fixType >= 3U) ? 3 : 2;
+            hasGsaSample_ = true;
+            lastGsaMs_ = nowMs;
+        } else {
+            hasFix_ = false;
+            ggaQuality_ = 0;
+            altitudeValid_ = false;
+            speedValid_ = false;
+            courseValid_ = false;
+        }
+    }
+
+    void processUbxNavDop() {
+        if (ubxPayloadLen_ < 18U || sizeof(ubxPayload_) < 18U) {
+            return;
+        }
+        const uint16_t hdopRaw = readU16Le(ubxPayload_ + 12U);
+        if (hdopRaw > 0U && hdopRaw < 9900U) {
+            hdop_ = static_cast<float>(hdopRaw) * 0.01f;
+            hdopValid_ = true;
+        }
+    }
+
+    void processUbxMessage(uint32_t nowMs) {
+        if (ubxClass_ == 0x0AU && ubxId_ == 0x04U) {
+            ubxTextBuf_[ubxTextLen_] = '\0';
+            detectModuleFromText(ubxTextBuf_);
+        } else if (ubxClass_ == 0x01U && ubxId_ == 0x07U) {
+            processUbxNavPvt(nowMs);
+        } else if (ubxClass_ == 0x01U && ubxId_ == 0x04U) {
+            processUbxNavDop();
+        }
+    }
+
+    bool feedUbxByte(uint8_t b, uint32_t nowMs) {
         switch (ubxState_) {
             case 0:
-                if (b == 0xB5U) ubxState_ = 1;
-                break;
+                if (b == 0xB5U) {
+                    ubxState_ = 1;
+                }
+                return false;
             case 1:
-                ubxState_ = (b == 0x62U) ? 2 : (b == 0xB5U ? 1 : 0);
-                break;
+                if (b == 0x62U) {
+                    ubxState_ = 2;
+                    ubxCkA_ = 0;
+                    ubxCkB_ = 0;
+                    collecting_ = false;
+                    lineLen_ = 0;
+                    lineOverflowed_ = false;
+                    return true;
+                }
+                ubxState_ = (b == 0xB5U) ? 1 : 0;
+                return false;
             case 2:
-                ubxState_ = (b == 0x0AU) ? 3 : 0;
-                break;
+                ubxClass_ = b;
+                ubxCkA_ = static_cast<uint8_t>(ubxCkA_ + b);
+                ubxCkB_ = static_cast<uint8_t>(ubxCkB_ + ubxCkA_);
+                ubxState_ = 3;
+                return true;
             case 3:
-                ubxState_ = (b == 0x04U) ? 4 : 0;
-                break;
+                ubxId_ = b;
+                ubxCkA_ = static_cast<uint8_t>(ubxCkA_ + b);
+                ubxCkB_ = static_cast<uint8_t>(ubxCkB_ + ubxCkA_);
+                ubxState_ = 4;
+                return true;
             case 4:
                 ubxPayloadLen_ = b;
+                ubxCkA_ = static_cast<uint8_t>(ubxCkA_ + b);
+                ubxCkB_ = static_cast<uint8_t>(ubxCkB_ + ubxCkA_);
                 ubxState_ = 5;
-                break;
+                return true;
             case 5:
                 ubxPayloadLen_ |= static_cast<uint16_t>(b) << 8;
+                ubxCkA_ = static_cast<uint8_t>(ubxCkA_ + b);
+                ubxCkB_ = static_cast<uint8_t>(ubxCkB_ + ubxCkA_);
                 ubxPayloadIdx_ = 0U;
                 ubxTextLen_ = 0U;
-                if (ubxPayloadLen_ == 0U || ubxPayloadLen_ > 512U) {
+                if (ubxPayloadLen_ > 512U) {
                     ubxState_ = 0;
+                } else if (ubxPayloadLen_ == 0U) {
+                    ubxState_ = 7;
                 } else {
                     ubxState_ = 6;
                 }
-                break;
+                return true;
             case 6:
-                if (ubxTextLen_ < sizeof(ubxTextBuf_) - 1U) {
+                ubxCkA_ = static_cast<uint8_t>(ubxCkA_ + b);
+                ubxCkB_ = static_cast<uint8_t>(ubxCkB_ + ubxCkA_);
+                if (ubxPayloadIdx_ < sizeof(ubxPayload_)) {
+                    ubxPayload_[ubxPayloadIdx_] = b;
+                }
+                if (ubxClass_ == 0x0AU && ubxId_ == 0x04U &&
+                    ubxTextLen_ < sizeof(ubxTextBuf_) - 1U) {
                     ubxTextBuf_[ubxTextLen_++] = (b >= 32U && b <= 126U) ? static_cast<char>(b) : ' ';
                 }
                 ubxPayloadIdx_++;
                 if (ubxPayloadIdx_ >= ubxPayloadLen_) {
-                    ubxTextBuf_[ubxTextLen_] = '\0';
-                    detectModuleFromText(ubxTextBuf_);
-                    ubxState_ = 0;
+                    ubxState_ = 7;
                 }
-                break;
+                return true;
+            case 7:
+                if (b == ubxCkA_) {
+                    ubxState_ = 8;
+                } else {
+                    ubxChecksumErrors_++;
+                    ubxState_ = (b == 0xB5U) ? 1 : 0;
+                }
+                return true;
+            case 8:
+                if (b == ubxCkB_) {
+                    ubxFramesOk_++;
+                    hasSentence_ = true;
+                    lastSentenceMs_ = nowMs;
+                    processUbxMessage(nowMs);
+                    ubxState_ = 0;
+                } else {
+                    ubxChecksumErrors_++;
+                    ubxState_ = (b == 0xB5U) ? 1 : 0;
+                }
+                return true;
             default:
                 ubxState_ = 0;
-                break;
+                return false;
         }
     }
 

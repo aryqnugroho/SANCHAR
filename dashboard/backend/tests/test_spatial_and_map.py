@@ -279,6 +279,41 @@ class SpatialAndMapTest(unittest.TestCase):
         self.assertEqual(s5["hardware"]["ugv_gps"]["state"], "SEARCHING")
         self.assertEqual(s5["hardware"]["ugv_gps"]["source"], "Multi-GNSS")
 
+        sid_ubx_only = self._import_jsonl([
+            {"record_type": "ugv_gps", "ugv_id": "UGV-01", "ugv_boot_id": "B6", "rx_uptime_ms": 2400, "gps_ready": True, "gps_baud": 38400, "gps_baud_mode": "AUTO", "gps_protocol": "UBX", "fix_valid": False, "fix_type": "NO_FIX", "gps_rx_bytes": 920, "gps_nmea_ok": 0, "gps_ubx_ok": 10, "position_source": "NEO-M8N"},
+        ], "hw_ubx_only")
+        s6 = summarize(self.store, sid_ubx_only)
+        self.assertEqual(s6["hardware"]["ugv_gps"]["state"], "SEARCHING")
+        self.assertTrue(s6["hardware"]["ugv_gps"]["detected"])
+        self.assertEqual(s6["hardware"]["ugv_gps"]["baud"], 38400)
+        self.assertEqual(s6["hardware"]["ugv_gps"]["ubx_ok"], 10)
+        self.assertIn("10 UBX", s6["hardware"]["ugv_gps"]["detail"])
+
+        sid_scanning = self._import_jsonl([
+            {"record_type": "ugv_gps", "ugv_id": "UGV-01", "ugv_boot_id": "B7", "rx_uptime_ms": 2600, "gps_ready": True, "gps_baud": 57600, "gps_baud_mode": "AUTO", "gps_baud_scanning": True, "gps_protocol": "NONE", "fix_valid": False, "fix_type": "NO_FIX", "gps_rx_bytes": 64, "gps_nmea_ok": 0, "gps_ubx_ok": 0},
+        ], "hw_scanning")
+        s7 = summarize(self.store, sid_scanning)
+        self.assertEqual(s7["hardware"]["ugv_gps"]["state"], "SCANNING")
+        self.assertTrue(s7["hardware"]["ugv_gps"]["baud_scanning"])
+        self.assertEqual(s7["hardware"]["ugv_gps"]["short_label"], "Scanning")
+
+        sid_switched = self._import_jsonl([
+            {"record_type": "ugv_gps", "ugv_id": "UGV-01", "ugv_boot_id": "B8", "rx_uptime_ms": 1000, "gps_ready": True, "gps_baud": 9600, "gps_baud_mode": "AUTO", "gps_baud_scanning": True, "fix_valid": False, "fix_type": "NO_FIX", "gps_rx_bytes": 300, "gps_nmea_ok": 0, "gps_ubx_ok": 0},
+            {"record_type": "ugv_gps", "ugv_id": "UGV-01", "ugv_boot_id": "B8", "rx_uptime_ms": 3800, "gps_ready": True, "gps_baud": 38400, "gps_baud_mode": "AUTO", "gps_baud_locked": True, "gps_baud_scanning": False, "gps_protocol": "UBX", "fix_valid": True, "fix_type": "3D", "latitude_deg": -7.2766, "longitude_deg": 112.7947, "satellites_used": 11, "gps_rx_bytes": 420, "gps_nmea_ok": 0, "gps_ubx_ok": 6, "position_source": "NEO-M8N"},
+        ], "hw_switched")
+        s8 = summarize(self.store, sid_switched)
+        self.assertEqual(s8["hardware"]["ugv_gps"]["state"], "FIX")
+        self.assertEqual(s8["hardware"]["ugv_gps"]["baud"], 38400)
+        self.assertEqual(s8["hardware"]["ugv_gps"]["ubx_ok"], 6)
+        self.assertEqual(s8["hardware"]["ugv_gps"]["rx_bytes"], 420)
+
+        sid_low_bytes = self._import_jsonl([
+            {"record_type": "ugv_gps", "ugv_id": "UGV-01", "ugv_boot_id": "B9", "rx_uptime_ms": 1200, "gps_ready": True, "gps_baud": 9600, "fix_valid": False, "gps_rx_bytes": 1, "gps_nmea_ok": 0, "gps_ubx_ok": 0},
+        ], "hw_low_bytes")
+        s9 = summarize(self.store, sid_low_bytes)
+        self.assertEqual(s9["hardware"]["ugv_gps"]["state"], "UART_INVALID")
+        self.assertIn("cek TX/RX", s9["hardware"]["ugv_gps"]["detail"])
+
     def test_session_rename_and_safe_delete_with_dismissal_and_managed_files(self):
         managed_dir = self.settings.results / "run_managed_01"
         managed_dir.mkdir(parents=True, exist_ok=True)

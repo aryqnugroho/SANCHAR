@@ -9,6 +9,7 @@
 #include <string.h>
 #include <SPI.h>
 #include <SD.h>
+#include <Preferences.h>
 #include <esp_system.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
@@ -601,9 +602,22 @@ SiKForwarderState sikState;
 // 5C. UGV GNSS MODULE CONFIGURATION (UART2 - NEO-M8N)
 // =====================================================
 
+#ifndef GPS_UART_BAUD
+#define GPS_UART_BAUD 9600UL
+#endif
+#ifndef GPS_AUTO_BAUD_DEFAULT
+#define GPS_AUTO_BAUD_DEFAULT true
+#endif
+
 namespace GpsConfig {
 
-    constexpr uint32_t UART_BAUD = 9600;
+    constexpr uint32_t UART_BAUD = GPS_UART_BAUD;
+    constexpr bool AUTO_BAUD_DEFAULT = GPS_AUTO_BAUD_DEFAULT;
+    constexpr uint32_t BAUD_CANDIDATES[] = {9600UL, 38400UL, 57600UL, 115200UL, 19200UL, 4800UL, 230400UL};
+    constexpr size_t BAUD_CANDIDATE_COUNT = sizeof(BAUD_CANDIDATES) / sizeof(BAUD_CANDIDATES[0]);
+    constexpr uint32_t AUTO_BAUD_DWELL_MS = 2500UL;
+    constexpr uint32_t AUTO_BAUD_REUNLOCK_MS = 15000UL;
+    constexpr const char* NVS_NAMESPACE = "sanchar_gps";
     constexpr int RX_PIN = 16;   // ESP32-S3 GPIO16 <- GNSS TX
     constexpr int TX_PIN = 15;   // ESP32-S3 GPIO15 -> GNSS RX
     constexpr size_t RX_BUFFER_BYTES = 1024;
@@ -619,6 +633,16 @@ bool ugvGpsReady = false;
 uint32_t lastUgvGpsEmitMs = 0;
 uint32_t ugvGpsProbeMs = 0;
 bool ugvGpsProbeRetried = false;
+uint32_t ugvGpsActiveBaud = GpsConfig::UART_BAUD;
+uint32_t ugvGpsPreferredBaud = GpsConfig::UART_BAUD;
+bool ugvGpsAutoBaud = GpsConfig::AUTO_BAUD_DEFAULT;
+bool ugvGpsBaudLocked = false;
+bool ugvGpsBaudScanning = false;
+size_t ugvGpsScanIndex = 0;
+size_t ugvGpsScanStepsDone = 0;
+bool ugvGpsScanSawBytes = false;
+uint32_t ugvGpsBaudSwitchMs = 0;
+uint32_t ugvGpsSavedNvsBaud = 0;
 
 
 enum class SDRecordType : uint8_t {
@@ -5034,27 +5058,126 @@ void applySiK433OptimizedConfig() {
 // 36D. UGV GNSS RECEIVER & TELEMETRY (UART2 - NEO-M8N)
 // =====================================================
 
+bool isSupportedGpsBaud(uint32_t baud) {
+    for (size_t i = 0; i < GpsConfig::BAUD_CANDIDATE_COUNT; i++) {
+        if (GpsConfig::BAUD_CANDIDATES[i] == baud) {
+            return true;
+        }
+    }
+    return false;
+}
+
+size_t findGpsBaudIndex(uint32_t baud) {
+    for (size_t i = 0; i < GpsConfig::BAUD_CANDIDATE_COUNT; i++) {
+        if (GpsConfig::BAUD_CANDIDATES[i] == baud) {
+            return i;
+        }
+    }
+    return 0U;
+}
+
+void saveUgvGnssPrefs(bool autoMode, uint32_t baud) {
+    Preferences prefs;
+    if (!prefs.begin(GpsConfig::NVS_NAMESPACE, false)) {
+        return;
+    }
+    prefs.putUInt("build_baud", GpsConfig::UART_BAUD);
+    prefs.putUChar("build_auto", GpsConfig::AUTO_BAUD_DEFAULT ? 1U : 0U);
+    prefs.putUChar("mode", autoMode ? 0U : 1U);
+    prefs.putUInt("baud", baud);
+    prefs.end();
+    ugvGpsSavedNvsBaud = baud;
+}
+
+void loadUgvGnssPrefs() {
+    ugvGpsAutoBaud = GpsConfig::AUTO_BAUD_DEFAULT;
+    ugvGpsPreferredBaud = isSupportedGpsBaud(GpsConfig::UART_BAUD) ? GpsConfig::UART_BAUD : 9600UL;
+    ugvGpsSavedNvsBaud = 0;
+
+    Preferences prefs;
+    if (!prefs.begin(GpsConfig::NVS_NAMESPACE, false)) {
+        ugvGpsActiveBaud = ugvGpsPreferredBaud;
+        return;
+    }
+
+    const uint32_t storedBuildBaud = prefs.getUInt("build_baud", 0UL);
+    const uint8_t storedBuildAuto = prefs.getUChar("build_auto", 255U);
+    const uint8_t defaultAutoFlag = GpsConfig::AUTO_BAUD_DEFAULT ? 1U : 0U;
+
+    if (storedBuildBaud != GpsConfig::UART_BAUD || storedBuildAuto != defaultAutoFlag) {
+        prefs.putUInt("build_baud", GpsConfig::UART_BAUD);
+        prefs.putUChar("build_auto", defaultAutoFlag);
+        prefs.putUChar("mode", ugvGpsAutoBaud ? 0U : 1U);
+        prefs.putUInt("baud", ugvGpsPreferredBaud);
+        ugvGpsSavedNvsBaud = ugvGpsPreferredBaud;
+    } else {
+        const uint8_t mode = prefs.getUChar("mode", ugvGpsAutoBaud ? 0U : 1U);
+        const uint32_t savedBaud = prefs.getUInt("baud", ugvGpsPreferredBaud);
+        ugvGpsAutoBaud = (mode == 0U);
+        if (isSupportedGpsBaud(savedBaud)) {
+            ugvGpsPreferredBaud = savedBaud;
+            ugvGpsSavedNvsBaud = savedBaud;
+        }
+    }
+    prefs.end();
+    ugvGpsActiveBaud = ugvGpsPreferredBaud;
+}
+
+void applyUgvGnssBaud(uint32_t newBaud, bool resetParser) {
+    Serial2.updateBaudRate(newBaud);
+    while (Serial2.available() > 0) {
+        Serial2.read();
+    }
+    if (resetParser) {
+        ugvGnssParser.reset();
+    }
+    ugvGpsActiveBaud = newBaud;
+    const uint32_t nowMs = millis();
+    ugvGpsBaudSwitchMs = nowMs;
+    ugvGpsProbeMs = nowMs;
+    ugvGpsProbeRetried = false;
+    GnssNmeaParser::sendUbxMonVerPoll(Serial2);
+}
+
+void startUgvGnssBaudScan(uint32_t nowMs, bool keepCurrentFirst) {
+    ugvGpsBaudLocked = false;
+    ugvGpsBaudScanning = true;
+    ugvGpsScanStepsDone = 0U;
+    ugvGpsScanSawBytes = false;
+    ugvGpsScanIndex = findGpsBaudIndex(ugvGpsActiveBaud);
+    ugvGpsBaudSwitchMs = nowMs;
+    if (!keepCurrentFirst) {
+        ugvGpsScanIndex = (ugvGpsScanIndex + 1U) % GpsConfig::BAUD_CANDIDATE_COUNT;
+        applyUgvGnssBaud(GpsConfig::BAUD_CANDIDATES[ugvGpsScanIndex], true);
+    }
+}
+
 void setupUgvGnss() {
+    loadUgvGnssPrefs();
     Serial2.setRxBufferSize(GpsConfig::RX_BUFFER_BYTES);
     // ESP32 HardwareSerial::begin signature: (baud, config, rxPin, txPin)
     Serial2.begin(
-        GpsConfig::UART_BAUD,
+        ugvGpsActiveBaud,
         SERIAL_8N1,
         GpsConfig::RX_PIN,
         GpsConfig::TX_PIN
     );
 
     ugvGpsReady = true;
+    ugvGpsBaudLocked = false;
+    ugvGpsBaudScanning = false;
     lastUgvGpsEmitMs = millis();
     ugvGpsProbeMs = lastUgvGpsEmitMs;
+    ugvGpsBaudSwitchMs = lastUgvGpsEmitMs;
     ugvGpsProbeRetried = false;
     GnssNmeaParser::sendUbxMonVerPoll(Serial2);
 
     Serial.println();
     Serial.println("===== UGV GNSS RECEIVER (UART2) =====");
     Serial.printf("Module / Src  : %s\n", GpsConfig::POSITION_SOURCE);
-    Serial.printf("Baud / Pins   : %lu baud | RX=GPIO%d | TX=GPIO%d\n",
-        static_cast<unsigned long>(GpsConfig::UART_BAUD),
+    Serial.printf("Baud / Mode   : %lu baud (%s) | RX=GPIO%d | TX=GPIO%d\n",
+        static_cast<unsigned long>(ugvGpsActiveBaud),
+        ugvGpsAutoBaud ? "AUTO" : "MANUAL",
         GpsConfig::RX_PIN,
         GpsConfig::TX_PIN);
     Serial.println("=====================================");
@@ -5087,7 +5210,10 @@ void emitUgvGnssRecord(uint32_t nowMs) {
     record["record_type"] = "ugv_gps";
     record["ugv_id"] = SiKConfig::UGV_ID;
     record["gps_ready"] = ugvGpsReady;
-    record["gps_baud"] = GpsConfig::UART_BAUD;
+    record["gps_baud"] = ugvGpsActiveBaud;
+    record["gps_baud_mode"] = ugvGpsAutoBaud ? "AUTO" : "MANUAL";
+    record["gps_baud_locked"] = ugvGpsBaudLocked;
+    record["gps_baud_scanning"] = ugvGpsBaudScanning;
     record["gps_rx_gpio"] = GpsConfig::RX_PIN;
     record["gps_tx_gpio"] = GpsConfig::TX_PIN;
 
@@ -5099,7 +5225,10 @@ void emitUgvGnssRecord(uint32_t nowMs) {
 
     record["gps_rx_bytes"] = snap.rxBytes;
     record["gps_nmea_ok"] = snap.sentencesOk;
+    record["gps_ubx_ok"] = snap.ubxFramesOk;
     record["gps_checksum_err"] = snap.checksumErrors;
+    record["gps_ubx_checksum_err"] = snap.ubxChecksumErrors;
+    record["gps_protocol"] = snap.protocol;
     record["gps_module_exact"] = snap.exactModuleDetected;
     if (snap.hasFixAge) {
         record["gps_fix_age_ms"] = snap.fixAgeMs;
@@ -5111,6 +5240,83 @@ void emitUgvGnssRecord(uint32_t nowMs) {
 }
 
 
+void stepUgvGnssAutoBaud(uint32_t nowMs) {
+    const GnssSnapshot snap = ugvGnssParser.snapshot(nowMs);
+    const bool validLocked = (snap.sentencesOk >= 2UL) || (snap.ubxFramesOk >= 1UL);
+
+    if (!ugvGpsAutoBaud) {
+        ugvGpsBaudLocked = validLocked;
+        ugvGpsBaudScanning = false;
+        return;
+    }
+
+    if (ugvGpsBaudLocked) {
+        if (!ugvGnssParser.hasSentence() ||
+            ugvGnssParser.lastSentenceAgeMs(nowMs) >= GpsConfig::AUTO_BAUD_REUNLOCK_MS) {
+            Serial.println("[GPS_BAUD] Signal timeout -> unlocking for auto-baud scan");
+            startUgvGnssBaudScan(nowMs, true);
+        }
+        return;
+    }
+
+    if (validLocked) {
+        ugvGpsBaudLocked = true;
+        ugvGpsBaudScanning = false;
+        ugvGpsPreferredBaud = ugvGpsActiveBaud;
+        if (ugvGpsActiveBaud != ugvGpsSavedNvsBaud) {
+            saveUgvGnssPrefs(true, ugvGpsActiveBaud);
+        }
+        Serial.printf(
+            "[GPS_BAUD] Locked at %lu baud (proto=%s, module=%s)\n",
+            static_cast<unsigned long>(ugvGpsActiveBaud),
+            snap.protocol,
+            snap.detectedModule[0] != '\0' ? snap.detectedModule : "AUTO"
+        );
+        emitUgvGnssRecord(nowMs);
+        lastUgvGpsEmitMs = nowMs;
+        return;
+    }
+
+    if (!ugvGpsBaudScanning) {
+        if (snap.rxBytes > 0ULL) {
+            startUgvGnssBaudScan(nowMs, true);
+        }
+        return;
+    }
+
+    if (snap.rxBytes > 0ULL) {
+        ugvGpsScanSawBytes = true;
+    }
+
+    if (static_cast<uint32_t>(nowMs - ugvGpsBaudSwitchMs) >= GpsConfig::AUTO_BAUD_DWELL_MS) {
+        ugvGpsScanStepsDone++;
+        if (ugvGpsScanStepsDone >= GpsConfig::BAUD_CANDIDATE_COUNT && !ugvGpsScanSawBytes) {
+            ugvGpsBaudScanning = false;
+            if (ugvGpsActiveBaud != ugvGpsPreferredBaud) {
+                applyUgvGnssBaud(ugvGpsPreferredBaud, true);
+            }
+            Serial.printf(
+                "[GPS_BAUD] No GNSS bytes across sweep; parked at %lu baud\n",
+                static_cast<unsigned long>(ugvGpsActiveBaud)
+            );
+            return;
+        }
+
+        ugvGpsScanIndex = (ugvGpsScanIndex + 1U) % GpsConfig::BAUD_CANDIDATE_COUNT;
+        if (GpsConfig::BAUD_CANDIDATES[ugvGpsScanIndex] == ugvGpsActiveBaud) {
+            ugvGpsScanIndex = (ugvGpsScanIndex + 1U) % GpsConfig::BAUD_CANDIDATE_COUNT;
+        }
+        const uint32_t nextBaud = GpsConfig::BAUD_CANDIDATES[ugvGpsScanIndex];
+        Serial.printf("[GPS_BAUD] Trying %lu baud...\n", static_cast<unsigned long>(nextBaud));
+        applyUgvGnssBaud(nextBaud, true);
+        if (ugvGpsScanStepsDone >= GpsConfig::BAUD_CANDIDATE_COUNT) {
+            ugvGpsScanStepsDone = 0U;
+            ugvGpsScanSawBytes = false;
+        }
+    }
+}
+
+
 void runUgvGnss() {
     if (!ugvGpsReady) {
         return;
@@ -5119,6 +5325,8 @@ void runUgvGnss() {
     pollUgvGnss();
 
     const uint32_t nowMs = millis();
+    stepUgvGnssAutoBaud(nowMs);
+
     if (!ugvGpsProbeRetried &&
         !ugvGnssParser.hasExactModule() &&
         static_cast<uint32_t>(nowMs - ugvGpsProbeMs) >= 2500UL) {
@@ -5143,20 +5351,26 @@ void printUgvGnssDiag() {
 
     Serial.println("[GPS_DIAG] BEGIN UGV");
     Serial.printf(
-        "[GPS_DIAG] source=%s detected=%s exact=%s uart2_baud=%lu rx_gpio=%d tx_gpio=%d ready=%s\n",
+        "[GPS_DIAG] source=%s detected=%s exact=%s uart2_baud=%lu baud_mode=%s baud_locked=%s scanning=%s rx_gpio=%d tx_gpio=%d ready=%s\n",
         GpsConfig::POSITION_SOURCE,
         snap.detectedModule[0] != '\0' ? snap.detectedModule : "NONE",
         snap.exactModuleDetected ? "true" : "false",
-        static_cast<unsigned long>(GpsConfig::UART_BAUD),
+        static_cast<unsigned long>(ugvGpsActiveBaud),
+        ugvGpsAutoBaud ? "AUTO" : "MANUAL",
+        ugvGpsBaudLocked ? "true" : "false",
+        ugvGpsBaudScanning ? "true" : "false",
         GpsConfig::RX_PIN,
         GpsConfig::TX_PIN,
         ugvGpsReady ? "true" : "false"
     );
     Serial.printf(
-        "[GPS_DIAG] rx_bytes=%llu nmea_ok=%lu checksum_err=%lu last_sentence_age_ms=%lu\n",
+        "[GPS_DIAG] proto=%s rx_bytes=%llu nmea_ok=%lu ubx_ok=%lu checksum_err=%lu ubx_checksum_err=%lu last_sentence_age_ms=%lu\n",
+        snap.protocol,
         static_cast<unsigned long long>(snap.rxBytes),
         static_cast<unsigned long>(snap.sentencesOk),
+        static_cast<unsigned long>(snap.ubxFramesOk),
         static_cast<unsigned long>(snap.checksumErrors),
+        static_cast<unsigned long>(snap.ubxChecksumErrors),
         static_cast<unsigned long>(ugvGnssParser.lastSentenceAgeMs(nowMs))
     );
     Serial.printf(
@@ -5177,7 +5391,7 @@ void printUgvGnssDiag() {
             snap.timestampValid ? snap.positionTimestamp : "N/A"
         );
     }
-    if (ugvGnssParser.hasSentence()) {
+    if (ugvGnssParser.lastRawSentence()[0] != '\0') {
         Serial.printf("[GPS_DIAG] last_nmea=%s\n", ugvGnssParser.lastRawSentence());
     } else {
         Serial.println("[GPS_DIAG] last_nmea=NONE");
@@ -5213,6 +5427,60 @@ void handleDiagCommand(const char* cmd) {
         applySiK433OptimizedConfig();
     } else if (strcmp(cmd, "GPS_DIAG") == 0) {
         printUgvGnssDiag();
+    } else if (strcmp(cmd, "GPS_SCAN") == 0) {
+        ugvGpsAutoBaud = true;
+        saveUgvGnssPrefs(true, ugvGpsActiveBaud);
+        startUgvGnssBaudScan(millis(), false);
+        Serial.printf("[GPS_BAUD] Manual scan triggered (starting at %lu baud)\n",
+            static_cast<unsigned long>(ugvGpsActiveBaud));
+        emitUgvGnssRecord(millis());
+    } else if (strcmp(cmd, "GPS_BAUD") == 0) {
+        const GnssSnapshot snap = ugvGnssParser.snapshot(millis());
+        Serial.printf(
+            "[GPS_BAUD] active=%lu mode=%s locked=%s proto=%s | supported=AUTO,4800,9600,19200,38400,57600,115200,230400\n",
+            static_cast<unsigned long>(ugvGpsActiveBaud),
+            ugvGpsAutoBaud ? "AUTO" : "MANUAL",
+            ugvGpsBaudLocked ? "true" : "false",
+            snap.protocol
+        );
+    } else if (strncmp(cmd, "GPS_BAUD ", 9) == 0) {
+        const char* arg = cmd + 9;
+        while (*arg == ' ' || *arg == '\t') {
+            arg++;
+        }
+        char trimmed[24];
+        strncpy(trimmed, arg, sizeof(trimmed) - 1);
+        trimmed[sizeof(trimmed) - 1] = '\0';
+        size_t len = strlen(trimmed);
+        while (len > 0U && (trimmed[len - 1U] == ' ' || trimmed[len - 1U] == '\t')) {
+            trimmed[--len] = '\0';
+        }
+        if (strcasecmp(trimmed, "AUTO") == 0) {
+            ugvGpsAutoBaud = true;
+            saveUgvGnssPrefs(true, ugvGpsActiveBaud);
+            startUgvGnssBaudScan(millis(), true);
+            Serial.printf("[GPS_BAUD] Set AUTO mode (starting at %lu baud, saved to NVS)\n",
+                static_cast<unsigned long>(ugvGpsActiveBaud));
+            emitUgvGnssRecord(millis());
+        } else {
+            char* endPtr = nullptr;
+            const unsigned long parsedBaud = strtoul(trimmed, &endPtr, 10);
+            if (trimmed[0] != '\0' && endPtr != nullptr && *endPtr == '\0' &&
+                isSupportedGpsBaud(static_cast<uint32_t>(parsedBaud))) {
+                const uint32_t baud = static_cast<uint32_t>(parsedBaud);
+                ugvGpsAutoBaud = false;
+                ugvGpsBaudScanning = false;
+                ugvGpsBaudLocked = false;
+                ugvGpsPreferredBaud = baud;
+                saveUgvGnssPrefs(false, baud);
+                applyUgvGnssBaud(baud, true);
+                Serial.printf("[GPS_BAUD] Set MANUAL baud=%lu (saved to NVS)\n",
+                    static_cast<unsigned long>(baud));
+                emitUgvGnssRecord(millis());
+            } else {
+                Serial.println("[GPS_BAUD] Invalid rate. Use: GPS_BAUD <AUTO|4800|9600|19200|38400|57600|115200|230400>");
+            }
+        }
     } else if (strcmp(cmd, "BLE_OFF") == 0) {
         ugvBleTelemetry.setEnabled(false);
         printBleStatusDiag();
@@ -5338,7 +5606,8 @@ void setup() {
     startupRecord["sik_rtscts"] = SiKConfig::RTSCTS_ENABLED;
 
     startupRecord["gps_ready"] = ugvGpsReady;
-    startupRecord["gps_baud"] = GpsConfig::UART_BAUD;
+    startupRecord["gps_baud"] = ugvGpsActiveBaud;
+    startupRecord["gps_baud_mode"] = ugvGpsAutoBaud ? "AUTO" : "MANUAL";
     startupRecord["gps_rx_gpio"] = GpsConfig::RX_PIN;
     startupRecord["gps_tx_gpio"] = GpsConfig::TX_PIN;
     startupRecord["gps_source"] = GpsConfig::POSITION_SOURCE;
@@ -5373,8 +5642,12 @@ void setup() {
         "SiK Radio UART1: 57600 baud (TX=GPIO17, RX=GPIO18)"
     );
 
-    Serial.println(
-        "GPS UART2 (Auto-Detect): 9600 baud (RX=GPIO16, TX=GPIO15)"
+    Serial.printf(
+        "GPS UART2 (%s): %lu baud (RX=GPIO%d, TX=GPIO%d)\n",
+        ugvGpsAutoBaud ? "AUTO-BAUD" : "MANUAL",
+        static_cast<unsigned long>(ugvGpsActiveBaud),
+        GpsConfig::RX_PIN,
+        GpsConfig::TX_PIN
     );
 
     Serial.printf(

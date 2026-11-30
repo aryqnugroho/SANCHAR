@@ -261,6 +261,59 @@ class BleTransportTest(unittest.TestCase):
         self.assertEqual(summary["overview"]["telemetry"], 3)
         self.assertEqual(summary["overview"]["pdr"]["value"], 100.0)
 
+    def test_live_command_endpoint_sends_gps_baud_commands_and_validates(self):
+        sys_line = (
+            b'SYSTEM_JSON:{"record_type":"system_status","status":"UGV_READY",'
+            b'"ble_ready":true,"ugv_id":"UGV-01","ugv_boot_id":"b_cmd_1","rx_uptime_ms":1000}\n'
+        )
+        stream = FakeBleChunkStream([sys_line])
+        app = Application(self.settings)
+        app.capture = CaptureService(app.store, ble_factory=lambda _addr: stream)
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app))
+        port = httpd.server_address[1]
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        try:
+            def post_cmd(cmd):
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/live/command",
+                    data=json.dumps({"command": cmd}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=5) as resp:
+                    return resp.status, json.loads(resp.read().decode("utf-8"))
+
+            with self.assertRaises(urllib.error.HTTPError) as no_live_ctx:
+                post_cmd("GPS_BAUD 38400")
+            self.assertEqual(no_live_ctx.exception.code, 400)
+
+            app.capture.start(port="80:B5:4E:D0:B9:BD", name="Uji Command BLE", transport="ble")
+            deadline = time.time() + 5.0
+            while time.time() < deadline:
+                if app.capture.status().get("records", 0) >= 1 and app.capture._active_connection is not None:
+                    break
+                time.sleep(0.05)
+
+            for valid_cmd in ("GPS_BAUD 38400", "GPS_BAUD AUTO", "GPS_SCAN"):
+                status, body = post_cmd(valid_cmd)
+                self.assertEqual(status, 200)
+                self.assertTrue(body["ok"])
+                self.assertEqual(body["command"], valid_cmd)
+
+            self.assertEqual(stream.writes, [b"GPS_BAUD 38400\n", b"GPS_BAUD AUTO\n", b"GPS_SCAN\n"])
+
+            for bad_cmd in ("GPS_BAUD 12345", "RM_RF", "SIK_APPLY_433_OPT"):
+                with self.assertRaises(urllib.error.HTTPError) as bad_ctx:
+                    post_cmd(bad_cmd)
+                self.assertEqual(bad_ctx.exception.code, 400)
+
+            app.capture.stop()
+        finally:
+            app.close()
+            httpd.shutdown()
+            httpd.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()
