@@ -16,7 +16,22 @@ Replay tambahan di browser mencapai p95 1,44 dan 1,48 detik untuk dua putaran 1Ã
 
 Pada 30 permintaan HTTP untuk sesi terbesar, median/p95 analisis dingin adalah 987/1.079 ms, dari 1.606/2.319 ms pada audit awal. Analisis hangat mengambil 17/18 ms. Respons gzip analisis tetap berukuran 89.254 byte. Lima ekspor per format menghasilkan median 80 ms untuk JSON, 50 ms untuk HTML, dan 2.101 ms untuk CSV. CSV tetap menjadi operasi ekspor terlama.
 
-## Toolchain yang sudah diverifikasi
+## Audit ulang pada snapshot yang sama
+
+Pada 2 Desember 2026, implementasi sebelum optimasi (`1253f45`) dan sesudahnya (`cbe058c`) diuji bergantian dalam satu server lokal dengan sesi yang sama (7.985 rekaman). Setelah pemanasan, masing-masing implementasi menerima 30 permintaan dengan cache ringkasan dikosongkan dan 30 permintaan ulang dengan cache terisi.
+
+| Analisis HTTP | Sebelum, median / p95 | Sesudah, median / p95 |
+|---|---:|---:|
+| Cache dingin | 2.273 / 8.775 ms | 1.349 / 4.020 ms |
+| Cache hangat | 15 / 35 ms | 19 / 38 ms |
+
+Median analisis dingin turun **41%**, dan median CPU proses turun dari 2.141 ke 1.281 ms. Isi respons setelah dekompresi identik byte demi byte. P95 pengujian ini lebih tinggi daripada audit sebelumnya. Pengukuran bergantian pada snapshot yang sama mendukung perbandingan relatif, sementara waktu absolut tetap dipengaruhi kondisi laptop. Cache hangat tidak menunjukkan percepatan.
+
+Pada uji pemulihan, proses capture simulasi dihentikan paksa setelah tujuh baris mencapai spool dan sebelum satu pun masuk indeks. Launcher diuji sekali dari akar repositori dan sekali dari folder `dashboard`, keduanya dengan `--no-scan` dan port uji lokal. Sesi berstatus `interrupted`, tujuh rekaman terindeks, hash spool sama, dan jumlah rekaman tetap tujuh. HTTP health, daftar rekaman, dan ringkasan sesi berhasil diakses pada kedua startup.
+
+Sebanyak 48 tes backend, enam tes Raspberry Pi, pemeriksaan sintaks frontend, dan tiga rangkaian QA Chromium lulus. Cakupan mencakup simulasi serial/BLE, impor, riwayat, grafik, peta, perbandingan sesi, ekspor, dan pembaruan SSE. Pengujian regresi browser awalnya menunggu popover yang tidak terbuka karena tombol diklik ketika status rekaman masih diproses. Skrip QA kini menunggu tombol aktif sebelum mengkliknya. Rangkaian tersebut lulus setelah koreksi, tanpa kesalahan JavaScript. Pengujian memakai perangkat simulasi dan peta offline.
+
+## Toolchain untuk pengembangan
 
 Rust stable dan Cargo 1.100.1 dipasang untuk akun pengguna Windows melalui installer rustup resmi yang SHA-256-nya dicocokkan dengan checksum distribusi. Host yang digunakan adalah `x86_64-pc-windows-gnu` karena instalasi MSVC dan Windows SDK tidak terdeteksi pada lokasi standar. Toolchain ini berhasil menjalankan executable release dan membangun wheel `cp314-cp314-win_amd64` untuk CPython 3.14.10. Modul contoh PyO3 0.29.3 dari Maturin 1.16.0 berhasil diimpor dan menghasilkan `"5"` untuk masukan 2 dan 3. Wheel dan lingkungannya dibuat di direktori sementara.
 

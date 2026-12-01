@@ -38,6 +38,8 @@ python dashboard/run_dashboard.py
 
 Buka `http://127.0.0.1:8765`. Pilih **Live Monitoring** untuk membaca UGV atau UAV, atau impor arsip untuk meninjau pengujian sebelumnya. Satu port COM hanya dapat dipakai oleh satu aplikasi pada satu waktu. Tutup serial monitor atau logger sebelum membuka port yang sama dari dashboard.
 
+Dari dalam folder `dashboard/`, perintahnya adalah `python run_dashboard.py`. Rilis saat ini menggunakan optimasi Python dan dapat dijalankan tanpa toolchain Rust. Rancangan ekstensi Rust opsional memakai launcher Python yang sama. [Panduan menjalankan dashboard](dashboard/README.md#2-cara-menjalankan-website)
+
 ## Build firmware dan ambil data
 
 Pasang PlatformIO Core, lalu jalankan perintah berikut dari root repositori.

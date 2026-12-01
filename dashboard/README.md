@@ -32,12 +32,20 @@ python dashboard/run_dashboard.py
 
 Kemudian buka browser ke **`http://127.0.0.1:8765`**.
 
+Jika terminal sudah berada di folder `dashboard/`, jalankan `python run_dashboard.py`.
+
 Opsi tambahan:
 - Ganti port HTTP: `python dashboard/run_dashboard.py --port 8766`
 - Nonaktifkan pemindaian otomatis folder `results/` saat startup: `python dashboard/run_dashboard.py --no-scan`
 - Alternatif launcher Windows: `powershell -File dashboard/scripts/run_dashboard.ps1`
 
 > **Catatan**: Tutup Serial Monitor atau `multi_node_telemetry_logger.py` yang sedang memakai port COM UGV sebelum memulai **Live Monitoring** di dashboard.
+
+### Status optimasi dan Rust
+
+Versi saat ini menggunakan indeks dalam memori di Python untuk mencocokkan paket telemetri berdasarkan node, sequence, dan boot. SQLite tetap menyimpan arsip. **Python cukup untuk menjalankan versi ini.** Rust dan Cargo hanya diperlukan oleh pengembang yang membangun atau menguji ekstensi.
+
+Rancangan hibrida mempertahankan `run_dashboard.py` sebagai launcher. Jika ekstensi PyO3 kelak diaktifkan, server Python akan memanggilnya melalui modul yang sudah dikompilasi. Perintah menjalankan website tetap sama. Tahap integrasi modul dan syarat aktivasi dicatat dalam [brief migrasi](../docs/brief-migrasi-rust.md).
 
 ---
 
