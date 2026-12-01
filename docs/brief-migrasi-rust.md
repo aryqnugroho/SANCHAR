@@ -12,6 +12,10 @@ Ambang 30% pada fungsi kandidat tidak terpenuhi setelah optimasi. Implementasi y
 
 Perbandingan langsung terhadap commit audit menghasilkan rekonstruksi identik pada 53 sesi dan 159 ringkasan identik untuk tiga kombinasi filter. Pada sesi terbesar, 30 pengukuran bergantian dari kedua implementasi menghasilkan median 1.702 ms sebelum perubahan dan 355 ms sesudahnya. Pengujian bergantian berbagi sumber daya dengan replay terisolasi, sehingga angka tersebut dipakai untuk membandingkan kedua implementasi pada kondisi pengukuran yang sama. Sebanyak 48 tes backend, 6 tes Raspberry Pi, dan pemeriksaan sintaks frontend lulus.
 
+Replay tambahan di browser mencapai p95 1,44 dan 1,48 detik untuk dua putaran 1× awal sesi, serta 1,65 dan 1,64 detik untuk dua putaran 5×. Ringkasan terakhir mencakup seluruh rekaman valid (168 pada 1× dan 1.044 pada 5×). Antrean akhir nol dan browser tidak melaporkan kesalahan JavaScript. Puncak working set backend selama rangkaian browser adalah 120 MiB. Semua pengukuran memakai salinan data lokal, perangkat simulasi, dan peta offline.
+
+Pada 30 permintaan HTTP untuk sesi terbesar, median/p95 analisis dingin adalah 987/1.079 ms, dari 1.606/2.319 ms pada audit awal. Analisis hangat mengambil 17/18 ms. Respons gzip analisis tetap berukuran 89.254 byte. Lima ekspor per format menghasilkan median 80 ms untuk JSON, 50 ms untuk HTML, dan 2.101 ms untuk CSV. CSV tetap menjadi operasi ekspor terlama.
+
 ## Toolchain yang sudah diverifikasi
 
 Rust stable dan Cargo 1.100.1 dipasang untuk akun pengguna Windows melalui installer rustup resmi yang SHA-256-nya dicocokkan dengan checksum distribusi. Host yang digunakan adalah `x86_64-pc-windows-gnu` karena instalasi MSVC dan Windows SDK tidak terdeteksi pada lokasi standar. Toolchain ini berhasil menjalankan executable release dan membangun wheel `cp314-cp314-win_amd64` untuk CPython 3.14.10. Modul contoh PyO3 0.29.3 dari Maturin 1.16.0 berhasil diimpor dan menghasilkan `"5"` untuk masukan 2 dan 3. Wheel dan lingkungannya dibuat di direktori sementara.
