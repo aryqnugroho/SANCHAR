@@ -23,12 +23,20 @@ def strict_json(value):
     return json.loads(value, parse_constant=reject_constant)
 
 
+_isfinite = math.isfinite
+
+
 def number(value):
-    if value is None or isinstance(value, bool) or value == "":
+    t = type(value)
+    if t is float:
+        return value if _isfinite(value) else None
+    if t is int:
+        return float(value)
+    if value is None or t is bool or value == "":
         return None
     try:
         result = float(value)
-        return result if math.isfinite(result) else None
+        return result if _isfinite(result) else None
     except (TypeError, ValueError):
         return None
 

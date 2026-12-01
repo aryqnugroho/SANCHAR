@@ -64,3 +64,52 @@ Indeks pada `records(session_id)` memungkinkan SQLite membaca baris suatu sesi m
 | Salin dan commit 200 rekaman lewat INSERT SELECT | 22,61 / 27,93 | 13,59 / 17,47 |
 
 Ukuran snapshot setelah pembuatan indeks bertambah 2.809.856 byte. Uji tulis mencakup pemilihan 200 baris terurut dari sesi yang sama, sehingga waktunya mencakup manfaat pada sisi baca. Biaya tulis capture fisik belum diukur. Cache halaman OS dapat tetap hangat. Profil terpisah menunjukkan reconstruct_latest memakai 25,3% waktu fungsi summarize. Penyebut ini hanya mencakup analisis backend. Pengukuran kali ini belum mengulang replay sampai render browser. Ambang 30% untuk migrasi Rust dan target pembaruan live satu detik masih memerlukan bukti pada jalur lengkap.
+
+## Implementasi akselerator Rust `cdylib`, perbaikan bug, dan hasil uji, 2 Desember 2026
+
+### Ringkasan arsitektur yang diterapkan
+
+Alih-alih mengikat ke ABI CPython melalui wheel PyO3/Maturin (yang sensitif terhadap perubahan versi interpreter seperti Python 3.15), akselerator diimplementasikan sebagai library dinamis C-ABI v1 (`dashboard/rust_accel`, `crate-type = ["cdylib"]`) yang dimuat secara opsional oleh `dashboard/backend/app/accel.py` melalui `ctypes`:
+
+- **Aktivasi dan fallback aman**: Biner hasil build diletakkan di `dashboard/backend/app/_native/sanchar_accel.dll` (tidak di-commit ke Git). Lingkungan dapat memilih mesin secara eksplisit lewat `SANCHAR_ENGINE=auto|rust|python`, dan `/api/health` melaporkan field `"engine"`. Bila biner tidak ada, jalur pure-Python tetap berjalan identik.
+- **Deserialisasi zero-copy berbasis `serde` + tanpa overhead `IndexMap`**: Percobaan awal berbasis `serde_json::Value` + `preserve_order` justru lebih lambat dari Python teroptimasi (`972,86 ms` vs `562,62 ms`). Refaktor ke struct pinjaman (`FastRecord<'a>`, `LatestHint<'a>`, `CsvRowBorrowed<'a>`) dengan pemindaian NDJSON tunggal di Rust dan array terurut untuk `ugvs`/`uavs` memangkas alokasi serta waktu komputasi secara signifikan.
+- **Optimalisasi Python & frontend yang menyertai**:
+  - `store.py`: penambahan `idx_records_session_node`, pragma `cache_size=-16384` dan `temp_store=MEMORY`, pelacakan `change_seq`/`notify_change`, penghapusan 53 subquery `COUNT(*)` berkorelasi lewat `LEFT JOIN`, serta pembacaan blob NDJSON mentah langsung (`iter_raw_blobs`, `fetch_summary_bundle`) + cache inkremental `(count, max_id)`.
+  - `latest_state.py`, `parsers.py`, `analysis.py`: caching hasil parse `wall_time`, penundaan `payload_values()`/`strict_json()` ke pemenang node final (`<=3`), single-pass bucketing pada QoS/SiK/distance/duration.
+  - `capture.py`, `server.py`, `app.js`: flush indeks `0,25 s`, SSE berbasis event (`wait_for_change`), kompresi gzip level-5 CPython untuk ringkasan/sesi, redaksi dengan precheck regex rahasia, cache `/api/sessions` berbasis `(change_seq, 5s bucket)`, serta penghentian fetch `/api/sessions` berulang di frontend saat berpindah antar-sesi yang sudah dikenal.
+
+### Bug yang ditemukan dan diperbaiki
+
+1. **`dashboard/backend/app/server.py` (crash parameter query BLE)**: Endpoint `/api/ble/devices` membaca `float(query["timeout"][0])`, padahal `query` sudah diratakan menjadi string tunggal sehingga pengindeksan `[0]` salah (berisiko `ValueError`/`TypeError` bila parameter dua digit atau parsing salah satu digit). Diperbaiki menjadi `float(query["timeout"])`.
+2. **`dashboard/backend/app/ble_transport.py` (busy-spin CPU 100%)**: Loop pembacaan `BleLineStream.read()` melakukan polling rapat saat buffer kosong tanpa mekanisme tunggu event, memboroskan CPU pada sesi BLE. Diganti dengan `threading.Condition` yang memberi sinyal pada `on_notify`, `on_disconnect`, dan `close()`.
+3. **Konsistensi urutan output `ugvs`/`uavs` & string JSON**: Penghapusan `preserve_order` di `rust_accel` sempat mengurutkan kunci map secara leksikografis. Diselesaikan dengan mengekspor daftar terurut (`ugvs`, `uavs`) dari Rust dan menyusun map akhir di `analysis.py`.
+
+### Kompilasi dan cara verifikasi
+
+```powershell
+cargo build --release --manifest-path dashboard/rust_accel/Cargo.toml
+Copy-Item dashboard/rust_accel/target/release/sanchar_accel.dll dashboard/backend/app/_native/sanchar_accel.dll -Force
+cargo test --manifest-path dashboard/rust_accel/Cargo.toml
+$env:SANCHAR_ENGINE = "rust"; python -m unittest discover -s dashboard/backend/tests -v
+$env:SANCHAR_ENGINE = "python"; python -m unittest discover -s dashboard/backend/tests -v
+```
+
+### Pengukuran sebelum dan sesudah (salinan terisolasi & benchmark sintetis)
+
+Seluruh pengukuran dilakukan pada salinan snapshot terisolasi (`audit_snapshot.py`) dan beban sintetis (`benchmark.py`). Paritas keluaran diverifikasi identik pada **159/159** kombinasi (`53` sesi nyata × `3` filter), ekspor JSON `0` perbedaan, serta ekspor CSV sesi terbesar `7.985` rekaman identik byte-per-byte (`18.425.838` byte).
+
+| Pengukuran (sesi arsip besar `7.985` rekaman) | Baseline pasca-indeks | Python teroptimasi | Rust `cdylib` (`rust_accel`) |
+|---|---:|---:|---:|
+| `large.http.cold` median / p95 (`ms`) | `858,97 / 1.076,47` | `630,72 / 899,81` | `490,88 / 526,06` |
+| `large.http.cold` CPU / peak working set | — | `609,38 ms` / `128,2 MiB` | `484,38 ms` / `114,5 MiB` |
+| `large.http.warm` median (`ms`) | — | `16,66` | `16,60` |
+| `large.summary` median / p95 (`ms`) | `812–907` (awal) | `541,41 / 680,83` | `406,60 / 428,36` |
+| `large.export.csv` median / CPU (`ms`) | `2.452,8` (baseline) | `1.767,06 / 1.734,38` | `429,89 / 421,88` |
+| `benchmark.py` `8.000` rekaman `analysis_seconds` | — | `0,483 s` | `0,208 s` |
+| `benchmark.py` `100.000` rekaman `analysis_seconds` | — | `5,559 s` | `1,243 s` |
+
+Pengukuran tambahan pada snapshot dan browser live (`127.0.0.1:8765`, engine `rust`):
+
+- **Simulasi live 1× + SSE**: `25` rekaman terindeks dengan `14` event SSE terkirim selama `2,88 s` (`capture_cpu_ms = 328,12 ms`).
+- **Chrome CDP (`cdp_perf_probe`)**: muat awal `606 ms` (`/api/sessions` `68,1 ms`), pindah ke sesi terbesar `822 ms` (vs baseline awal `931 ms`), bandingkan dua sesi terbesar `879 ms` (vs baseline awal `1.340 ms`), pencarian Data Explorer `149 ms` (vs baseline awal `420 ms`), pindah ke seluruh `10` tampilan maksimal `197 ms`, `0` error konsol/halaman/jaringan.
+- **Regresi penuh & kualitas UI**: `53/53` unittest backend (`rust` & `python`), `6/6` unittest `raspi5_uav`, `5/5` `cargo test`, `npm --prefix dashboard/frontend run check` bersih, `impeccable detect` mengembalikan `[]`, serta tiga skrip Chrome QA (`browser_qa.mjs`, `sanchar_qa.mjs`, `runtime_regression_qa.mjs`) lulus dengan `runtimeErrors: []`.

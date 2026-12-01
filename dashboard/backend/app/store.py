@@ -2,6 +2,7 @@ import json
 import math
 import re
 import sqlite3
+import threading
 import uuid
 from contextlib import contextmanager
 
@@ -52,6 +53,9 @@ class Store:
         self.settings = settings
         settings.data.mkdir(parents=True, exist_ok=True)
         self.path = settings.data / "dashboard.sqlite3"
+        self._change_lock = threading.Lock()
+        self._change_cond = threading.Condition(self._change_lock)
+        self._change_seq = 0
         with self.connect() as db:
             db.executescript("""
                 PRAGMA journal_mode=WAL;
@@ -96,17 +100,36 @@ class Store:
                     updated_at TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS idx_records_session ON records(session_id);
+                CREATE INDEX IF NOT EXISTS idx_records_session_node ON records(session_id,node_id);
                 CREATE INDEX IF NOT EXISTS idx_records_time ON records(session_id,ugv_boot,rx_ms);
                 CREATE INDEX IF NOT EXISTS idx_records_type ON records(session_id,record_type,node_id);
                 CREATE INDEX IF NOT EXISTS idx_provenance_record ON provenance(record_id);
                 CREATE INDEX IF NOT EXISTS idx_sessions_source_path ON sessions(source_path);
             """)
 
+    def change_seq(self):
+        with self._change_lock:
+            return self._change_seq
+
+    def notify_change(self):
+        with self._change_cond:
+            self._change_seq += 1
+            self._change_cond.notify_all()
+
+    def wait_for_change(self, last_seq, timeout=1.0, stop_event=None):
+        with self._change_cond:
+            if self._change_seq != last_seq or (stop_event is not None and stop_event.is_set()):
+                return self._change_seq
+            self._change_cond.wait(timeout=timeout)
+            return self._change_seq
+
     @contextmanager
     def connect(self, readonly=False):
         db = sqlite3.connect(self.path, timeout=20, isolation_level=None if readonly else "")
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA busy_timeout=5000")
+        db.execute("PRAGMA cache_size=-16384")
+        db.execute("PRAGMA temp_store=MEMORY")
         if readonly:
             db.execute("PRAGMA query_only=ON")
         else:
@@ -128,6 +151,7 @@ class Store:
         with self.connect() as db:
             db.execute("INSERT INTO sessions(id,name,source_path,fingerprint,mode,status,created_at,metadata) VALUES(?,?,?,?,?,?,?,?)",
                        (identifier, name, str(source_path), fingerprint, mode, status, local_timestamp(), json.dumps(metadata or {})))
+        self.notify_change()
         return identifier
 
     def update_session(self, identifier, **values):
@@ -138,6 +162,7 @@ class Store:
             values["metadata"] = json.dumps(values["metadata"], ensure_ascii=False)
         with self.connect() as db:
             db.execute(f"UPDATE sessions SET {','.join(k+'=?' for k in values)},revision=revision+1 WHERE id=?", (*values.values(), identifier))
+        self.notify_change()
 
     def session(self, identifier):
         with self.connect(readonly=True) as db:
@@ -154,11 +179,14 @@ class Store:
 
     def sessions(self):
         with self.connect(readonly=True) as db:
-            rows = db.execute("""SELECT s.*, (SELECT COUNT(*) FROM records r WHERE r.session_id=s.id) AS record_count
-                FROM sessions s WHERE status <> 'importing'
-                ORDER BY CASE WHEN mode='live' AND status IN ('waiting','recording','reconnecting','stopping','draining') THEN 0 ELSE 1 END,
-                    CASE WHEN captured_at IS NULL THEN 1 ELSE 0 END,
-                    julianday(captured_at) DESC, created_at DESC""").fetchall()
+            rows = db.execute("""SELECT s.*, COALESCE(rc.record_count, 0) AS record_count
+                FROM sessions s
+                LEFT JOIN (SELECT session_id, COUNT(*) AS record_count FROM records GROUP BY session_id) rc
+                    ON rc.session_id=s.id
+                WHERE s.status <> 'importing'
+                ORDER BY CASE WHEN s.mode='live' AND s.status IN ('waiting','recording','reconnecting','stopping','draining') THEN 0 ELSE 1 END,
+                    CASE WHEN s.captured_at IS NULL THEN 1 ELSE 0 END,
+                    julianday(s.captured_at) DESC, s.created_at DESC""").fetchall()
         return [self.decode_session(row) for row in rows]
 
     def session_revisions(self):
@@ -209,6 +237,7 @@ class Store:
                 row = db.execute(f"SELECT received_at FROM records WHERE session_id=? AND julianday(received_at) IS NOT NULL ORDER BY julianday(received_at) {order} LIMIT 1", (session_id,)).fetchone()
                 times.append(row[0] if row else None)
             db.execute("UPDATE sessions SET captured_at=COALESCE(captured_at,?),last_data_at=COALESCE(?,last_data_at),revision=revision+1 WHERE id=?", (*times, session_id))
+        self.notify_change()
 
     def add_issue(self, session_id, severity, path, row, message):
         with self.connect() as db:
@@ -275,15 +304,98 @@ class Store:
             for row in db.execute("SELECT data FROM records WHERE " + where + " ORDER BY id", args):
                 yield json.loads(row[0])
 
+    def iter_raw_blobs(self, session_id, filters=None):
+        where, args = self.query(session_id, filters)
+        with self.connect(readonly=True) as db:
+            for row in db.execute("SELECT CAST(data AS BLOB) FROM records WHERE " + where + " ORDER BY id", args):
+                yield bytes(row[0])
+
+    def fetch_summary_bundle(self, session_id, base_filters=None, cached_entry=None, need_decoded=True):
+        """Fetch session metadata, runs, files, issues, and records/blobs in one readonly SQLite connection."""
+        where, args = self.query(session_id, base_filters)
+        cacheable = where == "session_id=?"
+        blobs = None
+        decoded = None
+        ndjson = None
+        cnt = 0
+        max_id = 0
+        with self.connect(readonly=True) as db:
+            row = db.execute("SELECT * FROM sessions WHERE id=?", (session_id,)).fetchone()
+            if row is None:
+                raise KeyError("Sesi tidak ditemukan.")
+            session = self.decode_session(row)
+            all_runs = [r[0] for r in db.execute(
+                "SELECT DISTINCT ugv_boot FROM records WHERE session_id=? AND ugv_boot IS NOT NULL ORDER BY ugv_boot",
+                (session_id,),
+            )]
+            files = [dict(r) for r in db.execute("SELECT * FROM files WHERE session_id=? ORDER BY name", (session_id,))]
+            issues = [dict(r) for r in db.execute("SELECT * FROM issues WHERE session_id=? ORDER BY id LIMIT 500", (session_id,))]
+            if cacheable:
+                cnt_row = db.execute(
+                    "SELECT COUNT(*), COALESCE(MAX(id), 0) FROM records WHERE session_id=?",
+                    (session_id,),
+                ).fetchone()
+                cnt, max_id = int(cnt_row[0]), int(cnt_row[1])
+                if cached_entry is not None and cached_entry["count"] == cnt and cached_entry["max_id"] == max_id:
+                    blobs = cached_entry["blobs"]
+                    decoded = cached_entry.get("decoded")
+                    ndjson = cached_entry.get("ndjson")
+                elif cached_entry is not None and cnt > cached_entry["count"] and max_id > cached_entry["max_id"]:
+                    delta = db.execute(
+                        "SELECT CAST(data AS BLOB) FROM records WHERE session_id=? AND id>? ORDER BY id",
+                        (session_id, cached_entry["max_id"]),
+                    ).fetchall()
+                    if cached_entry["count"] + len(delta) == cnt:
+                        delta_blobs = [bytes(r[0]) for r in delta]
+                        blobs = cached_entry["blobs"] + delta_blobs
+                        if cached_entry.get("ndjson") is not None:
+                            ndjson = (cached_entry["ndjson"] + b"\n" + b"\n".join(delta_blobs)) if cached_entry["ndjson"] else b"\n".join(delta_blobs)
+                        if need_decoded and cached_entry.get("decoded") is not None:
+                            decoded = cached_entry["decoded"] + [json.loads(b) for b in delta_blobs]
+                if blobs is None:
+                    blobs = [bytes(r[0]) for r in db.execute(
+                        "SELECT CAST(data AS BLOB) FROM records WHERE session_id=? ORDER BY id",
+                        (session_id,),
+                    )]
+            else:
+                blobs = [bytes(r[0]) for r in db.execute(
+                    "SELECT CAST(data AS BLOB) FROM records WHERE " + where + " ORDER BY id",
+                    args,
+                )]
+                cnt = len(blobs)
+        if not need_decoded and ndjson is None:
+            ndjson = b"\n".join(blobs)
+        if need_decoded and decoded is None:
+            decoded = [json.loads(b) for b in blobs]
+        new_cache = {
+            "count": cnt,
+            "max_id": max_id,
+            "blobs": blobs,
+            "ndjson": ndjson,
+            "decoded": decoded,
+        } if cacheable else None
+        return {
+            "session": session,
+            "all_runs": all_runs,
+            "files": files,
+            "issues": issues,
+            "blobs": blobs,
+            "ndjson": ndjson,
+            "records": decoded,
+            "cache_entry": new_cache,
+        }
+
     def recover(self):
         with self.connect() as db:
             db.execute("UPDATE sessions SET status='interrupted',revision=revision+1 WHERE mode='live' AND status IN ('waiting','recording','reconnecting','stopping','draining')")
             # Only an unpublished cache is removed; uploaded/raw files remain intact.
             db.execute("DELETE FROM sessions WHERE mode='archive' AND status='importing'")
+        self.notify_change()
 
     def delete_index(self, session_id):
         with self.connect() as db:
             db.execute("DELETE FROM sessions WHERE id=?", (session_id,))
+        self.notify_change()
 
     def dismiss_source(self, source_path, fingerprint=None):
         if not source_path:

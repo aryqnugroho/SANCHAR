@@ -17,3 +17,5 @@ node_modules/
 /docs/*.docx
 /docs/Bab*_PA.pdf
 /firmware/uav/raspi5_uav/logs/
+/dashboard/rust_accel/target/
+/dashboard/backend/app/_native/

@@ -1477,7 +1477,7 @@ function refresh({sessions=true}={}) {
 function scheduleRefresh({sessions=true,minIntervalMs=0}={}) {
   sessionsPending ||= sessions;
   clearTimeout(refreshTimer);
-  const waitMs=minIntervalMs?Math.max(300,minIntervalMs-(Date.now()-lastAnalysisAt)):300;
+  const waitMs=minIntervalMs?Math.max(100,minIntervalMs-(Date.now()-lastAnalysisAt)):100;
   refreshTimer=setTimeout(()=>refresh({sessions:sessionsPending}),waitMs);
 }
 function navigate(view) {
@@ -1593,7 +1593,7 @@ document.addEventListener('click',async event=>{
   try{
     if(target.dataset.view){S.mpOptionsOpen=false;renderMpPopover();return navigate(target.dataset.view);}
     if(target.dataset.monitorTab){S.mpOptionsOpen=false;renderMpPopover();return navigate(target.dataset.monitorTab);}
-    if(target.dataset.session){S.id=target.dataset.session;resetFilters();S.recordType='';S.search='';S.summary=null;S.loading=true;S.offset=0;S.view='overview';render();return refresh();}
+    if(target.dataset.session){S.id=target.dataset.session;resetFilters();S.recordType='';S.search='';S.summary=null;S.loading=true;S.offset=0;S.view='overview';render();return refresh({sessions:!S.sessions.some(s=>s.id===S.id)});}
     if(target.dataset.sessionEdit)return openEditSessionModal(S.sessions.find(s=>s.id===target.dataset.sessionEdit));
     if(target.dataset.sessionDelete)return openDeleteSessionModal(S.sessions.find(s=>s.id===target.dataset.sessionDelete));
     if(target.dataset.recordIndex!==undefined)return rawModal('Record sumber',S.records[Number(target.dataset.recordIndex)]);
@@ -1842,7 +1842,7 @@ document.addEventListener('click',async event=>{
 document.addEventListener('change',async event=>{
   const {id,value}=event.target;
   try{
-    if(id==='session-select'){if(!value)return;S.id=value;resetFilters();S.recordType='';S.search='';S.offset=0;S.summary=null;S.loading=true;render();await refresh();}
+    if(id==='session-select'){if(!value)return;S.id=value;resetFilters();S.recordType='';S.search='';S.offset=0;S.summary=null;S.loading=true;render();await refresh({sessions:!S.sessions.some(s=>s.id===S.id)});}
     else if(id==='capture-port'){if(S.transport==='ble')S.form.blePort=value;else S.form.port=value;renderHeader();}
     else if(id==='node-filter'||id==='run-filter'){S.filters[id==='node-filter'?'node':'run']=value;S.offset=0;await refresh({sessions:false});}
     else if(id==='record-type'){S.recordType=value;S.offset=0;await loadRecords();render();}
@@ -1962,7 +1962,7 @@ events.addEventListener('update',event=>{
   const selected=update.sessions.find(s=>s.id===S.id);
   const newSession=update.sessions.some(s=>!S.sessions.some(known=>known.id===s.id));
   if(newSession||!selected||(wasLiveActive&&!S.live?.active))scheduleRefresh({sessions:true});
-  else if(selected.revision!==S.summary?.session.revision)scheduleRefresh({sessions:false,minIntervalMs:S.live?.active?1000:0});
+  else if(selected.revision!==S.summary?.session.revision)scheduleRefresh({sessions:false,minIntervalMs:S.live?.active?350:0});
   else if(S.view==='overview'||S.view==='sessions')render();
   else{renderHeader();renderSidebar();}
 });

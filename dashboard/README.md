@@ -43,9 +43,18 @@ Opsi tambahan:
 
 ### Status optimasi dan Rust
 
-Versi saat ini menggunakan indeks dalam memori di Python untuk mencocokkan paket telemetri berdasarkan node, sequence, dan boot. SQLite tetap menyimpan arsip. **Python cukup untuk menjalankan versi ini.** Rust dan Cargo hanya diperlukan oleh pengembang yang membangun atau menguji ekstensi.
+Dashboard kini menjalankan jalur hibrida **Python + Rust `cdylib`** (`dashboard/rust_accel`, dikompilasi ke `dashboard/backend/app/_native/sanchar_accel.dll` dan dimuat lewat `ctypes` ABI v1). Ketika biner natif tersedia, ringkasan analisis sesi (`summarize`), agregasi telemetry/QoS/SiK, ekspor CSV, dan redaksi berjalan di Rust dengan fallback otomatis ke implementasi pure-Python yang identik secara semantik.
 
-Rancangan hibrida mempertahankan `run_dashboard.py` sebagai launcher. Jika ekstensi PyO3 kelak diaktifkan, server Python akan memanggilnya melalui modul yang sudah dikompilasi. Perintah menjalankan website tetap sama. Tahap integrasi modul dan syarat aktivasi dicatat dalam [brief migrasi](../docs/brief-migrasi-rust.md).
+- **Tanpa dependensi tambahan untuk pengguna akhir**: Jika biner `_native` belum ada atau tidak cocok, dashboard otomatis menggunakan jalur Python murni tanpa error.
+- **Kontrol mesin eksekusi (`SANCHAR_ENGINE`)**: Gunakan `SANCHAR_ENGINE=auto` (bawaan: pakai Rust bila tersedia), `SANCHAR_ENGINE=rust` (wajib Rust), atau `SANCHAR_ENGINE=python` (paksa pure-Python untuk pembandingan).
+- **Kompilasi ulang akselerator Rust (khusus pengembang)**:
+
+```powershell
+cargo build --release --manifest-path dashboard/rust_accel/Cargo.toml
+Copy-Item dashboard/rust_accel/target/release/sanchar_accel.dll dashboard/backend/app/_native/sanchar_accel.dll -Force
+```
+
+Detail arsitektur, kontrak kompatibilitas, perbaikan bug, dan hasil pengukuran sebelum/sesudah dicatat di [brief migrasi](../docs/brief-migrasi-rust.md).
 
 ---
 
@@ -80,6 +89,8 @@ Backend menggunakan **SQLite** dengan `PRAGMA journal_mode=WAL` dan `PRAGMA fore
    - `severity` (`TEXT`), `source_file` (`TEXT`), `row_index` (`INTEGER`), `message` (`TEXT`)
 
 ### Indeks
+- `idx_records_session` pada `records(session_id)`
+- `idx_records_session_node` pada `records(session_id, node_id)`
 - `idx_records_time` pada `records(session_id, ugv_boot, rx_ms)`
 - `idx_records_type` pada `records(session_id, record_type, node_id)`
 - `idx_provenance_record` pada `provenance(record_id)`

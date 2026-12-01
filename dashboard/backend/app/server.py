@@ -17,6 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+from .accel import active_engine, export_csv_ndjson
 from .analysis import summarize
 from .capture import CaptureService
 from .config import Settings
@@ -97,6 +98,18 @@ def is_deletable_session_dir(settings, source_path, roots=None):
     return any(target != root and target.is_relative_to(root) for root in roots)
 
 
+class _SummaryCache(OrderedDict):
+    def __init__(self, raw_cache, raw_lock):
+        super().__init__()
+        self._raw_cache = raw_cache
+        self._raw_lock = raw_lock
+
+    def clear(self):
+        super().clear()
+        with self._raw_lock:
+            self._raw_cache.clear()
+
+
 class Application:
     def __init__(self, settings=None):
         self.settings = settings or Settings.local()
@@ -106,8 +119,12 @@ class Application:
         self.imports.recover_captures()
         self.capture = CaptureService(self.store)
         self.stopped = threading.Event()
-        self.cache = OrderedDict()
+        self._raw_session_cache = OrderedDict()
+        self._raw_cache_lock = threading.Lock()
+        self.cache = _SummaryCache(self._raw_session_cache, self._raw_cache_lock)
         self.cache_lock = threading.Lock()
+        self._sessions_cache = None
+        self._sessions_lock = threading.Lock()
 
     def _summary_entry(self, sid, filters):
         revision = self.store.session(sid)["revision"]
@@ -116,7 +133,9 @@ class Application:
             if key in self.cache:
                 self.cache.move_to_end(key)
                 return self.cache[key]
-        result = summarize(self.store, sid, filters)
+        with self._raw_cache_lock:
+            raw_snapshot = self._raw_session_cache
+        result = summarize(self.store, sid, filters, _cache=raw_snapshot)
         encoded = json.dumps(redact(result), ensure_ascii=False, allow_nan=False).encode()
         entry = {"summary": result, "json": encoded, "gzip": None}
         with self.cache_lock:
@@ -138,6 +157,33 @@ class Application:
                         entry["gzip"] = compressed
             return entry["gzip"], True
         return entry["json"], False
+
+    def sessions_payload(self, accept_gzip=False):
+        seq = self.store.change_seq()
+        bucket = int(time.monotonic() // 5)
+        with self._sessions_lock:
+            cached = self._sessions_cache
+            if cached is not None and cached["seq"] == seq and cached["bucket"] == bucket:
+                if accept_gzip and len(cached["json"]) >= 1024:
+                    if cached["gzip"] is None:
+                        cached["gzip"] = gzip.compress(cached["json"], compresslevel=5)
+                    return cached["gzip"], True
+                return cached["json"], False
+        sessions = self.store.sessions()
+        refcounts = self.store.source_path_refcounts()
+        roots = (self.settings.results.resolve(), (self.settings.data / "imports").resolve())
+        for item in sessions:
+            sp = item.get("source_path")
+            item["can_delete_files"] = is_deletable_session_dir(self.settings, sp, roots=roots) and refcounts.get(sp, 0) <= 1
+        encoded = json.dumps(redact(sessions), ensure_ascii=False, allow_nan=False).encode()
+        entry = {"seq": seq, "bucket": bucket, "json": encoded, "gzip": None}
+        if accept_gzip and len(encoded) >= 1024:
+            entry["gzip"] = gzip.compress(encoded, compresslevel=5)
+        with self._sessions_lock:
+            self._sessions_cache = entry
+        if accept_gzip and entry["gzip"] is not None:
+            return entry["gzip"], True
+        return encoded, False
 
     def get_saved_map_pins(self):
         profiles = self.store.get_saved_map_pin_profiles()
@@ -179,6 +225,10 @@ class Application:
         with self.cache_lock:
             for key in [k for k in self.cache if k[0] == sid]:
                 del self.cache[key]
+        with self._raw_cache_lock:
+            self._raw_session_cache.pop(sid, None)
+        with self._sessions_lock:
+            self._sessions_cache = None
         files_deleted = False
         note = None
         if delete_files:
@@ -194,6 +244,7 @@ class Application:
 
     def close(self):
         self.stopped.set()
+        self.store.notify_change()
         self.capture.close()
         self.imports.close()
 
@@ -203,19 +254,33 @@ def csv_safe(value):
     return "'" + text if text.lstrip().startswith(("=", "+", "-", "@", "\t", "\r")) else text
 
 
+_SECRET_KEYS = frozenset({"password", "secret", "token", "ssid"})
+_SECRET_SUFFIXES = ("_password", "_secret", "_token", "_ssid")
+_SECRET_HINT_RE = re.compile(r"password|secret|token|ssid|\\u", re.IGNORECASE)
+
+
 def redact(value):
     """Mask display/export secrets without changing immutable raw input files."""
+    if value is None or type(value) in (int, float, bool):
+        return value
     if isinstance(value, dict):
-        return {key: "[REDACTED]" if str(key).lower() in {"password", "secret", "token", "ssid"}
-                or str(key).lower().endswith(("_password", "_secret", "_token", "_ssid")) else redact(item)
-                for key, item in value.items()}
+        out = {}
+        for key, item in value.items():
+            low = str(key).lower()
+            if low in _SECRET_KEYS or low.endswith(_SECRET_SUFFIXES):
+                out[key] = "[REDACTED]"
+            else:
+                out[key] = redact(item)
+        return out
     if isinstance(value, list):
         return [redact(item) for item in value]
-    if isinstance(value, str) and value.lstrip().startswith(("{", "[")):
-        try:
-            return json.dumps(redact(json.loads(value)), ensure_ascii=False)
-        except ValueError:
-            pass
+    if isinstance(value, str):
+        stripped = value.lstrip()
+        if stripped.startswith(("{", "[")) and _SECRET_HINT_RE.search(value):
+            try:
+                return json.dumps(redact(json.loads(value)), ensure_ascii=False)
+            except ValueError:
+                pass
     return value
 
 
@@ -379,17 +444,12 @@ def make_handler(application):
                 path = url.path
                 query = {k: v[-1] for k, v in parse_qs(url.query).items()}
                 if path == "/api/health":
-                    return self.respond({"ok": True, "version": "dashboard-2", "local_only": True})
+                    return self.respond({"ok": True, "version": "dashboard-2", "local_only": True, "engine": active_engine()})
                 if self.command == "GET" and path == "/api/events":
                     return self.events()
                 if path == "/api/sessions" and self.command == "GET":
-                    sessions = app.store.sessions()
-                    refcounts = app.store.source_path_refcounts()
-                    roots = (app.settings.results.resolve(), (app.settings.data / "imports").resolve())
-                    for item in sessions:
-                        sp = item.get("source_path")
-                        item["can_delete_files"] = is_deletable_session_dir(app.settings, sp, roots=roots) and refcounts.get(sp, 0) <= 1
-                    return self.respond(sessions)
+                    payload, is_gz = app.sessions_payload(accept_gzip=self._accepts_gzip())
+                    return self.respond(payload, precompressed=is_gz)
                 if path == "/api/map/pins/saved" and self.command == "GET":
                     return self.respond(app.get_saved_map_pins())
                 if path == "/api/map/pins/saved" and self.command == "PUT":
@@ -397,7 +457,7 @@ def make_handler(application):
                 if path == "/api/serial/ports" and self.command == "GET":
                     return self.respond(app.capture.ports())
                 if path == "/api/ble/devices" and self.command == "GET":
-                    timeout = float(query["timeout"][0]) if query.get("timeout") else 4.0
+                    timeout = float(query["timeout"]) if query.get("timeout") else 4.0
                     return self.respond(app.capture.ble_devices(timeout_s=min(max(timeout, 1.0), 12.0)))
                 if path == "/api/live" and self.command == "GET":
                     return self.respond(app.capture.status())
@@ -510,18 +570,27 @@ def make_handler(application):
             self.send_header("Connection", "close")
             self.end_headers()
             previous = None
+            last_seq = -1
+            cached_sessions = None
+            idle_ticks = 0
             try:
                 while not app.stopped.is_set():
+                    cur_seq = app.store.change_seq()
+                    if cached_sessions is None or cur_seq != last_seq or idle_ticks >= 5:
+                        cached_sessions = app.store.session_revisions()
+                        last_seq = cur_seq
+                        idle_ticks = 0
+                    else:
+                        idle_ticks += 1
                     live = app.capture.status()
-                    sessions = app.store.session_revisions()
-                    current = json.dumps({"live": live, "sessions": sessions}, sort_keys=True)
+                    current = json.dumps({"live": live, "sessions": cached_sessions}, sort_keys=True)
                     if current != previous:
                         self.wfile.write(("event: update\ndata: " + current + "\n\n").encode())
                         previous = current
                     else:
                         self.wfile.write(b": heartbeat\n\n")
                     self.wfile.flush()
-                    app.stopped.wait(1)
+                    app.store.wait_for_change(cur_seq, timeout=1.0, stop_event=app.stopped)
             except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                 pass
             self.close_connection = True
@@ -531,9 +600,15 @@ def make_handler(application):
             if kind == "html":
                 return self.respond(report_html(app.summary(sid, filters)), content_type="text/html; charset=utf-8")
             if kind == "json":
-                return self.respond(app.summary(sid, filters), headers={"Content-Disposition": f'attachment; filename="ugv-{sid[:8]}.json"'})
+                payload, is_gz = app.summary_payload(sid, filters, accept_gzip=self._accepts_gzip())
+                return self.respond(payload, headers={"Content-Disposition": f'attachment; filename="ugv-{sid[:8]}.json"'}, precompressed=is_gz)
             if kind != "csv":
                 raise ValueError("Format ekspor harus CSV, JSON, atau HTML.")
+            if active_engine() == "rust":
+                ndjson = b"\n".join(app.store.iter_raw_blobs(sid, filters))
+                accept_gz = self._accepts_gzip()
+                payload = export_csv_ndjson(ndjson, compress_gzip=accept_gz)
+                return self.respond(payload, content_type="text/csv; charset=utf-8", headers={"Content-Disposition": f'attachment; filename="ugv-{sid[:8]}.csv"'}, precompressed=accept_gz)
             output = io.StringIO(newline="")
             fields = ["record_type", "ugv_boot_id", "node_id", "boot_id", "rx_uptime_ms", "logger_timestamp_local", "status", "seq", "pdr_est_pct", "raw_json"]
             writer = csv.DictWriter(output, fields)

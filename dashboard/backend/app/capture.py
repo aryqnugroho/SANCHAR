@@ -14,7 +14,7 @@ from .config import local_timestamp
 from .parsers import normalize, parse_serial, semantic_key, file_hash, raw_spool_stats
 
 ACTIVE = {"waiting", "recording", "reconnecting", "stopping", "draining"}
-INDEX_FLUSH_SECONDS = 0.5
+INDEX_FLUSH_SECONDS = 0.25
 PROGRESS_SECONDS = 1.0
 MAX_STOP_DRAIN_BYTES = 4 * 1024 * 1024
 
@@ -282,6 +282,7 @@ class CaptureService:
             self.current.update(status=state, **extra)
             if message is not None:
                 self.current["message"] = message
+        self.store.notify_change()
 
     @staticmethod
     def _manifest(snapshot):
@@ -303,6 +304,7 @@ class CaptureService:
                    (snapshot["status"], json.dumps(metadata, ensure_ascii=False), snapshot.get("first_record_at"),
                     snapshot.get("last_record_at"), snapshot.get("ended_at"), snapshot["session_id"]))
         db.commit()
+        self.store.notify_change()
         self._manifest(snapshot)
 
     def start(self, port=None, name=None, duration=None, transport="serial"):
@@ -370,6 +372,7 @@ class CaptureService:
             self.thread = threading.Thread(target=self._run, args=({p["device"] for p in available},),
                                            name="ugv-uart", daemon=True)
             self.thread.start()
+            self.store.notify_change()
             return self.status()
 
     def stop(self):
@@ -444,6 +447,7 @@ class CaptureService:
                             else:
                                 db.execute("UPDATE sessions SET revision=revision+1 WHERE id=?", (sid,))
                                 db.commit()
+                                self.store.notify_change()
                             last_committed_processed = processed
                         last_flush = now
                 writer.flush_index()

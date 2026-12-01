@@ -1,0 +1,240 @@
+"""Regression and Rust-vs-Python equivalence tests for SANCHAR performance optimizations."""
+import csv
+import gzip
+import io
+import json
+import os
+import tempfile
+import threading
+import time
+import unittest
+import urllib.request
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from unittest.mock import patch
+
+from dashboard.backend.app import accel
+from dashboard.backend.app.analysis import summarize
+from dashboard.backend.app.ble_transport import BleLineStream
+from dashboard.backend.app.config import Settings
+from dashboard.backend.app.importers import ImportService
+from dashboard.backend.app.server import Application, make_handler
+from dashboard.backend.app.store import Store
+
+
+def _strip_float_noise(value):
+    """Normalize trivial float rounding differences if any while keeping exact types/structure."""
+    if isinstance(value, dict):
+        return {k: _strip_float_noise(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_strip_float_noise(v) for v in value]
+    if isinstance(value, float):
+        if value.is_integer():
+            return int(value)
+        return round(value, 9)
+    return value
+
+
+class PerformanceAndAccelTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.settings = Settings(self.root, self.root / "dashboard" / "data")
+        self.store = Store(self.settings)
+        self.imports = ImportService(self.store)
+
+    def tearDown(self):
+        self.imports.close()
+        self.tmp.cleanup()
+
+    def _import_records(self, records, name="exp"):
+        folder = self.root / name
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "telemetry_0001.jsonl").write_text(
+            "".join(json.dumps(r) + "\n" for r in records),
+            encoding="utf-8",
+        )
+        return self.imports.index_directory(folder)
+
+    def test_ble_devices_timeout_query_parses_full_number(self):
+        app = Application(self.settings)
+        seen_timeouts = []
+
+        def fake_ble_devices(timeout_s=4.0):
+            seen_timeouts.append(timeout_s)
+            return []
+
+        app.capture.ble_devices = fake_ble_devices
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app))
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        try:
+            base = f"http://127.0.0.1:{httpd.server_port}"
+            with urllib.request.urlopen(f"{base}/api/ble/devices?timeout=10", timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+            with urllib.request.urlopen(f"{base}/api/ble/devices?timeout=2.5", timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+            self.assertEqual(seen_timeouts, [10.0, 2.5])
+        finally:
+            app.close()
+            httpd.shutdown()
+            httpd.server_close()
+
+    def test_ble_line_stream_read_waits_instead_of_busy_spinning(self):
+        stream = BleLineStream.__new__(BleLineStream)
+        stream.address = "AA:BB:CC:DD:EE:FF"
+        stream.timeout_s = 1.0
+        stream._lock = threading.Lock()
+        stream._cond = threading.Condition(stream._lock)
+        stream._rx_buf = bytearray()
+        stream._disconnected = False
+        stream._closed = False
+
+        t0 = time.monotonic()
+        chunk = stream.read(1024, timeout=0.05)
+        elapsed = time.monotonic() - t0
+        self.assertEqual(chunk, b"")
+        self.assertGreaterEqual(elapsed, 0.035)
+
+        def wake():
+            time.sleep(0.01)
+            with stream._cond:
+                stream._rx_buf.extend(b"OK\n")
+                stream._cond.notify_all()
+
+        threading.Thread(target=wake, daemon=True).start()
+        t1 = time.monotonic()
+        chunk2 = stream.read(1024, timeout=0.5)
+        wake_elapsed = time.monotonic() - t1
+        self.assertEqual(chunk2, b"OK\n")
+        self.assertLess(wake_elapsed, 0.25)
+
+    def test_health_endpoint_reports_engine_and_python_override_works(self):
+        app = Application(self.settings)
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app))
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        try:
+            base = f"http://127.0.0.1:{httpd.server_port}"
+            with patch.dict(os.environ, {"SANCHAR_ENGINE": "python"}):
+                with urllib.request.urlopen(f"{base}/api/health", timeout=5) as resp:
+                    body = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(body["engine"], "python")
+                self.assertTrue(body["ok"])
+            if accel._load_lib() is not None:
+                with patch.dict(os.environ, {"SANCHAR_ENGINE": "rust"}):
+                    with urllib.request.urlopen(f"{base}/api/health", timeout=5) as resp:
+                        body = json.loads(resp.read().decode("utf-8"))
+                    self.assertEqual(body["engine"], "rust")
+        finally:
+            app.close()
+            httpd.shutdown()
+            httpd.server_close()
+
+    def test_rust_and_python_equivalence_edge_cases_and_exports(self):
+        if accel._load_lib() is None:
+            self.skipTest("Native sanchar_accel library not built")
+
+        records = [
+            # Time ties, boot changes, clock rewind, duplicate/out-of-order, cluster_snapshot with & without payload
+            {"record_type": "ugv_gps", "ugv_id": "UGV-01", "ugv_boot_id": "RUN-A", "rx_uptime_ms": 1000, "logger_timestamp_local": "2026-11-20T10:00:00+07:00", "fix_valid": True, "fix_type": "3D", "latitude_deg": -7.2767, "longitude_deg": 112.7948, "altitude_m": 25.0, "satellites_used": 10, "gps_rx_bytes": 512, "gps_nmea_ok": 12},
+            {"record_type": "sd_status", "ugv_id": "UGV-01", "ugv_boot_id": "RUN-A", "rx_uptime_ms": 1050, "logger_timestamp_local": "2026-11-20T10:00:00+07:00", "sd_ready": True, "storage_mode": "FULL_LOG", "sd_queue_dropped": 0, "sd_write_errors": 0},
+            {"record_type": "udp_rx", "node_id": 1, "boot_id": "N1-A", "ugv_boot_id": "RUN-A", "status": "ACCEPTED", "seq": 1, "packet_bytes": 120, "rx_uptime_ms": 1100, "logger_timestamp_local": "2026-11-20T10:00:01+07:00", "rssi_valid": True, "rssi_dbm": -62, "payload_json": json.dumps({"node_id": 1, "boot_id": "N1-A", "seq": 1, "wifi_ssid": "lab-ap", "data": {"features": {"strain_ue": 11.5}, "decision": {"class": "AMAN", "score": 0.1}}})},
+            {"record_type": "udp_rx", "node_id": 1, "boot_id": "N1-A", "ugv_boot_id": "RUN-A", "status": "ACCEPTED", "seq": 3, "packet_bytes": 120, "rx_uptime_ms": 2100, "logger_timestamp_local": "2026-11-20T10:00:02+07:00", "rssi_valid": True, "rssi_dbm": -64, "payload_json": json.dumps({"node_id": 1, "boot_id": "N1-A", "seq": 3, "password": "secret", "data": {"features": {"strain_ue": 12.5}, "decision": {"class": "WASPADA", "score": 0.7}}})},
+            {"record_type": "udp_rx", "node_id": 1, "boot_id": "N1-A", "ugv_boot_id": "RUN-A", "status": "OUT_OF_ORDER", "seq": 2, "packet_bytes": 120, "rx_uptime_ms": 2200, "logger_timestamp_local": "2026-11-20T10:00:02+07:00"},
+            {"record_type": "udp_rx", "node_id": 1, "boot_id": "N1-A", "ugv_boot_id": "RUN-A", "status": "DUPLICATE", "seq": 3, "packet_bytes": 120, "rx_uptime_ms": 2300, "logger_timestamp_local": "2026-11-20T10:00:02+07:00"},
+            {"record_type": "udp_rx", "node_id": 1, "boot_id": "N1-B", "ugv_boot_id": "RUN-A", "status": "ACCEPTED", "seq": 3, "packet_bytes": 120, "rx_uptime_ms": 2400, "logger_timestamp_local": "2026-11-20T10:00:03+07:00", "payload_json": json.dumps({"node_id": 1, "boot_id": "N1-B", "seq": 3, "data": {"decision": {"class": "AMAN", "score": 0.2}}})},
+            {"record_type": "wifi_status", "ugv_id": "UGV-01", "ugv_boot_id": "RUN-A", "rx_uptime_ms": 2500, "logger_timestamp_local": "2026-11-20T10:00:03+07:00", "wifi_monitor_ok": True, "zone_id": 1, "connected_mask": 1, "usable_mask": 1, "station_count": 1, "nodes": [{"node_id": 1, "has_data": False, "latest_seq": 3}, {"node_id": 2, "has_data": True, "latest_seq": 1, "payload_json": json.dumps({"node_id": 99, "seq": 1})}]},
+            {"record_type": "wifi_status", "ugv_id": "UGV-01", "ugv_boot_id": "RUN-A", "rx_uptime_ms": 2600, "logger_timestamp_local": "2026-11-20T10:00:04+07:00", "wifi_monitor_ok": True, "zone_id": 3, "connected_mask": 3, "usable_mask": 3, "station_count": 2, "nodes": [{"node_id": 1, "has_data": True, "latest_seq": 3, "rssi_valid": True, "rssi_dbm": -65, "rssi_ema_valid": True, "rssi_ema_dbm": -64.5}]},
+            {"record_type": "cluster_snapshot", "ugv_boot_id": "RUN-A", "rx_uptime_ms": 3000, "logger_timestamp_local": "2026-11-20T10:00:05+07:00", "nodes": [{"node_id": 3, "has_data": True, "latest_seq": 5, "boot_id": "N3-A", "payload_json": json.dumps({"node_id": 3, "boot_id": "N3-A", "seq": 5, "data": {"decision": {"class": "SCREAM", "score": 0.9}}})}]},
+            {"record_type": "sik_tx", "ugv_id": "UGV-01", "ugv_boot_id": "=SUM(A1)", "rx_uptime_ms": 3100, "logger_timestamp_local": "2026-11-20T10:00:06+07:00", "sik_seq": 1, "frame_type": "sik_hb", "frame_bytes": 120, "sik_rf_state": "CONNECTED", "sik_rssi_valid": True, "sik_rssi_dbm": -25.0, "sik_rem_rssi_dbm": -28.0, "sik_snr_db": 70.0, "throughput_bps": 1500.0},
+            {"record_type": "uav_ack", "ugv_id": "UGV-01", "ugv_boot_id": "RUN-A", "uav_id": "UAV-01", "uav_boot_id": "UAV-1", "uav_platform": "RASPI5", "ack_seq": 1, "sik_seq": 1, "rx_uptime_ms": 3500, "logger_timestamp_local": "2026-11-20T10:00:07+07:00", "link_state": "CONNECTED", "unique_rx": 1, "expected_rx_window": 1, "pdr_est_pct": 100.0, "throughput_bps": 1500.0, "owd_ms": 88.0, "fix_valid": True, "latitude_deg": -7.2764, "longitude_deg": 112.7948, "altitude_m": 40.0, "api_token": "tok-123"},
+        ]
+        sid = self._import_records(records, "equiv_edge")
+        self.store.update_session(sid, metadata={"map_pins": {"node_1": {"lat": -7.2768, "lon": 112.7948, "note": "SHM", "source": "USER PROVIDED"}}})
+
+        for flt in ({}, {"node": "1"}, {"from": "1", "to": "4"}):
+            with patch.dict(os.environ, {"SANCHAR_ENGINE": "python"}):
+                py_sum = _strip_float_noise(summarize(self.store, sid, flt))
+            with patch.dict(os.environ, {"SANCHAR_ENGINE": "rust"}):
+                rs_sum = _strip_float_noise(summarize(self.store, sid, flt))
+            self.assertEqual(rs_sum, py_sum, f"Mismatch for filter={flt}")
+
+        app = Application(self.settings)
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app))
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        try:
+            base = f"http://127.0.0.1:{httpd.server_port}"
+            with patch.dict(os.environ, {"SANCHAR_ENGINE": "python"}):
+                app.cache.clear()
+                with urllib.request.urlopen(f"{base}/api/sessions/{sid}/export?format=csv", timeout=5) as r:
+                    py_csv = r.read().decode("utf-8-sig")
+                with urllib.request.urlopen(urllib.request.Request(f"{base}/api/sessions/{sid}/export?format=json", headers={"Accept-Encoding": "gzip"}), timeout=5) as r:
+                    py_json = json.loads(gzip.decompress(r.read()).decode("utf-8"))
+            with patch.dict(os.environ, {"SANCHAR_ENGINE": "rust"}):
+                app.cache.clear()
+                with urllib.request.urlopen(urllib.request.Request(f"{base}/api/sessions/{sid}/export?format=csv", headers={"Accept-Encoding": "gzip"}), timeout=5) as r:
+                    self.assertEqual(r.headers.get("Content-Encoding"), "gzip")
+                    rs_csv = gzip.decompress(r.read()).decode("utf-8-sig")
+                with urllib.request.urlopen(urllib.request.Request(f"{base}/api/sessions/{sid}/export?format=json", headers={"Accept-Encoding": "gzip"}), timeout=5) as r:
+                    self.assertEqual(r.headers.get("Content-Encoding"), "gzip")
+                    rs_json = json.loads(gzip.decompress(r.read()).decode("utf-8"))
+
+            py_rows = list(csv.DictReader(io.StringIO(py_csv)))
+            rs_rows = list(csv.DictReader(io.StringIO(rs_csv)))
+            self.assertEqual(len(rs_rows), len(py_rows))
+            for idx, (pr, rr) in enumerate(zip(py_rows, rs_rows)):
+                for col in ("record_type", "ugv_boot_id", "node_id", "boot_id", "status", "seq"):
+                    self.assertEqual(rr[col], pr[col], f"Row {idx} col {col}")
+                p_obj, r_obj = json.loads(pr["raw_json"]), json.loads(rr["raw_json"])
+                for jkey in ("payload_json", "features_json", "decision_json"):
+                    if isinstance(p_obj.get(jkey), str) and p_obj[jkey].lstrip().startswith("{"):
+                        p_obj[jkey] = json.loads(p_obj[jkey])
+                    if isinstance(r_obj.get(jkey), str) and r_obj[jkey].lstrip().startswith("{"):
+                        r_obj[jkey] = json.loads(r_obj[jkey])
+                self.assertEqual(r_obj, p_obj)
+            self.assertIn("'=SUM(A1)", rs_csv)
+            self.assertNotIn("secret", rs_csv)
+            self.assertNotIn("tok-123", rs_csv)
+            self.assertEqual(_strip_float_noise(rs_json), _strip_float_noise(py_json))
+        finally:
+            app.close()
+            httpd.shutdown()
+            httpd.server_close()
+
+    def test_incremental_raw_cache_updates_and_evicts_cleanly(self):
+        sid = self._import_records([
+            {"record_type": "udp_rx", "node_id": 1, "boot_id": "B1", "ugv_boot_id": "U1", "status": "ACCEPTED", "seq": 1, "packet_bytes": 100, "rx_uptime_ms": 1000}
+        ], "inc_cache")
+        app = Application(self.settings)
+        try:
+            s1 = app.summary(sid, {})
+            self.assertEqual(s1["overview"]["telemetry"], 1)
+            self.assertIn(sid, app._raw_session_cache)
+
+            fid = self.store.files(sid)[0]["id"]
+            with self.store.connect() as db:
+                self.store.insert(
+                    db, sid, fid, 2, 2, 2,
+                    {"record_type": "udp_rx", "node_id": 1, "boot_id": "B1", "ugv_boot_id": "U1", "status": "ACCEPTED", "seq": 2, "packet_bytes": 100, "rx_uptime_ms": 2000},
+                    "inc_key_2", 0,
+                )
+            self.store.update_session(sid, status="completed")
+            s2 = app.summary(sid, {})
+            self.assertEqual(s2["overview"]["telemetry"], 2)
+            self.assertEqual(s2["qos"][0]["last_seq"], 2)
+
+            app.cache.clear()
+            self.assertEqual(len(app._raw_session_cache), 0)
+
+            app.summary(sid, {})
+            self.assertIn(sid, app._raw_session_cache)
+            app.delete_session(sid, delete_files=False)
+            self.assertNotIn(sid, app._raw_session_cache)
+        finally:
+            app.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

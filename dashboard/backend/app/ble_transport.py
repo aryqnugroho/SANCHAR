@@ -75,6 +75,7 @@ class BleLineStream:
         self.address = str(address)
         self.timeout_s = float(timeout_s)
         self._lock = threading.Lock()
+        self._cond = threading.Condition(self._lock)
         self._rx_buf = bytearray()
         self._ready = threading.Event()
         self._connect_error = None
@@ -104,8 +105,10 @@ class BleLineStream:
                 raise OSError(f"Koneksi BLE ke {self.address} terputus.")
             return 0
 
-    def read(self, size=1):
-        with self._lock:
+    def read(self, size=1, timeout=0.05):
+        with self._cond:
+            if not self._rx_buf and not self._disconnected and not self._closed and timeout and timeout > 0:
+                self._cond.wait(timeout=timeout)
             if self._rx_buf:
                 n = max(1, int(size))
                 chunk = bytes(self._rx_buf[:n])
@@ -126,10 +129,11 @@ class BleLineStream:
         return len(payload)
 
     def close(self):
-        with self._lock:
+        with self._cond:
             self._closed = True
             loop = self._loop
             stop_event = self._stop_event
+            self._cond.notify_all()
         if loop is not None and stop_event is not None and not loop.is_closed():
             try:
                 loop.call_soon_threadsafe(stop_event.set)
@@ -159,17 +163,19 @@ class BleLineStream:
             self._stop_event = stop_event
 
         def on_disconnect(_client):
-            with self._lock:
+            with self._cond:
                 self._disconnected = True
+                self._cond.notify_all()
             if not loop.is_closed():
                 loop.call_soon_threadsafe(stop_event.set)
 
         def on_notify(_sender, data):
             if not data:
                 return
-            with self._lock:
+            with self._cond:
                 if not self._closed:
                     self._rx_buf.extend(data)
+                    self._cond.notify_all()
 
         try:
             async with BleakClient(
@@ -204,5 +210,6 @@ class BleLineStream:
                 self._disconnected = True
             self._ready.set()
         finally:
-            with self._lock:
+            with self._cond:
                 self._disconnected = True
+                self._cond.notify_all()
