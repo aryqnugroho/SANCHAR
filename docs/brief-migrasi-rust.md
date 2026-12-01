@@ -52,3 +52,15 @@ Pada host ini build PyO3 default gagal di tahap pembuatan import library melalui
 4. Aktifkan awalnya hanya pada lingkungan uji melalui satu pilihan konfigurasi. Pemulihan menggunakan implementasi Python pada permintaan berikutnya melalui konfigurasi dan restart lokal. Format rekaman, skema SQLite, dan bentuk API merupakan kontrak kompatibilitas selama evaluasi. Perubahan pada radio atau firmware merupakan pekerjaan terpisah.
 
 Panduan teknis tersedia pada [PyO3](https://pyo3.rs/main/performance.html), [distribusi wheel](https://pyo3.rs/main/building-and-distribution.html) dan [Maturin](https://www.maturin.rs/).
+
+## Pengukuran indeks sesi SQLite, 2 Desember 2026
+
+Indeks pada `records(session_id)` memungkinkan SQLite membaca baris suatu sesi menurut ID langsung dari indeks (ID merupakan alias rowid). Pada salinan arsip berisi 7.985 rekaman, EXPLAIN QUERY PLAN mengonfirmasi langkah pengurutan sementara hilang. Dua salinan diuji bergantian dengan satu pemanasan dan 30 pengulangan per kondisi. Urutan dan isi hasil baca identik. Ringkasan JSON menghasilkan satu hash yang sama untuk kedua kondisi.
+
+| Tahap | Sebelum, median / p95 (ms) | Sesudah, median / p95 (ms) |
+|---|---:|---:|
+| Baca JSON terurut dari SQLite | 110,96 / 128,94 | 43,50 / 49,86 |
+| Hitung ringkasan dari awal, redaksi, serialisasi dan gzip | 923,99 / 1.129,15 | 858,97 / 1.076,47 |
+| Salin dan commit 200 rekaman lewat INSERT SELECT | 22,61 / 27,93 | 13,59 / 17,47 |
+
+Ukuran snapshot setelah pembuatan indeks bertambah 2.809.856 byte. Uji tulis mencakup pemilihan 200 baris terurut dari sesi yang sama, sehingga waktunya mencakup manfaat pada sisi baca. Biaya tulis capture fisik belum diukur. Cache halaman OS dapat tetap hangat. Profil terpisah menunjukkan reconstruct_latest memakai 25,3% waktu fungsi summarize. Penyebut ini hanya mencakup analisis backend. Pengukuran kali ini belum mengulang replay sampai render browser. Ambang 30% untuk migrasi Rust dan target pembaruan live satu detik masih memerlukan bukti pada jalur lengkap.

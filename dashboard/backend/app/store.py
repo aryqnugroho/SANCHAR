@@ -95,6 +95,7 @@ class Store:
                     value_json TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
+                CREATE INDEX IF NOT EXISTS idx_records_session ON records(session_id);
                 CREATE INDEX IF NOT EXISTS idx_records_time ON records(session_id,ugv_boot,rx_ms);
                 CREATE INDEX IF NOT EXISTS idx_records_type ON records(session_id,record_type,node_id);
                 CREATE INDEX IF NOT EXISTS idx_provenance_record ON provenance(record_id);
