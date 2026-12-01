@@ -29,7 +29,8 @@ def reconstruct_latest(records):
     states = {n: {"node_id": n, "node_name": name, "ugv_boot_id": run, "has_data": None,
                   "link_state": "UNKNOWN", "data_state": "UNKNOWN", "payload_json": None,
                   "boot_id": None, "derived": False} for n, name in NODE_NAMES.items()}
-    accepted = {}
+    # Keep one record per boot, so unknown-boot lookups can reject ambiguity in constant time.
+    accepted_by_sequence = {}
 
     def payload_values(record):
         payload = object_json(record.get("payload_json"))
@@ -61,10 +62,13 @@ def reconstruct_latest(records):
                 updated.update(payload_values(node), payload_source="CLUSTER_SNAPSHOT", payload_status="AVAILABLE")
             else:
                 boot = node.get("boot_id") or current.get("boot_id")
-                candidates = [r for (n, b, seq), r in accepted.items()
-                              if n == nid and seq == target and (not boot or b == boot)]
-                if len(candidates) == 1:
-                    updated.update(payload_values(candidates[0]), payload_source="MATCHED_TELEMETRY")
+                candidates = accepted_by_sequence.get((nid, target), {})
+                if boot:
+                    matched = candidates.get(boot)
+                else:
+                    matched = next(iter(candidates.values())) if len(candidates) == 1 else None
+                if matched is not None:
+                    updated.update(payload_values(matched), payload_source="MATCHED_TELEMETRY")
                     updated["payload_status"] = "AVAILABLE" if updated["payload_json"] else "NOT AVAILABLE IN SOURCE"
                 else:
                     updated["payload_status"] = "NOT AVAILABLE IN SOURCE"
@@ -78,7 +82,7 @@ def reconstruct_latest(records):
             boot, seq = record.get("boot_id"), number(record.get("seq"))
             if seq is None or seq <= 0:
                 continue
-            accepted[(nid, boot, seq)] = record
+            accepted_by_sequence.setdefault((nid, seq), {})[boot] = record
             state = states[nid]
             last_seq = number(state.get("latest_seq"))
             if state.get("boot_id") == boot and last_seq is not None and seq <= last_seq:

@@ -78,6 +78,24 @@ class RuntimeFixTest(unittest.TestCase):
         self.assertEqual(state["latest_seq"], 10)
         self.assertEqual(json.loads(state["payload_json"])["seq"], 10)
 
+    def test_payload_lookup_distinguishes_boots_and_replaces_same_identity(self):
+        def poll(uptime, **node):
+            return {"record_type": "wifi_status", "ugv_boot_id": "RUN-A", "rx_uptime_ms": uptime,
+                    "nodes": [{"node_id": 1, "latest_seq": 8, **node}]}
+
+        records = [
+            packet(8, boot="NODE-A"),
+            packet(8, boot="NODE-A", rx_uptime_ms=8100, payload_json='{"node_id":1,"seq":8,"variant":2}'),
+            packet(8, boot="NODE-B", rx_uptime_ms=8200),
+            poll(8300, has_data=False),  # Clear the current boot before resolving an unknown boot.
+        ]
+        ambiguous = reconstruct_latest([*records, poll(8400, has_data=True)])[0][0]
+        self.assertIsNone(ambiguous["payload_json"])
+        self.assertEqual(ambiguous["payload_status"], "NOT AVAILABLE IN SOURCE")
+        matched = reconstruct_latest([*records, poll(8400, has_data=True, boot_id="NODE-A")])[0][0]
+        self.assertEqual(json.loads(matched["payload_json"])["variant"], 2)
+        self.assertEqual(matched["payload_source"], "MATCHED_TELEMETRY")
+
     def test_real_audit_sessions_have_consistent_latest_identity(self):
         for folder in ("20261111_040146_183515", "20261111_041826_445878"):
             with self.subTest(folder=folder):

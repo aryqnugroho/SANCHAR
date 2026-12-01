@@ -2,9 +2,15 @@
 
 ## Keputusan teknis
 
+Tahap pertama brief sudah diterapkan pada `latest_state.reconstruct_latest`. Penyimpanan paket kini diindeks menurut node dan sequence, lalu boot. Boot yang diketahui memakai pencarian langsung. Saat boot belum diketahui, sebuah paket hanya dipakai jika pasangan node dan sequence memiliki tepat satu boot. Indeks diperbarui sesuai urutan replay, sehingga paket yang baru datang kemudian tidak dapat memenuhi pengamatan sebelumnya.
+
 Kandidat untuk uji hibrida adalah **rekonstruksi keadaan terakhir tiga node dalam satu sesi** di `latest_state.reconstruct_latest`. Pada arsip riil 7.985 rekaman, pengukuran fungsi selama 30 putaran menghasilkan median 856 ms. Profil terpisah menempatkannya pada 1,018 dari 2,404 detik analisis (42%). Sesi awal yang hanya berisi 168 rekaman membutuhkan sekitar 35 ms untuk keseluruhan respons analisis dingin. Gunakan hasil sesi panjang untuk mengevaluasi akselerasi dan hasil sesi pendek untuk menilai interval pembaruan UI. [Pengukuran dan batas metode](audit-performa.md)
 
-Sebelum membangun implementasi Rust, bandingkan satu optimasi algoritme Python dengan Python saat ini pada snapshot yang sama. `observed_node` sekarang berulang kali memindai seluruh kamus paket yang sudah diterima untuk mencocokkan node, boot dan sequence. Untuk boot yang diketahui, gunakan pencarian langsung dengan kunci lengkap. Untuk boot yang belum diketahui, pelihara indeks kandidat berdasarkan node dan sequence, lalu periksa keunikan lintas boot. Perbarui indeks hanya ketika sebuah paket benar-benar telah diamati. Mengisi indeks dari seluruh sesi di awal dapat salah memasangkan payload masa depan.
+**Keputusan setelah optimasi.** Median fungsi turun menjadi 204 ms pada profil terpisah dengan 30 sampel. Pada dua replay 1× ujung sesi, p95 waktu dari masukan sampai ringkasan grafik turun dari 4,73 dan 4,96 detik pada audit awal menjadi 4,10 dan 3,99 detik. Setiap putaran menerima, mengindeks, dan menampilkan ringkasan untuk semua 188 rekaman tambahan dengan antrean akhir nol. Laju asli masih melewati anggaran satu detik. Namun, rekonstruksi kini hanya memakai 197 dari 925 ms dan 255 dari 1.307 ms pada pengukuran respons dingin sesudah kedua replay (21% dan 20%). Profil terpisah menempatkannya pada 0,455 dari 1,822 detik analisis (25%).
+
+Ambang 30% pada fungsi kandidat tidak terpenuhi setelah optimasi. Implementasi yang diterbitkan memakai indeks Python. Untuk evaluasi berikutnya, ukur interval commit ke notifikasi SSE, jadwal refresh browser, serta pembacaan/dekode SQLite dan biaya analisis penuh per revisi. Bagian di bawah mendokumentasikan kontrak apabila pengukuran baru kembali mendukung evaluasi Rust.
+
+Perbandingan langsung terhadap commit audit menghasilkan rekonstruksi identik pada 53 sesi dan 159 ringkasan identik untuk tiga kombinasi filter. Pada sesi terbesar, 30 pengukuran bergantian dari kedua implementasi menghasilkan median 1.702 ms sebelum perubahan dan 355 ms sesudahnya. Pengujian bergantian berbagi sumber daya dengan replay terisolasi, sehingga angka tersebut dipakai untuk membandingkan kedua implementasi pada kondisi pengukuran yang sama. Sebanyak 48 tes backend, 6 tes Raspberry Pi, dan pemeriksaan sintaks frontend lulus.
 
 ## Toolchain yang sudah diverifikasi
 
