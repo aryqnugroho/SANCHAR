@@ -60,6 +60,18 @@ Read `graphify-out/GRAPH_REPORT.md` only for broad architecture reviews. After m
   - Before modifying files or running Git commands, inspect `rtk git status` and active processes so you never collide with another agent's in-progress work.
   - **Never** run destructive Git commands (`git reset --hard`, `git checkout -- .`, `git clean -fd`) or blind `git add -A` / `git add .`. Always stage only the exact files you modified (`git add <file1> <file2>`).
 
+## Dashboard performance audit
+
+Use [the measured baseline and reproduction steps](docs/audit-performa.md) and
+[the Python–Rust decision and compatibility contract](docs/brief-migrasi-rust.md)
+for performance work. Run capture, recovery, browser, and index experiments on
+the disposable snapshot. Its session and file paths must be remapped before
+constructing Application. Use simulated serial/BLE providers, an ephemeral
+loopback port, and offline map tiles. Compare cold and cached analysis separately.
+Distinguish the time to the first painted summary from SSE transport time.
+Publish aggregate measurements and the scripts, keeping raw sessions, source
+paths, device identifiers, map pins, browser profiles and credentials local.
+
 ## Build, Test, and Development Commands
 
 Run from the repository root (PlatformIO CLI + Python):
