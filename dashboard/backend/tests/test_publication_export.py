@@ -205,6 +205,10 @@ class PublicationExportTest(unittest.TestCase):
                     "xlabel": "RSSI (dBm)",
                     "ylabel": "PDR (%)",
                     "unit": "%",
+                    "thresholds": [
+                        {"axis": "x", "value": -80, "color": "var(--teal)", "label": "usable"},
+                        {"axis": "y", "value": 50, "color": "var(--amber)", "label": "mid"},
+                    ],
                     "series": [{"name": "N1", "points": [[-62, 100], [-78, 95], [-91, 45]]}],
                 }).encode("utf-8"),
                 headers={"Content-Type": "application/json"},

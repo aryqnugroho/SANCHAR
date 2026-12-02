@@ -229,8 +229,8 @@ export function installChartInteractions({render, range, details}) {
         if (!svg) { hideTooltip(); return; }
         if (event.buttons) { hideTooltip(); return; }
         const r = svg.getBoundingClientRect();
-        const left = Number(svg.dataset.left || 50), pw = Number(svg.dataset.pw || 730);
-        const ratio = Math.max(0, Math.min(1, ((event.clientX - r.left) / r.width * 800 - left) / pw));
+        const vw = Number(svg.dataset.vw || 800), left = Number(svg.dataset.left || 50), pw = Number(svg.dataset.pw || 730);
+        const ratio = Math.max(0, Math.min(1, ((event.clientX - r.left) / r.width * vw - left) / pw));
         inspect(svg, Number(svg.dataset.xmin) + ratio * (Number(svg.dataset.xmax) - Number(svg.dataset.xmin)), event.clientX, event.clientY, false);
     }
 

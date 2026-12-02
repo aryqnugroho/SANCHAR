@@ -188,6 +188,30 @@ def _assert_no_forbidden_term(text: str) -> None:
         raise ValueError("Gunakan istilah baku 'Throughput', bukan 'Goodput'.")
 
 
+_CSS_COLOR_MAP = {
+    "var(--teal)": "#004488",
+    "var(--amber)": "#B45309",
+    "var(--danger)": "#B91C1C",
+    "var(--red)": "#B91C1C",
+    "var(--blue)": "#2E75B6",
+    "var(--muted)": "#4B5563",
+    "var(--ink)": "#111827",
+    "var(--accent)": "#004488",
+}
+
+
+def _sanitize_color(raw_color: Any, fallback: str = "#B91C1C") -> str:
+    if not raw_color:
+        return fallback
+    val = str(raw_color).strip()
+    low = val.lower()
+    if low in _CSS_COLOR_MAP:
+        return _CSS_COLOR_MAP[low]
+    if low.startswith("var("):
+        return fallback
+    return val
+
+
 def validate_figure_spec(raw: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(raw, dict):
         raise ValueError("Spesifikasi grafik harus berupa objek JSON.")
@@ -224,6 +248,12 @@ def validate_figure_spec(raw: dict[str, Any]) -> dict[str, Any]:
     cleaned["dpi"] = dpi
     cleaned["kind"] = kind
     cleaned["slug"] = sanitize_slug(raw.get("slug") or title or kind)
+    if isinstance(raw.get("thresholds"), list):
+        cleaned["thresholds"] = [
+            {**th, "color": _sanitize_color(th.get("color"))}
+            for th in raw["thresholds"]
+            if isinstance(th, dict)
+        ]
     return cleaned
 
 
@@ -346,8 +376,8 @@ def build_session_figure_specs(
             "min": -110,
             "max": -20,
             "thresholds": [
-                {"axis": "y", "value": -80, "label": "usable >= -80 dBm" if lang == "en" else "Batas usable (-80 dBm)"},
-                {"axis": "y", "value": -88, "label": "degradasi (-88 dBm)" if lang == "id" else "cliff (-88 dBm)"},
+                {"axis": "y", "value": -80, "label": "usable >= -80 dBm" if lang == "en" else "Batas usable (-80 dBm)", "color": "#004488"},
+                {"axis": "y", "value": -88, "label": "degradasi (-88 dBm)" if lang == "id" else "cliff (-88 dBm)", "color": "#B45309"},
             ],
             "series": wifi_series,
         })

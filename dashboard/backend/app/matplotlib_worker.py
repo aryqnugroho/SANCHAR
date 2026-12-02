@@ -276,6 +276,46 @@ def _draw_stats_box(ax: plt.Axes, lines: list[str], *, loc: str = "upper left", 
     )
 
 
+_CSS_COLOR_MAP = {
+    "var(--teal)": "#004488",
+    "var(--amber)": "#B45309",
+    "var(--danger)": "#B91C1C",
+    "var(--red)": "#B91C1C",
+    "var(--blue)": "#2E75B6",
+    "var(--muted)": "#4B5563",
+    "var(--ink)": "#111827",
+    "var(--accent)": "#004488",
+}
+
+
+def _resolve_color(raw_color: Any, *, fallback: str = "#B91C1C", grayscale: bool = False) -> str:
+    if grayscale:
+        return "#374151"
+    if not raw_color:
+        return fallback
+    val = str(raw_color).strip()
+    low = val.lower()
+    if low in _CSS_COLOR_MAP:
+        return _CSS_COLOR_MAP[low]
+    if low.startswith("var("):
+        return fallback
+    if len(val) in (4, 5, 7, 9) and val.startswith("#"):
+        return val
+    if val.isalpha() and len(val) <= 24:
+        return val
+    return fallback
+
+
+def _to_float(val: Any) -> float:
+    if val is None or val == "":
+        return math.nan
+    try:
+        out = float(val)
+        return out if math.isfinite(out) else math.nan
+    except (TypeError, ValueError):
+        return math.nan
+
+
 def _draw_thresholds(ax: plt.Axes, thresholds: list[dict[str, Any]], *, grayscale: bool, base_fs: float) -> None:
     if not thresholds:
         return
@@ -283,12 +323,11 @@ def _draw_thresholds(ax: plt.Axes, thresholds: list[dict[str, Any]], *, grayscal
     ymin, ymax = ax.get_ylim()
     for idx, th in enumerate(thresholds):
         axis = th.get("axis", "y")
-        val = th.get("value")
-        if val is None or not math.isfinite(float(val)):
+        v = _to_float(th.get("value"))
+        if not math.isfinite(v):
             continue
-        v = float(val)
         label = str(th.get("label") or "")
-        col = "#374151" if grayscale else (th.get("color") or "#B91C1C")
+        col = _resolve_color(th.get("color"), fallback="#B91C1C", grayscale=grayscale)
         if axis == "x":
             if not (xmin <= v <= xmax):
                 continue
@@ -336,8 +375,8 @@ def _render_timeseries_or_step(ax: plt.Axes, spec: dict[str, Any], opts: dict[st
     valid_count = 0
     for idx, s in enumerate(series):
         pts = s.get("points") or []
-        xs = np.asarray([float(p[0]) if p[0] is not None else np.nan for p in pts], dtype=float)
-        ys = np.asarray([float(p[1]) if p[1] is not None else np.nan for p in pts], dtype=float)
+        xs = np.asarray([_to_float(p[0]) for p in pts if isinstance(p, (list, tuple)) and len(p) >= 2], dtype=float)
+        ys = np.asarray([_to_float(p[1]) for p in pts if isinstance(p, (list, tuple)) and len(p) >= 2], dtype=float)
         mask = np.isfinite(xs) & np.isfinite(ys)
         if not np.any(mask):
             continue
@@ -426,20 +465,26 @@ def _render_distance_or_correlation(ax: plt.Axes, spec: dict[str, Any], opts: di
         color = palette[idx % len(palette)]
         marker = MARKERS[idx % len(MARKERS)]
         pts = s.get("points") or []
-        px = [float(p[0]) for p in pts if p[0] is not None and p[1] is not None and math.isfinite(float(p[0])) and math.isfinite(float(p[1]))]
-        py = [float(p[1]) for p in pts if p[0] is not None and p[1] is not None and math.isfinite(float(p[0])) and math.isfinite(float(p[1]))]
+        parsed_pts = [
+            (_to_float(p[0]), _to_float(p[1]))
+            for p in pts
+            if isinstance(p, (list, tuple)) and len(p) >= 2
+        ]
+        px = [x for x, y in parsed_pts if math.isfinite(x) and math.isfinite(y)]
+        py = [y for x, y in parsed_pts if math.isfinite(x) and math.isfinite(y)]
         all_x.extend(px)
         all_y.extend(py)
         if px:
             mx = min(px)
             min_x_seen = mx if min_x_seen is None else min(min_x_seen, mx)
 
+        parsed_trend = [
+            (_to_float(p[0]), _to_float(p[1]))
+            for p in (s.get("trend") or [])
+            if isinstance(p, (list, tuple)) and len(p) >= 2
+        ]
         trend_pts = sorted(
-            [
-                (float(p[0]), float(p[1]))
-                for p in (s.get("trend") or [])
-                if p[0] is not None and p[1] is not None and math.isfinite(float(p[0])) and math.isfinite(float(p[1]))
-            ],
+            [(x, y) for x, y in parsed_trend if math.isfinite(x) and math.isfinite(y)],
             key=lambda p: p[0],
         )
         has_trend = len(trend_pts) >= 2
