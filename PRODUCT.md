@@ -26,7 +26,7 @@ Unlike cloud IoT dashboards or generic admin panels, SANCHAR operates 100% local
 
 ## Capabilities and Constraints
 
-- Must preserve all existing SQLite database behavior, REST API endpoints, CSV/JSONL schemas, and `analysis/python_scripts/multi_node_telemetry_logger.py`.
+- Must preserve all existing SQLite database behavior, REST API endpoints, and CSV/JSONL archive schemas.
 - Always use the term **Throughput** everywhere; never use `Goodput`.
 - Metrics strictly preserve per-boot isolation (`boot_id`, `ugv_boot_id`, `uav_boot_id`) and report `NOT MEASURED` / `N/A` when unmeasured.
 - Dual-theme support: calm editorial Light default (`Mist #F6F6F3` / `Pure White #FFFFFF`) with persistent toggle to Dark Carbon (`#121312` / `Graphite #20252A` with `Signal Lime #C4F542` selection accent).

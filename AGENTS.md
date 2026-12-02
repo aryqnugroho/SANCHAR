@@ -25,9 +25,8 @@ Node 1/2/3 (ESP32 WROOM32) --Wi-Fi UDP:5005--> UGV (ESP32-S3, SoftAP)
 - `firmware/uav/uav-01/esp32_wroom32/`: UAV-01 SiK receiver (CRC-32 frame decoder, Hop 2 QoS tracker, `UAV_JSON:` emitter). PlatformIO env `uav01_esp32dev`, board `esp32dev`.
 - `firmware/nodes/node_{shm,stability,victim}/esp32_wroom32/`: three sensor node firmwares.
 - Each firmware project contains `src/main.cpp`, `platformio.ini`, `include/`, `lib/`, and `test/` (placeholder).
-- `analysis/python_scripts/multi_node_telemetry_logger.py`: original standalone logger (serial discovery, capture, QoS cross-check). **Do not modify** — the dashboard loads it directly and tests enforce byte-identity.
-- `dashboard/`: active local web application.
-  - `backend/app/`: `server.py` (HTTP server + REST API + printable HTML report), `capture.py` (UART → raw spool → CSV/SQLite, role `UGV`/`UAV`/`MIXED`, `sik_telemetry.csv`), `parsers.py` (`TELEMETRY_JSON:`, `SYSTEM_JSON:`, `UAV_JSON:` prefixes), `analysis.py` (`summarize`, `summarize_sik`, `summarize_spatial`, `SIK_RADIO_PROFILE`), `importers.py`, `store.py`, `qos.py`, `latest_state.py`, `config.py`.
+- `dashboard/`: active local web application (replaces the removed standalone CLI logger).
+  - `backend/app/`: `server.py` (HTTP server + REST API + printable HTML report), `capture.py` (UART/BLE → raw spool → CSV/SQLite, role `UGV`/`UAV`/`MIXED`, `sik_telemetry.csv`), `archive_schema.py` (CSV schemas, flattener helpers, and logger-side QoS cross-check), `parsers.py` (`TELEMETRY_JSON:`, `SYSTEM_JSON:`, `UAV_JSON:` prefixes), `analysis.py` (`summarize`, `summarize_sik`, `summarize_spatial`, `SIK_RADIO_PROFILE`), `accel.py` (Rust `cdylib` `ctypes` bridge), `importers.py`, `store.py`, `qos.py`, `latest_state.py`, `config.py`.
   - `backend/tests/`: Python unit tests.
   - `frontend/`: vanilla ES modules (`app.js`, `map.js`, `charts.js`, `icons.js`, `ui.js`, `report.js`) + `styles.css`, `refinement.css`.
   - `scripts/`: browser QA scripts (`sanchar_qa.mjs`, `browser_qa.mjs`, `runtime_regression_qa.mjs`) and launchers.
@@ -86,10 +85,9 @@ python dashboard/run_dashboard.py                      # http://127.0.0.1:8765
 python -m unittest discover -s dashboard/backend/tests -v
 npm --prefix dashboard/frontend run check
 C:\Users\aryqn\.gemini\config\skills\impeccable\scripts\impeccable.cmd detect --json dashboard/frontend   # must return []
-python analysis/python_scripts/multi_node_telemetry_logger.py --port COM31 --duration 600
 ```
 
-Last used serial ports: UGV `COM31` (CH343), UAV ESP32 `COM35` (CH9102), UAV SiK direct USB `COM26` (FTDI). Adjust to the actual ports connected. Stop any active serial monitor or live dashboard capture before flashing or running the standalone logger (check `GET /api/live` → `active: false`). Restart `run_dashboard.py` after backend changes.
+Last used serial ports: UGV `COM31` (CH343), UAV ESP32 `COM35` (CH9102), UAV SiK direct USB `COM26` (FTDI). Adjust to the actual ports connected. Stop any active serial monitor or live dashboard capture before flashing (check `GET /api/live` → `active: false`). Restart `run_dashboard.py` after backend changes.
 
 ## Serial Interfaces & Diagnostics
 
@@ -134,4 +132,4 @@ Build every affected firmware project. Run dashboard `unittest` (currently 35 te
 
 ## Data & Configuration
 
-Preserve original files in `results/`; write derived analysis outputs separately. Never modify `multi_node_telemetry_logger.py`. Coordinate Wi-Fi credentials, node IDs, static IPs, and UDP ports across sensor nodes and the UGV. Keep the SiK radio profile identical across UGV firmware, UAV firmware, `SIK_RADIO_PROFILE` (`analysis.py`), frontend UI (`app.js`), and documentation. Keep local credentials out of version control.
+Preserve original files in `results/`; write derived analysis outputs separately. Preserve CSV schemas in `dashboard/backend/app/archive_schema.py` alongside `capture.py`. Coordinate Wi-Fi credentials, node IDs, static IPs, and UDP ports across sensor nodes and the UGV. Keep the SiK radio profile identical across UGV firmware, UAV firmware, `SIK_RADIO_PROFILE` (`analysis.py`), frontend UI (`app.js`), and documentation. Keep local credentials out of version control.

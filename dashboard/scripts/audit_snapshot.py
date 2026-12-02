@@ -28,7 +28,7 @@ def stable_source(path):
 
 def prepare():
     target = Path(tempfile.mkdtemp(prefix="sanchar-snapshot-")).resolve()
-    for name in ("dashboard/backend", "dashboard/frontend", "dashboard/scripts", "analysis/python_scripts", "firmware/uav/raspi5_uav"):
+    for name in ("dashboard/backend", "dashboard/frontend", "dashboard/scripts", "firmware/uav/raspi5_uav"):
         shutil.copytree(ROOT / name, target / name, ignore=shutil.ignore_patterns("__pycache__"))
     data = target / "dashboard/data"
     data.mkdir()

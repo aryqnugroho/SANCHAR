@@ -223,8 +223,6 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual([q['expected'] for q in groups],[2,1])
 
     def test_uart_disconnect_reconnect_and_multiple_ugv_boots(self):
-        target = self.root / "analysis/python_scripts/multi_node_telemetry_logger.py"
-        target.parent.mkdir(parents=True);shutil.copyfile(ROOT / "analysis/python_scripts/multi_node_telemetry_logger.py",target)
         packets=[self.packet(1),self.packet(1,ugv_boot_id='UGV-B')]
         class FakeSerial:
             in_waiting=4096
@@ -248,9 +246,6 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual(len(summarize(self.store,capture.status()['session_id'])['qos']),2)
 
     def test_uart_capture_persists_raw_and_csv_without_editing_original_logger(self):
-        logger = ROOT / "analysis/python_scripts/multi_node_telemetry_logger.py"
-        target = self.root / "analysis/python_scripts/multi_node_telemetry_logger.py"
-        target.parent.mkdir(parents=True); shutil.copyfile(logger, target)
         packet = self.packet(1, payload_json=json.dumps({"data": {"features": {"strain_ue": 123}, "decision": {"class": "WASPADA", "score": .8}}}))
         packet.update(tx_ok=1, tx_attempt=1, tx_fail=0, unique_rx=1, expected_rx_window=1, pdr_est_pct=100, plr_est_pct=0)
         class FakeSerial:
@@ -274,7 +269,6 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual(len((folder / "telemetry.csv").read_text().splitlines()), 2)
         self.assertEqual(self.store.records(started["session_id"])["total"], 1)
         self.assertEqual(self.store.records(started["session_id"])["rows"][0]["qos_validation_status"], "MATCH")
-        self.assertEqual(logger.read_bytes(), target.read_bytes())
 
     def test_sik_uav_rx_qos_crc_errors_and_boot_isolation(self):
         parsed = parse_serial('UAV_JSON:{"record_type":"uav_ready","uav_id":"UAV-01","uav_boot_id":"UAV1","rx_uptime_ms":100,"wifi_enabled":false,"mode":"RX_ONLY"}')
@@ -316,11 +310,6 @@ class DashboardTest(unittest.TestCase):
         self.assertIn("SiK Radio", html_out)
 
     def test_single_port_uav_capture_writes_sik_csv_without_touching_logger(self):
-        logger = ROOT / "analysis/python_scripts/multi_node_telemetry_logger.py"
-        target = self.root / "analysis/python_scripts/multi_node_telemetry_logger.py"
-        target.parent.mkdir(parents=True)
-        shutil.copyfile(logger, target)
-
         uav_lines = "\n".join([
             "UAV_JSON:" + json.dumps({"record_type": "uav_ready", "uav_id": "UAV-01", "uav_boot_id": "UAVBOOT9", "rx_uptime_ms": 200, "wifi_enabled": False, "mode": "RX_ONLY"}),
             "UAV_JSON:" + json.dumps({"record_type": "sik_rx", "uav_id": "UAV-01", "uav_boot_id": "UAVBOOT9", "ugv_id": "UGV-01", "ugv_boot_id": "UGV-Z", "frame_type": "sik_node", "status": "ACCEPTED", "sik_seq": 1, "rx_uptime_ms": 900, "frame_bytes": 180, "node_id": 1, "node_name": "SHM", "boot_id": "N1Z", "node_seq": 5, "state_version": 5, "node_link_state": "CONNECTED", "node_data_state": "AVAILABLE", "pdr_est_pct": 100.0, "plr_est_pct": 0.0, "throughput_bps": 1440.0}),
@@ -348,7 +337,6 @@ class DashboardTest(unittest.TestCase):
         folder = Path(started["folder"])
         self.assertTrue((folder / "sik_telemetry.csv").is_file())
         self.assertGreaterEqual(len((folder / "sik_telemetry.csv").read_text(encoding="utf-8").splitlines()), 3)
-        self.assertEqual(logger.read_bytes(), target.read_bytes())
 
     def test_sik_ugv_ati7_rf_state_rssi_and_stream_summary(self):
         records = [

@@ -9,7 +9,7 @@ related_targets: []
 
 - **Scope & Visitor Mode:** Operate (`dashboard/frontend/`)
 - **Audience & Job:** Field engineers & researchers connecting single USB UART (UGV or UAV-01), switching offline test sessions, and inspecting Hop 1 (Wi-Fi UDP) & Hop 2 (SiK 433 MHz) telemetry.
-- **Constraints:** Preserve SQLite DB, REST API, `multi_node_telemetry_logger.py`, CSP `default-src 'self'`, 10 `[data-view=...]` navigation buttons, `Throughput` terminology (never `Goodput`), and all QA invariants.
+- **Constraints:** Preserve SQLite DB, REST API, CSV/JSONL archive schemas, CSP `default-src 'self'`, 10 `[data-view=...]` navigation buttons, `Throughput` terminology (never `Goodput`), and all QA invariants.
 
 ## Direction contract
 

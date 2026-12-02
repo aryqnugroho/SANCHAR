@@ -61,13 +61,8 @@ class FakeBleChunkStream:
 
 class BleTransportTest(unittest.TestCase):
     def setUp(self):
-        import shutil
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
-        repo_logger = Path(__file__).resolve().parents[3] / "analysis" / "python_scripts" / "multi_node_telemetry_logger.py"
-        logger_copy = self.root / "analysis" / "python_scripts" / "multi_node_telemetry_logger.py"
-        logger_copy.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(repo_logger, logger_copy)
         self.settings = Settings(self.root, self.root / "dashboard" / "data")
         self.settings.results.mkdir(parents=True, exist_ok=True)
         self.store = Store(self.settings)

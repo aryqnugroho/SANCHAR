@@ -1,6 +1,6 @@
 # SANCHAR — Dashboard Monitoring WSN · UGV · UAV
 
-**SANCHAR** adalah website dashboard lokal berbasis Python HTTP server, SQLite, HTML/CSS/JavaScript ES Modules, dan SVG interaktif untuk monitoring telemetri **Wireless Sensor Network (WSN)**, **UGV (ESP32-S3)**, serta kesiapan integrasi **UAV**. Seluruh data tetap berada di komputer lokal; firmware ESP32 (`firmware/`) dan skrip logger asli (`analysis/python_scripts/multi_node_telemetry_logger.py`) tidak diubah.
+**SANCHAR** adalah website dashboard lokal berbasis Python HTTP server (dengan akselerator opsional Rust `cdylib`), SQLite, HTML/CSS/JavaScript ES Modules, dan SVG interaktif untuk monitoring telemetri **Wireless Sensor Network (WSN)**, **UGV (ESP32-S3)**, serta kesiapan integrasi **UAV**. Seluruh data tetap berada di komputer lokal; perekaman serial/BLE dan ekspor CSV/JSONL ditangani langsung oleh modul backend dashboard.
 
 ---
 
@@ -39,7 +39,7 @@ Opsi tambahan:
 - Nonaktifkan pemindaian otomatis folder `results/` saat startup: `python dashboard/run_dashboard.py --no-scan`
 - Alternatif launcher Windows: `powershell -File dashboard/scripts/run_dashboard.ps1`
 
-> **Catatan**: Tutup Serial Monitor atau `multi_node_telemetry_logger.py` yang sedang memakai port COM UGV sebelum memulai **Live Monitoring** di dashboard.
+> **Catatan**: Tutup Serial Monitor atau aplikasi lain yang sedang memakai port COM UGV/UAV sebelum memulai **Live Monitoring** di dashboard.
 
 ### Status optimasi dan Rust
 

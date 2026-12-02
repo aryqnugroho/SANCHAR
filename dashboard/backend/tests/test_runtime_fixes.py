@@ -139,9 +139,6 @@ class RuntimeFixTest(unittest.TestCase):
         self.assertEqual(metric(None, "%", "Missing telemetry")["reason"], "Missing telemetry")
 
     def test_stop_drains_existing_serial_bytes_then_preserves_partial(self):
-        target = self.root / "analysis/python_scripts/multi_node_telemetry_logger.py"
-        target.parent.mkdir(parents=True)
-        shutil.copyfile(ROOT / "analysis/python_scripts/multi_node_telemetry_logger.py", target)
         lines = [("TELEMETRY_JSON:" + json.dumps(packet(n)) + "\n").encode() for n in range(1, 4)]
         data = b"".join(lines) + b"unfinished"
 
@@ -178,9 +175,6 @@ class RuntimeFixTest(unittest.TestCase):
             capture.close()
 
     def test_reader_is_independent_of_slow_index_and_final_partial_is_counted(self):
-        target = self.root / "analysis/python_scripts/multi_node_telemetry_logger.py"
-        target.parent.mkdir(parents=True)
-        shutil.copyfile(ROOT / "analysis/python_scripts/multi_node_telemetry_logger.py", target)
         count = 70
         data = b"debug\n" + b"".join(("TELEMETRY_JSON:" + json.dumps(packet(n)) + "\n").encode() for n in range(1, count + 1)) + b"unfinished"
 

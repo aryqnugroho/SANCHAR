@@ -1,6 +1,5 @@
 """UART -> append-only raw spool -> independent CSV/SQLite batch writer."""
 import csv
-import importlib.util
 import json
 import os
 import threading
@@ -9,6 +8,7 @@ from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
+from . import archive_schema
 from .ble_transport import BleLineStream, is_ble_available, scan_ble_devices
 from .config import local_timestamp
 from .parsers import normalize, parse_serial, semantic_key, file_hash, raw_spool_stats
@@ -89,19 +89,11 @@ def _flatten_sik(record, index, elapsed_s, timestamp):
     return {key: ("" if value is None else value) for key, value in row.items()}
 
 
-def load_logger(root):
-    path = root / "analysis" / "python_scripts" / "multi_node_telemetry_logger.py"
-    spec = importlib.util.spec_from_file_location("ugv_original_logger", path)
-    module = importlib.util.module_from_spec(spec)
-    exec(compile(path.read_bytes(), str(path), "exec"), module.__dict__)
-    return module
-
-
 class ArchiveWriter:
     """Only the reader writes raw; only the indexer writes formatted records."""
 
     def __init__(self, root, folder):
-        self.logger = load_logger(root)
+        self.logger = archive_schema
         self.folder = folder
         self.handles, self.writers, self.trackers = {}, {}, {}
         self.counters = {"telemetry": 0, "system": 0, "zone": 0, "delivery": 0, "sik": 0}
