@@ -1,0 +1,24 @@
+\documentclass[12pt,a4paper]{report}
+
+\input{preamble}
+
+\begin{document}
+
+% Halaman sampul Laporan Progres Proyek Akhir
+\input{cover_progres}
+
+% Bagian awal bernomor Romawi kecil
+\pagenumbering{roman}
+\tableofcontents
+\clearpage
+\listoffigures
+\clearpage
+\listoftables
+\clearpage
+
+% Isi laporan mulai dari BAB 3 dengan penomoran halaman Arab
+\pagenumbering{arabic}
+\setcounter{chapter}{2}
+\input{chapters/bab3_desain_sistem}
+
+\end{document}

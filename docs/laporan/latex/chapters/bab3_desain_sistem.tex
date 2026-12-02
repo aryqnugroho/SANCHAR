@@ -1,0 +1,420 @@
+\chapter{DESAIN SISTEM}
+
+Bab ini menguraikan rancangan teknis sistem komunikasi nirkabel multi-lompat (\textit{multi-hop}) berbasis \textit{Wireless Sensor Network} (WSN), \textit{Unmanned Ground Vehicle} (UGV), dan \textit{Unmanned Aerial Vehicle} (UAV) untuk mendukung koordinasi respons kebencanaan pada wilayah tanpa infrastruktur jaringan tetap. Pembahasan disusun secara berurutan mulai dari deskripsi solusi yang ditawarkan hingga perancangan sistem secara menyeluruh, meliputi gambaran arsitektur, pengendalian tabrakan paket pada UGV, metodologi penelitian, perangkat yang digunakan, metode pengumpulan data beserta struktur paket terukur, teknik pemrosesan data, serta teknik pengujian dan validasi berbasis parameter \textit{Quality of Service} (QoS).
+
+\section{Deskripsi Solusi}
+
+Koordinasi respons kebencanaan di lapangan kerap terkendala oleh terputusnya infrastruktur telekomunikasi tetap serta tingginya redaman propagasi akibat reruntuhan bangunan dan kontur medan. Penelitian ini menawarkan solusi berupa sistem komunikasi telemetri bertingkat dua lompatan (\textit{dual-hop}) dari jaringan sensor WSN di permukaan tanah melalui relai bergerak UGV menuju wahana udara UAV sebagai titik akhir penerima di lapisan udara, yang dievaluasi menggunakan perangkat lunak stasiun darat lokal bernama SANCHAR. Rancangan aktual memisahkan fungsi pengumpulan data jarak dekat menggunakan Wi-Fi UDP dari jalur transmisi jarak menengah menggunakan radio telemetri SiK pita 433~MHz sehingga stabilitas kanal udara tetap terjaga meskipun kondisi jaringan lokal mengalami fluktuasi.
+
+Agar rancangan teknis menjawab permasalahan keandalan pengiriman data serta keterbatasan perangkat keras di lapangan, solusi yang dibangun memiliki lima fitur utama sebagai berikut.
+
+\begin{enumerate}[leftmargin=1.6cm, itemsep=3pt]
+    \item \textbf{Arsitektur \textit{Dual-Hop} Terisolasi hingga UAV-01 (\textit{Receive-Only})}: Data sensor dari tiga simpul pemantauan di zona bencana dikirimkan melalui jaringan Wi-Fi lokal menuju UGV-01 sebagai relai bergerak, lalu diteruskan melalui radio telemetri SiK 433~MHz menuju UAV-01. Pada sisi UAV-01, seluruh antarmuka Wi-Fi dan Bluetooth dinonaktifkan secara permanen sehingga modul penerima udara berfokus pada penerimaan dan verifikasi \textit{frame} radio tanpa interferensi kanal 2,4~GHz.
+    \item \textbf{Penyangga Status Terkini dan Penyimpanan Asinkron di UGV-01}: UGV-01 mempertahankan satu slot \textit{Latest-State RAM Buffer} per simpul sensor untuk menyimpan versi data paling mutakhir disertai pelabelan status kesegaran (\textit{available} atau \textit{stale}). Proses penulisan log ke kartu MicroSD dipisahkan menggunakan antrean asinkron berbasis \textit{Real-Time Operating System} (RTOS) agar akses penulisan memori tidak menghambat penerimaan paket UDP maupun transmisi serial radio.
+    \item \textbf{Mitigasi Tabrakan Paket dan Perlindungan Penyangga Radio}: Sebagai pengganti penjadwalan \textit{Time Division Multiple Access} (TDMA) berbasis multi-UGV yang bersifat konseptual pada ajuan awal, sistem aktual menggabungkan mekanisme \textit{Carrier Sense Multiple Access with Collision Avoidance} (CSMA/CA) IEEE~802.11 pada \textit{Hop}~1, pelacakan nomor urut berbasis \textit{sliding window} 32-bit pada UGV-01, penjadwalan \textit{round-robin} dengan jeda antarpaket minimal 700~ms, serta pengiriman bertahap (\textit{chunked transmission}) sebesar 120~byte setiap 65~ms untuk mencegah luapan penyangga internal 512~byte pada modul radio SiK.
+    \item \textbf{Verifikasi Integritas \textit{Frame} Berbasis IEEE~802.3 CRC-32}: Setiap muatan yang dikirimkan melewati tautan udara 433~MHz dibungkus dalam struktur \textit{frame} teks berpembatas yang dilengkapi nilai \textit{checksum} CRC-32 heksadesimal 8~karakter. Sisi UAV-01 memeriksa keutuhan pembingkaian dan nilai CRC-32 tersebut sebelum menghitung metrik kinerja sehingga paket korup akibat derau kanal tidak pernah masuk ke perhitungan statistik.
+    \item \textbf{Instrumen Pemantauan dan Evaluasi Lokal SANCHAR}: SANCHAR berperan sebagai aplikasi web stasiun darat lokal yang berjalan pada \textit{localhost}, bukan sebagai \textit{cloud server} eksternal di hilir UAV. Melalui koneksi tunggal USB-UART 115,2~kbps ke UGV-01 atau UAV-01 secara bergantian, SANCHAR merekam aliran serial ke arsip CSV dan SQLite, melakukan validasi silang QoS antara perhitungan \textit{firmware} dan pencatat komputer, menganalisis korelasi RSSI terhadap PDR, serta menghasilkan grafik standar publikasi ilmiah.
+\end{enumerate}
+
+Kelima fitur tersebut menjadi landasan utama perancangan arsitektur, pemilihan komponen, serta prosedur pengujian yang dijabarkan secara terstruktur pada bagian Perancangan Sistem berikut ini.
+
+\section{Perancangan Sistem}
+
+Bagian ini merinci rancangan sistem mulai dari struktur komponen dan aliran data, urutan tahapan penelitian, daftar perangkat keras dan lunak, metode pengumpulan data lapangan, teknik pemrosesan sinyal serta metrik jaringan, hingga prosedur pengujian dan validasi hasil.
+
+\subsection{Gambaran Sistem yang Akan Dibuat}\label{sec:gambaran-sistem-ref}
+
+Gambaran sistem menjelaskan wujud arsitektur yang dikembangkan, keterhubungan antarkomponen, mekanisme pengendalian akses serta aliran data, dan antarmuka pemantauan hasil. Penjelasan ini difokuskan pada struktur fungsional sistem yang teruji hingga titik akhir penerima UAV-01 beserta alat evaluasi lokal SANCHAR.
+
+\subsubsection{Topologi Sistem Komunikasi WSN, UGV, UAV, dan SANCHAR}
+
+Topologi keseluruhan sistem dirancang dengan memisahkan wilayah penginderaan darat, unit relai darat bergerak, titik penerima udara, dan stasiun diagnostik lokal sebagaimana diperlihatkan pada Gambar~\ref{fig:topologi-sistem}.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\textwidth]{figures/fig3-1-system-topology.drawio.pdf}
+    \caption{Topologi sistem komunikasi \textit{dual-hop} WSN, UGV, dan UAV beserta perangkat diagnostik lokal SANCHAR.}
+    \label{fig:topologi-sistem}
+\end{figure}
+
+Berdasarkan Gambar~\ref{fig:topologi-sistem}, klaster WSN di area bencana tersusun atas tiga simpul mikrokontroler ESP32-WROOM-32 yang masing-masing dikonfigurasi dengan alamat IP statis dan port UDP sumber yang terpisah. Simpul~1 (SHM) menggunakan alamat \texttt{192.168.11.11} dengan port sumber 4210 untuk memantau kesehatan struktur melalui parameter regangan, tekanan, dan akselerasi tiga sumbu. Simpul~2 (STABILITY) menggunakan alamat \texttt{192.168.11.12} dengan port sumber 4211 untuk memantau stabilitas lereng melalui curah hujan, sudut kemiringan, dan kelembapan tanah. Simpul~3 (VICTIM) menggunakan alamat \texttt{192.168.11.13} dengan port sumber 4212 untuk mendeteksi keberadaan korban berbasis energi akustik dan getaran. Ketiga simpul memancarkan paket telemetri berformat JSON versi~1 secara periodik setiap 1~detik (1~Hz) menuju titik akses lunak (\textit{Software Access Point} atau SoftAP) milik UGV-01 pada alamat \texttt{192.168.11.1} port UDP~5005.
+
+Pada bagian tengah topologi, UGV-01 berbasis mikrokontroler ESP32-S3 bertindak sebagai gerbang bergerak darat yang mengoperasikan SSID \texttt{UGV\_CLUSTER\_01} pada kanal~6 pita 2,4~GHz. UGV-01 dilengkapi pencatat kartu MicroSD via antarmuka SPI, penerima GNSS (\textit{Global Navigation Satellite System}) untuk estimasi koordinat serta waktu UTC bila tersedia, serta satu unit transceiver radio Holybro SiK 433~MHz yang terhubung melalui antarmuka serial UART1 pada laju 57,6~kbps. Melalui tautan radio \textit{Hop}~2 ini, UGV-01 meneruskan status klaster maupun data sensor terbaru menuju UAV-01 yang berbasis ESP32 DevKit~V1 dan modul radio SiK 433~MHz penerima. Sesuai batasan sistem tahap ini, UAV-01 beroperasi sebagai titik akhir \textit{receive-only} dengan Wi-Fi dan Bluetooth dinonaktifkan.
+
+Untuk keperluan pengamatan dan audit selama pengujian, aplikasi web lokal SANCHAR dihubungkan melalui satu jalur USB-UART berkecepatan 115,2~kbps yang dapat dipasangkan secara bergantian ke port serial UGV-01 (Opsi~A) maupun port serial UAV-01 (Opsi~B). SANCHAR secara otomatis mendeteksi peran perangkat berdasarkan awalan aliran JSON serial, menyimpan arsip rekaman mentah, dan menyajikan metrik kualitas tautan untuk kedua lompatan komunikasi tersebut.
+
+\subsubsection{Arsitektur Blok Fungsional Perangkat Keras dan Lunak}
+
+Hubungan antarsubsistem perangkat keras dan modul perangkat lunak pada setiap tingkatan diuraikan melalui diagram blok empat tingkat pada Gambar~\ref{fig:blok-sistem}.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\textwidth]{figures/fig3-2-system-block-diagram.drawio.pdf}
+    \caption{Diagram blok fungsional empat tingkat dari simpul sensor WSN hingga alat evaluasi SANCHAR.}
+    \label{fig:blok-sistem}
+\end{figure}
+
+Sesuai Gambar~\ref{fig:blok-sistem}, tingkat pertama (\textit{Tier}~1) berada pada masing-masing simpul sensor WSN yang terdiri atas blok akuisisi sensor dan skor keputusan tepi (\textit{edge decision}), blok pemformat JSON yang menyematkan nomor urut (\textit{sequence number}), identifikasi sesi \textit{boot}, nilai RSSI Wi-Fi sisi stasiun, serta blok klien Wi-Fi STA dan UDP. Tingkat kedua (\textit{Tier}~2) pada UGV-01 membagi beban kerja ke dalam empat subsistem terkoordinasi, yakni penerima SoftAP UDP~5005 beserta pemantau zona RSSI, penyangga RAM berstatus mutakhir (\textit{Latest-State RAM Buffer}) berkapasitas tiga slot simpul, pencatat MicroSD asinkron dan penerima GNSS, serta modul pembingkaian CRC-32 yang menggerakkan transmisi bertahap SiK 433~MHz sekaligus memantau margin sinyal radio secara berkala melalui perintah AT (\textit{ATI7}).
+
+Tingkat ketiga (\textit{Tier}~3) berada pada sisi UAV-01 yang menerima aliran serial radio 433~MHz melalui antarmuka UART2 pada 57,6~kbps dengan penyangga penerima sebesar 4~kilobyte. Data masuk terlebih dahulu melewati blok sinkronisasi ulang \textit{frame} dan pemeriksa keutuhan CRC-32 sebelum diolah oleh blok penghitung QoS \textit{Hop}~2 untuk menentukan nilai PDR, PLR, \textit{throughput}, waktu antar-kedatangan (\textit{Inter-Arrival Time} atau IAT), dan status tautan seketika (\textit{waiting}, \textit{connected}, \textit{degraded}, atau \textit{disconnected}), lalu dikirimkan keluar melalui USB-UART dengan awalan \texttt{UAV\_JSON:}. Tingkat keempat (\textit{Tier}~4) merupakan perangkat evaluasi lokal SANCHAR pada komputer stasiun darat yang menangkap aliran port tunggal, mengelola basis data CSV dan SQLite, mengeksekusi analisis QoS lintas-hop serta korelasi statistik, dan menyediakan antarmuka web beserta ekspor gambar ilmiah.
+
+\subsubsection{Desain Proses dalam Bentuk \textit{Flowchart} Operasional}
+
+Urutan eksekusi logis dari proses pengambilan data sensor hingga pengarsipan pada komputer evaluasi digambarkan melalui diagram alir operasional tiga tahap pada Gambar~\ref{fig:flowchart-sistem}.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\textwidth]{figures/fig3-3-system-flowchart.drawio.pdf}
+    \caption{Diagram alir operasional pengumpulan data WSN, relai UGV-01, verifikasi UAV-01, dan pemrosesan SANCHAR.}
+    \label{fig:flowchart-sistem}
+\end{figure}
+
+Sebagaimana terlihat pada Gambar~\ref{fig:flowchart-sistem}, Tahap~I pada simpul sensor dimulai dengan inisialisasi antarmuka Wi-Fi STA, penetapan alamat IP statis, dan pembukaan soket UDP. Selama koneksi Wi-Fi belum terjalin, simpul masuk ke fase tunda sambung ulang selama 5~detik tanpa menghentikan siklus pengamatan status. Ketika terhubung, simpul membaca nilai sensor, mengevaluasi label keputusan lokal, merangkai paket JSON berukuran 603~hingga~664~byte, dan mengirimkannya setiap 1.000~ms ke UGV-01.
+
+Pada Tahap~II di UGV-01, setiap kedatangan datagram UDP pada port~5005 langsung memicu pembaruan status QoS \textit{Hop}~1, pemutakhiran slot \textit{Latest-State RAM Buffer} apabila nomor urut lebih baru, serta penjadwalan penulisan ke antrean MicroSD tanpa menunggu proses I/O selesai. Secara paralel dalam siklus \textit{non-blocking}, UGV-01 memeriksa pewaktu interval minimum 700~ms untuk memilih satu \textit{frame} simpul secara \textit{round-robin} atau menyusun paket detak jantung (\textit{heartbeat}) apabila tidak terdapat pembaruan data baru selama 2~detik (serta pemaksaan kirim tiap 5~detik). Paket terpilih kemudian diberi nilai IEEE~802.3 CRC-32 dan dikirimkan bertahap sebesar 120~byte tiap 65~ms ke modul SiK 433~MHz. Pada Tahap~III, UAV-01 membaca aliran byte secara kontinu guna mencari penanda awal \texttt{@SIK|}. Apabila terjadi galat pembingkaian atau ketidakcocokan CRC-32, \textit{frame} dibuang sambil menaikkan pencacah galat dan melakukan sinkronisasi ulang. Sebaliknya, \textit{frame} yang valid memperbarui metrik QoS \textit{Hop}~2 dan dipancarkan ke port USB-UART agar ditangkap, diarsipkan, dan dianalisis oleh SANCHAR.
+
+\subsubsection{Mekanisme Pengendalian Tabrakan Paket dan Luapan Penyangga pada UGV}
+
+Pada rancangan proposal awal, pencegahan tabrakan paket (\textit{packet collision}) direncanakan menggunakan pembagian slot waktu TDMA untuk banyak UGV pada tautan LoRa tunggal. Berdasarkan realisasi perangkat keras aktual dengan satu unit UGV-01 sebagai relai klaster tiga simpul WSN dan radio telemetri Holybro SiK 433~MHz (transceiver HM-TRP) tanpa kendali aliran perangkat keras RTS/CTS (\textit{Request to Send/Clear to Send}), mekanisme TDMA konseptual tersebut digantikan oleh arsitektur pengendalian tabrakan dan lalu lintas bertahap tiga lapis yang diilustrasikan pada Gambar~\ref{fig:mitigasi-tabrakan}.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\textwidth]{figures/fig3-5-collision-mitigation-pacing.drawio.pdf}
+    \caption{Arsitektur mitigasi tabrakan paket, isolasi penyangga asinkron, dan pengendalian laju transmisi (\textit{pacing}) pada UGV-01.}
+    \label{fig:mitigasi-tabrakan}
+\end{figure}
+
+Sebagaimana dirinci pada Gambar~\ref{fig:mitigasi-tabrakan}, mitigasi tabrakan paket dan kehilangan data pada sistem bekerja pada tiga lapisan yang saling melengkapi:
+
+\begin{enumerate}[leftmargin=1.6cm, itemsep=3pt]
+    \item \textbf{Penghindaran Tabrakan Akses Kanal dan Pelacakan Urutan (\textit{Layer}~1)}: Karena ketiga simpul WSN mengakses SoftAP UGV-01 secara bersamaan pada kanal~6 pita 2,4~GHz, lapisan MAC IEEE~802.11 menerapkan mekanisme \textit{CSMA/CA} dengan penginderaan pembawa fisik dan \textit{random backoff} sebelum setiap transmisi UDP agar dua simpul tidak memancar serempak. Pada tingkat aplikasi UGV-01, setiap paket yang lolos soket UDP~5005 diinspeksi melalui kelas \textit{SequenceTracker} berbasis \textit{sliding window} 32-bit yang terisolasi per pasangan \texttt{(node\_id, boot\_id)}. Paket diklasifikasikan menjadi \texttt{FIRST}, \texttt{IN\_ORDER}, \texttt{OUT\_OF\_ORDER\_NEW}, \texttt{DUPLICATE}, atau \texttt{OUTSIDE\_WINDOW}. Hanya paket baru yang sah yang berhak memperbarui \textit{Latest-State RAM Buffer}, sedangkan paket duplikat atau keterlambatan usang hanya dicatat pada statistik QoS tanpa menimpa data sensor terkini.
+    \item \textbf{Dekopeling Penyangga Memori dan Antrean Penulisan Asinkron (\textit{Layer}~2)}: Apabila tugas penulisan kartu MicroSD dijalankan secara sinkron di dalam utas penerima jaringan, latensi penulisan blok SPI dapat memicu \textit{head-of-line blocking} dan membuang paket UDP yang datang beruntun dari ketiga simpul. UGV-01 memisahkan proses ini melalui tugas FreeRTOS khusus penulis MicroSD yang menerima salinan log lewat antrean statis berkapasitas aman (tercatat 0~paket terbuang dan 0~galat penulisan pada verifikasi lima sesi uji). Sementara itu, penjadwal \textit{round-robin} mengambil data dari masing-masing slot RAM simpul secara bergiliran sehingga tidak terjadi banjir transmisi serentak menuju modul radio SiK.
+    \item \textbf{Pengendalian Laju Transmisi Bertahap (\textit{Paced Chunked UART TX}) dan FHSS 20~Kanal (\textit{Layer}~3)}: Radio Holybro SiK 433~MHz berbasis HM-TRP memiliki penyangga penerima serial XRAM internal terbatas sebesar 512~byte dengan konfigurasi kabel UART tiga kawat (\texttt{S14:RTSCTS=0}) dan koreksi galat aktif (\texttt{S5:ECC=1}). Karena ukuran penuh \textit{frame} telemetri \texttt{sik\_node} mencapai 593~hingga~696~byte, penulisan langsung sekaligus akan meluapkan penyangga pada sekitar byte ke-533. Oleh karena itu, UGV-01 memecah \textit{frame} melalui metode \textit{non-blocking} menjadi potongan sebesar $L_{\text{chunk}} = 120$~byte setiap $\Delta t_{\text{chunk}} = 65$~ms (total 5~hingga~6 potongan), dengan jeda pengaman antarpengiriman minimal 700~ms sebelum giliran simpul berikutnya.
+\end{enumerate}
+
+Di samping pengendalian laju pada antarmuka serial, stabilitas tautan udara 433~MHz terhadap interferensi kanal sempit dicapai melalui \textit{Frequency-Hopping Spread Spectrum} (FHSS) dengan profil parameter identik pada radio sisi darat (UGV-01) dan sisi udara (UAV-01) sebagaimana tercantum pada Tabel~\ref{tab:profil-sik}.
+
+\begin{table}[htbp]
+    \centering
+    \singlespacing
+    \caption{Profil Konfigurasi Register Radio Holybro SiK 433~MHz pada UGV-01 dan UAV-01}
+    \label{tab:profil-sik}
+    \small
+    \begin{tabular}{@{}llcl@{}}
+        \toprule
+        \textbf{Register} & \textbf{Parameter} & \textbf{Nilai} & \textbf{Keterangan Operasional} \\
+        \midrule
+        \texttt{S0} & \texttt{FORMAT} & 26 & Format konfigurasi EEPROM \textit{firmware} SiK \\
+        \texttt{S1} & \texttt{SERIAL\_SPEED} & 57 & Laju UART antarmuka radio 57.600~bps (8N1) \\
+        \texttt{S2} & \texttt{AIR\_SPEED} & 64 & Laju data udara modulasi GFSK 64~kbps \\
+        \texttt{S3} & \texttt{NETID} & 80 & Identitas pasangan jaringan radio UGV dan UAV \\
+        \texttt{S4} & \texttt{TXPOWER} & 20 & Daya pancar radio 20~dBm (100~mW) \\
+        \texttt{S5} & \texttt{ECC} & 1 & \textit{Error Correcting Code} aktif pada lapisan udara \\
+        \texttt{S6} & \texttt{MAVLINK} & 0 & Mode serial transparan mentah (non-MAVLink) \\
+        \texttt{S7} & \texttt{OPPRESEND} & 1 & Pengiriman ulang oportunistik aktif \\
+        \texttt{S8} & \texttt{MIN\_FREQ} & 433050 & Batas frekuensi bawah pita 433,050~MHz \\
+        \texttt{S9} & \texttt{MAX\_FREQ} & 434800 & Batas frekuensi atas pita 434,800~MHz \\
+        \texttt{S10} & \texttt{NUM\_CHANNELS} & 20 & Jumlah kanal lompatan frekuensi FHSS (20~kanal) \\
+        \texttt{S11} & \texttt{DUTY\_CYCLE} & 100 & Siklus kerja transmisi 100\% pada sesi pengujian \\
+        \texttt{S12} & \texttt{LBT\_RSSI} & 0 & \textit{Listen-Before-Talk} RSSI dinonaktifkan \\
+        \texttt{S13} & \texttt{MANCHESTER} & 0 & Pengkodean Manchester dinonaktifkan \\
+        \texttt{S14} & \texttt{RTSCTS} & 0 & Kendali aliran perangkat keras nonaktif (3-kawat) \\
+        \texttt{S15} & \texttt{MAX\_WINDOW} & 131 & Jendela waktu TDMA internal radio maksimum 131~ms \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+Berdasarkan nilai batas pita frekuensi \texttt{S8}, \texttt{S9}, dan jumlah kanal \texttt{S10} pada Tabel~\ref{tab:profil-sik}, lebar spasi antarkanal FHSS ($\Delta f_{\text{ch}}$) dihitung menggunakan Persamaan~\eqref{eq:fhss-spacing}.
+
+\begin{equation}
+    \Delta f_{\text{ch}} = \frac{f_{\max} - f_{\min}}{N_{\text{ch}} + 2}
+    = \frac{434.800 - 433.050}{20 + 2}
+    \approx 79{,}55~\text{kHz}
+    \label{eq:fhss-spacing}
+\end{equation}
+
+Nilai spasi $79{,}55$~kHz dari Persamaan~\eqref{eq:fhss-spacing} lebih besar daripada lebar pita modulasi GFSK 64~kbps ($\approx 76{,}8$~kHz), sehingga meniadakan tumpang tindih antarkanal yang sebelumnya terjadi pada setelan bawaan 50~kanal ($33{,}65$~kHz) dan menjamin sinkronisasi pasangan radio UGV dan UAV tetap terjaga. Sementara itu, kebutuhan waktu pengosongan satu \textit{frame} bertahap ($T_{\text{drain}}$) melalui UART 57,6~kbps diformulasikan melalui Persamaan~\eqref{eq:chunk-drain}.
+
+\begin{equation}
+    N_{\text{chunk}} = \left\lceil \frac{L_{\text{frame}}}{L_{\text{chunk}}} \right\rceil, \qquad
+    T_{\text{drain}} = \left(N_{\text{chunk}} - 1\right)\Delta t_{\text{chunk}} + \frac{10\,L_{\text{sisa}}}{R_{\text{UART}}}
+    \label{eq:chunk-drain}
+\end{equation}
+
+\noindent dengan $L_{\text{frame}}$ merupakan panjang \textit{frame} dalam byte ($593$ hingga $696$~byte untuk \texttt{sik\_node}), $L_{\text{chunk}} = 120$~byte per potongan, $\Delta t_{\text{chunk}} = 65$~ms interval antar-potongan, $L_{\text{sisa}}$ ukuran potongan terakhir ($\le 96$~byte), dan $R_{\text{UART}} = 57.600$~bps dengan faktor 10~bit per byte pada format serial 8N1. Untuk \textit{frame} berjumlah 6~potongan, total waktu $T_{\text{drain}}$ berkisar sekitar $341$~ms, jauh di bawah batas interval antarpengiriman minimum 700~ms dan menjaga isi penyangga radio selalu berada di bawah kapasitas 512~byte.
+
+\subsubsection{Desain Antarmuka Pemantauan Lokal SANCHAR}
+
+Untuk memvisualisasikan seluruh aliran telemetri serta mengevaluasi hasil mitigasi tabrakan secara langsung maupun pasca-pengujian, antarmuka pengguna aplikasi web lokal SANCHAR dirancang ke dalam empat modul utama pada peladen lokal \texttt{http://127.0.0.1:8765}. Modul pertama adalah panel ringkasan topologi aktif yang menampilkan kondisi tautan nyata (\textit{waiting}, \textit{connected}, \textit{degraded}, \textit{disconnected}) pada kedua lompatan secara bersamaan. Modul kedua adalah pemantauan langsung (\textit{live monitoring}) melalui pemilih port serial tunggal USB-UART yang menerima data \textit{Server-Sent Events} (SSE) tanpa membebani mikrokontroler. Modul ketiga adalah panel analitik QoS \textit{dual-hop} yang menyajikan kurva deret waktu \textit{throughput}, PDR, PLR, IAT, margin sinyal RF \texttt{ATI7}, dan diagram pencar korelasi Wi-Fi RSSI terhadap PDR. Modul keempat adalah studio ekspor grafik ilmiah yang mengonversi metrik terukur menjadi keluaran vektor PDF, PNG beresolusi tinggi, SVG, EPS, serta cuplikan tabel LaTeX untuk kebutuhan dokumentasi penelitian.
+
+\subsection{Metodologi Penelitian}
+
+Berbeda dengan Subbab~\ref{sec:gambaran-sistem-ref} yang memaparkan struktur kerja sistem saat beroperasi, subbab ini menjelaskan urutan tahapan pelaksanaan penelitian dari perumusan masalah hingga validasi hasil. Alur metodologi penelitian terdiri atas enam tahap berurutan dengan umpan balik penyempurnaan sebagaimana disajikan pada Gambar~\ref{fig:metodologi}.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\textwidth]{figures/fig3-6-research-methodology.drawio.pdf}
+    \caption{Diagram alir tahapan metodologi penelitian pengembangan sistem komunikasi WSN, UGV, UAV, dan SANCHAR.}
+    \label{fig:metodologi}
+\end{figure}
+
+Berdasarkan Gambar~\ref{fig:metodologi}, tahapan penelitian dilaksanakan secara sistematis melalui langkah-langkah berikut.
+
+\begin{enumerate}[leftmargin=1.6cm, itemsep=3pt]
+    \item \textbf{Identifikasi Masalah dan Penetapan Batasan}: Merumuskan celah komunikasi di area kebencanaan, menetapkan batas cakupan sistem hingga titik penerima udara UAV-01 (\textit{receive-only}), serta mendefinisikan metrik evaluasi QoS yang relevan.
+    \item \textbf{Perancangan Arsitektur dan Parameter Radio}: Menentukan topologi jaringan dua lompatan, menetapkan alamat IP statis dan port UDP klaster WSN, merancang struktur \textit{frame} \texttt{@SIK|} berproteksi CRC-32, serta menghitung profil kanal FHSS 433~MHz dan laju pengiriman bertahap 120~byte per 65~ms.
+    \item \textbf{Implementasi \textit{Firmware} dan Perangkat Evaluasi SANCHAR}: Mengembangkan \textit{firmware} pada ketiga simpul sensor, memodifikasi \textit{firmware} UGV-01 secara inkremental untuk penyangga RAM, pencatat MicroSD, dan relai SiK, membangun \textit{firmware} penerima UAV-01 tanpa modul Wi-Fi atau Bluetooth, serta mengimplementasikan layanan tangkap dan analisis web lokal SANCHAR.
+    \item \textbf{Pengumpulan Data Uji Laboratorium dan Lapangan}: Menjalankan sesi pengambilan data dengan variasi jarak, kondisi propagasi, dan transisi zona menggunakan koneksi USB-UART tunggal (UGV-01 atau UAV-01) serta verifikasi log MicroSD.
+    \item \textbf{Pemrosesan Data dan Evaluasi Statistik QoS}: Mengolah berkas CSV dan SQLite menggunakan mesin analisis SANCHAR untuk memperoleh metrik PDR, PLR, \textit{throughput}, IAT, parameter sinyal RF, korelasi RSSI terhadap PDR, serta melakukan validasi silang antara keluaran \textit{firmware} dan pencatat komputer.
+    \item \textbf{Pengujian Fungsional dan Validasi Akhir}: Memastikan seluruh kriteria keutuhan paket, stabilitas penyangga, ketiadaan kehilangan antrean MicroSD, serta akurasi status tautan terpenuhi. Apabila ditemukan ketidaksesuaian, proses dikembalikan ke tahap penyesuaian desain parameter radio atau laju pengiriman sebelum hasil difinalisasi ke Bab~4.
+\end{enumerate}
+
+Urutan metodologi tersebut menuntut ketersediaan perangkat keras, perangkat lunak, dan bahan uji yang terdefinisi secara rinci, sebagaimana dirangkum pada subbab Alat dan Bahan berikutnya.
+
+\subsection{Alat dan Bahan yang Digunakan}
+
+Untuk merealisasikan rancangan pada Subbab~3.2.1 dan mengeksekusi tahapan pada Subbab~3.2.2, penelitian ini membagi kebutuhan sarana menjadi perangkat keras (\textit{hardware}), perangkat lunak (\textit{software}) beserta versinya, serta bahan uji dan parameter acuan.
+
+Komponen perangkat keras yang dirakit dan diuji pada sistem tercantum pada Tabel~\ref{tab:alat-hardware}.
+
+\begin{table}[htbp]
+    \centering
+    \singlespacing
+    \caption{Spesifikasi Perangkat Keras (\textit{Hardware}) yang Digunakan}
+    \label{tab:alat-hardware}
+    \small
+    \begin{tabularx}{\textwidth}{@{}L{0.6cm}L{4.0cm}L{3.8cm}Y@{}}
+        \toprule
+        \textbf{No.} & \textbf{Perangkat Keras} & \textbf{Spesifikasi / Tipe} & \textbf{Peran dalam Sistem} \\
+        \midrule
+        1 & Simpul Sensor WSN (3 unit) & ESP32-WROOM-32 DevKit & Akuisisi data SHM, stabilitas lereng, dan deteksi korban; pengirim UDP Wi-Fi (\texttt{.11}--\texttt{.13}). \\
+        2 & Pengendali UGV-01 & ESP32-S3 DevKit (USB CH343) & SoftAP Wi-Fi (\texttt{.1:5005}), penyangga RAM, pencatat MicroSD, dan pengirim relai SiK 433~MHz. \\
+        3 & Pengendali UAV-01 & ESP32 DevKit~V1 (USB CH9102) & Titik akhir penerima udara \textit{receive-only} (Wi-Fi/BT nonaktif), dekoder CRC-32, dan penghitung QoS \textit{Hop}~2. \\
+        4 & Transceiver RF 433~MHz & 2 unit Holybro SiK Telemetry Radio 433~MHz (HM-TRP) & Tautan udara \textit{Hop}~2 UGV ke UAV (antarmuka UART1/UART2 silang TX/RX pada 57,6~kbps). \\
+        5 & Modul Penyimpanan Lokal & Modul pembaca MicroSD SPI & Penyimpanan permanen log telemetri dan peristiwa sistem pada UGV-01. \\
+        6 & Modul Pemosisian & Modul GNSS UART (\textit{auto-baud}) & Estimasi koordinat dan waktu UTC pada UGV-01 serta simpul luar ruang opsional. \\
+        7 & Catu Daya Lapangan & \textit{Powerbank} 5~V DC teregulasi & Sumber daya mandiri untuk perangkat WSN, UGV-01, UAV-01, dan radio SiK. \\
+        8 & Komputer Evaluasi Lokal & Laptop Windows dengan antarmuka USB-UART & Menjalankan aplikasi lokal SANCHAR untuk tangkapan serial 115,2~kbps dan analisis data. \\
+        \bottomrule
+    \end{tabularx}
+\end{table}
+
+Seluruh perangkat keras pada Tabel~\ref{tab:alat-hardware} diprogram, dipantau, dan dianalisis menggunakan sekumpulan perangkat lunak beserta versi terverifikasi sebagaimana dirangkum pada Tabel~\ref{tab:alat-software}.
+
+\begin{table}[htbp]
+    \centering
+    \singlespacing
+    \caption{Spesifikasi Perangkat Lunak (\textit{Software}) yang Digunakan}
+    \label{tab:alat-software}
+    \small
+    \begin{tabularx}{\textwidth}{@{}L{0.6cm}L{3.8cm}L{2.8cm}Y@{}}
+        \toprule
+        \textbf{No.} & \textbf{Perangkat Lunak} & \textbf{Versi} & \textbf{Fungsi Pengembangan dan Analisis} \\
+        \midrule
+        1 & PlatformIO CLI & Core 6.x (C++ Arduino) & Kompilasi dan pengunggahan \textit{firmware} WSN, UGV-01, dan UAV-01. \\
+        2 & Pustaka ArduinoJson & v7.4.3 & Serialisasi dan \textit{parsing} struktur muatan JSON pada mikrokontroler ESP32. \\
+        3 & Python \textit{Runtime} & 3.15 \& 3.14 & Peladen \textit{backend} SANCHAR (\texttt{pyserial}, SQLite) dan skrip analitik. \\
+        4 & Matplotlib \& NumPy/SciPy & Matplotlib 3.11.2 & Pembangkit grafik standar jurnal ilmiah (PDF FontType~42 dan PNG 600~DPI). \\
+        5 & SQLite & SQLite 3 & Pengindeksan sesi pengujian dan kueri cepat arsip telemetri lokal pada SANCHAR. \\
+        6 & Aplikasi Web SANCHAR & Modul ES Vanilla + REST/SSE & Antarmuka pemantauan lokal, kalkulasi QoS \textit{dual-hop}, dan studio ekspor grafik. \\
+        7 & draw.io Desktop & 24.x (CLI) & Penyusunan diagram arsitektur, blok, \textit{flowchart}, dan struktur paket vektor PDF/PNG. \\
+        \bottomrule
+    \end{tabularx}
+\end{table}
+
+Selain perangkat keras dan lunak, bahan penelitian serta dataset referensi yang diolah dalam sistem dirangkum pada Tabel~\ref{tab:bahan-uji}.
+
+\begin{table}[htbp]
+    \centering
+    \singlespacing
+    \caption{Daftar Bahan Data dan Parameter Acuan Sistem}
+    \label{tab:bahan-uji}
+    \small
+    \begin{tabularx}{\textwidth}{@{}L{0.6cm}L{4.0cm}Y@{}}
+        \toprule
+        \textbf{No.} & \textbf{Bahan / Data} & \textbf{Keterangan dan Peran dalam Pengujian} \\
+        \midrule
+        1 & Skema Muatan Sensor Klaster WSN & Definisi fitur pengukuran Simpul~1 (SHM), Simpul~2 (STABILITY), dan Simpul~3 (VICTIM) beserta label keputusan tepi pada format JSON~v1. \\
+        2 & Arsip Rekaman Pengujian Lapangan & Berkas CSV dan JSONL pada direktori hasil uji (mencakup \texttt{telemetry.csv}, \texttt{sik\_telemetry.csv}, \texttt{zone\_monitoring.csv}, dan \texttt{system\_events.csv}). \\
+        3 & Profil Parameter Radio SiK 433~MHz & Setelan baku register \texttt{S0}--\texttt{S15} yang telah diverifikasi kesesuaiannya melalui perintah \texttt{ATI5} untuk operasi 20~kanal FHSS. \\
+        \bottomrule
+    \end{tabularx}
+\end{table}
+
+Dengan tersedianya seluruh komponen dan bahan pada Tabel~\ref{tab:alat-hardware} hingga Tabel~\ref{tab:bahan-uji}, pelaksanaan pengambilan data di lapangan mengikuti prosedur serta struktur paket yang dijelaskan pada subbab Metode Pengumpulan Data berikut.
+
+\subsection{Metode Pengumpulan Data}
+
+Pengumpulan data dalam penelitian ini memadukan studi literatur teknis dan eksperimen pengukuran langsung pada perangkat keras terintegrasi. Studi literatur difokuskan pada spesifikasi protokol IEEE~802.11, karakteristik propagasi pita ISM 433~MHz, metode deteksi kesalahan IEEE~802.3 CRC-32, serta keterbatasan penyangga internal modul HM-TRP 512~byte. Sementara itu, pengumpulan data eksperimental dilakukan melalui dua jalur perekaman resmi pada arsitektur sistem, yakni antarmuka serial USB-UART berkecepatan 115,2~kbps yang ditangkap oleh SANCHAR serta pencatatan permanen di kartu MicroSD UGV-01.
+
+Karena sistem lapangan mengisolasi UAV-01 dari jaringan Wi-Fi dan komputer pengamat hanya menggunakan satu port USB-UART pada satu waktu, skenario pengumpulan data dilakukan dengan menautkan kabel USB-UART ke UGV-01 untuk merekam metrik mentah \textit{Hop}~1 beserta antrean \textit{tx} radio, atau menautkannya ke UAV-01 untuk mengevaluasi kinerja nyata \textit{Hop}~2 beserta data simpul yang berhasil melewati kanal radio 433~MHz. Untuk menjamin akurasi analisis beban kanal pada kedua skenario tersebut, struktur enkapsulasi paket serta ukuran byte aktual hasil pengukuran dirangkum pada Gambar~\ref{fig:struktur-paket}.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\textwidth]{figures/fig3-4-packet-frame-structure.drawio.pdf}
+    \caption{Struktur enkapsulasi paket \textit{Hop}~1, pembingkaian \textit{frame} \textit{Hop}~2, dan rekapitulasi ukuran byte terukur.}
+    \label{fig:struktur-paket}
+\end{figure}
+
+Sebagaimana terlihat pada Gambar~\ref{fig:struktur-paket}, pada \textit{Hop}~1 setiap simpul WSN membungkus muatan JSON~v1 (berisi identitas \texttt{boot\_id}, \texttt{seq}, \texttt{tx\_uptime\_ms}, nilai \texttt{wifi\_rssi\_dbm}, dan objek fitur sensor serta keputusan tepi) ke dalam datagram UDP port tujuan 5005 di atas \textit{header} IPv4 (20~byte) dan UDP (8~byte), menghasilkan \textit{overhead} transport tetap sebesar 28~byte. Pada \textit{Hop}~2, UGV-01 membentuk dua tipe \textit{frame} di atas lapisan serial transparan 433~MHz dengan pembingkaian \texttt{@SIK|<CRC32\_8HEX>|<JSON>\textbackslash n} ber-\textit{overhead} tetap sebesar 15~byte (5~byte penanda awal \texttt{@SIK|}, 8~byte CRC-32 heksadesimal, 1~byte pembatas pipa, dan 1~byte karakter baris baru). Pengukuran empiris pada sesi rekaman terbaru menghasilkan rincian ukuran paket terukur sebagaimana ditunjukkan pada Tabel~\ref{tab:ukuran-paket}.
+
+\begin{table}[htbp]
+    \centering
+    \singlespacing
+    \caption{Rekapitulasi Ukuran Paket dan \textit{Frame} Terukur dari Sesi Uji Perangkat Keras}
+    \label{tab:ukuran-paket}
+    \small
+    \begin{tabularx}{\textwidth}{@{}L{4.2cm}L{2.8cm}L{3.8cm}Y@{}}
+        \toprule
+        \textbf{Jalur \& Jenis Pesan} & \textbf{\textit{Overhead} Protokol} & \textbf{\textit{Payload} JSON Terukur} & \textbf{Ukuran Total Paket / \textit{Frame}} \\
+        \midrule
+        \textit{Hop}~1: Simpul~1 (SHM) & 28~B (IPv4+UDP) & 656--664~B (median 660~B) & 684--692~B (1~Hz) \\
+        \textit{Hop}~1: Simpul~2 (STABILITY) & 28~B (IPv4+UDP) & 603--610~B (median 606~B) & 631--638~B (1~Hz) \\
+        \textit{Hop}~1: Simpul~3 (VICTIM) & 28~B (IPv4+UDP) & 646--653~B (median 650~B) & 674--681~B (1~Hz) \\
+        \textit{Hop}~2: Relai Simpul (\texttt{sik\_node}) & 15~B (\texttt{@SIK|}+CRC+\texttt{\textbackslash n}) & 578--681~B (median 629~B) & 593--696~B (5--6 potongan) \\
+        \textit{Hop}~2: Detak Jantung (\texttt{sik\_hb}) & 15~B (\texttt{@SIK|}+CRC+\texttt{\textbackslash n}) & 398--455~B (median 405~B) & 413--470~B (mode siaga) \\
+        Jalur USB-UART ke SANCHAR & Awalan serial + \texttt{\textbackslash n} & \texttt{TELEMETRY} / \texttt{SYSTEM} / \texttt{UAV\_JSON} & 115,2~kbps (port tunggal) \\
+        \bottomrule
+    \end{tabularx}
+\end{table}
+
+Seluruh rekaman aliran serial beserta metadata ukuran paket dari Tabel~\ref{tab:ukuran-paket} kemudian diteruskan ke tahap pemrosesan data untuk diekstrak menjadi indikator kinerja komunikasi.
+
+\subsection{Teknik Pemrosesan Data}
+
+Data telemetri mentah yang terkumpul diproses melalui lima tahapan berurutan di dalam \textit{firmware} UGV-01, \textit{firmware} UAV-01, dan perangkat lunak analitik SANCHAR agar siap dievaluasi secara kuantitatif.
+
+\subsubsection{Validasi Kontrak Muatan dan Pelacakan Urutan (\textit{Sequence Tracking})}
+
+Pada saat paket UDP masuk ke UGV-01, \textit{parser} JSON memeriksa kesesuaian skema dan memverifikasi kontrak pencacah sisi simpul bahwa nilai \texttt{tx\_ok} sama dengan \texttt{seq}. Pelacak urutan 32-bit (\textit{SequenceTracker}) diisolasi per pengenal sesi \texttt{boot\_id} (pada \textit{Hop}~1) maupun \texttt{ugv\_boot\_id} (pada \textit{Hop}~2) guna mencegah kekeliruan perhitungan akibat penyalaan ulang perangkat. Setiap kedatangan yang melebihi nomor urut tertinggi menggeser peta bit (\textit{bitmap}) jendela sebesar selisih urutan dan memperbarui jendela pengamatan aktif, sementara paket duplikat dan paket di luar jendela 32~nomor urut dipisahkan dari hitungan paket unik.
+
+\subsubsection{Pembaruan Penyangga RAM Terkini dan Pemantauan Zona Wi-Fi}
+
+Slot \textit{Latest-State RAM Buffer} untuk ketiga simpul hanya diperbarui oleh paket baru yang sah dan memisahkan status koneksi fisik (\textit{link\_state}) dari kesegaran data (\textit{data\_state}). Status data bernilai \texttt{UNAVAILABLE} sebelum ada paket valid masuk, bernilai \texttt{AVAILABLE} apabila umur paket valid kurang dari 3.000~ms, dan berubah menjadi \texttt{STALE} apabila tidak ada pembaruan urutan valid selama sekurang-kurangnya 3.000~ms tanpa menghapus isi muatan terakhir yang tersimpan.
+
+Bersamaan dengan pemeliharaan penyangga tersebut, UGV-01 memantau daftar stasiun SoftAP setiap 1.000~ms dan menghaluskan pembacaan RSSI tiap simpul menggunakan filter \textit{Exponential Moving Average} (EMA) berdasarkan Persamaan~\eqref{eq:ema-rssi}.
+
+\begin{equation}
+    \text{RSSI}_{\text{EMA}}(k) = \alpha\,\text{RSSI}(k) + \left(1 - \alpha\right)\text{RSSI}_{\text{EMA}}(k - 1)
+    \label{eq:ema-rssi}
+\end{equation}
+
+\noindent dengan faktor bobot $\alpha = 0{,}25$ dan nilai ambang kelayakan \textit{usable\_mask} sebesar $\text{RSSI}_{\text{EMA}} \ge -80$~dBm. Hasil asosiasi fisik (\textit{connected\_mask}) dilewatkan melalui penyaring stabilitas (\textit{debounce}) sebanyak dua kali pembacaan beruntun sebelum menetapkan indeks zona (\texttt{zone\_id}) bernilai 0~hingga~7 sebagaimana dipetakan pada Tabel~\ref{tab:zone-id}. Nilai \texttt{zone\_id} ini menyatakan kondisi keterhubungan simpul pada SoftAP UGV-01 dan bukan merupakan estimasi koordinat posisi geometris.
+
+\begin{table}[htbp]
+    \centering
+    \singlespacing
+    \caption{Pemetaan Bitmask Asosiasi Wi-Fi terhadap Label Zona pada UGV-01}
+    \label{tab:zone-id}
+    \small
+    \begin{tabular}{@{}ccll@{}}
+        \toprule
+        \textbf{\texttt{zone\_id}} & \textbf{Representasi Biner} & \textbf{\texttt{zone\_label}} & \textbf{Simpul Terasosiasi} \\
+        \midrule
+        0 & \texttt{000} & \texttt{NO\_NODE} & Tidak ada simpul terhubung \\
+        1 & \texttt{001} & \texttt{NODE1\_ONLY} & Hanya Simpul~1 (SHM) \\
+        2 & \texttt{010} & \texttt{NODE2\_ONLY} & Hanya Simpul~2 (STABILITY) \\
+        3 & \texttt{011} & \texttt{NODE1\_NODE2} & Simpul~1 dan Simpul~2 \\
+        4 & \texttt{100} & \texttt{NODE3\_ONLY} & Hanya Simpul~3 (VICTIM) \\
+        5 & \texttt{101} & \texttt{NODE1\_NODE3} & Simpul~1 dan Simpul~3 \\
+        6 & \texttt{110} & \texttt{NODE2\_NODE3} & Simpul~2 dan Simpul~3 \\
+        7 & \texttt{111} & \texttt{ALL\_NODES} & Ketiga simpul terasosiasi penuh \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+\subsubsection{Pengolahan Sinyal Radio SiK (\textit{ATI7}) dan Dekode UAV-01}
+
+Setiap 15~detik, mesin keadaan \textit{non-blocking} pada UGV-01 beralih sejenak ke mode perintah radio untuk membaca register telemetri tautan \texttt{ATI7} lalu kembali ke mode data melalui \texttt{ATO}. Nilai mentah RSSI maupun lantai derau (\textit{noise floor}) dari radio lokal dan jauh dikonversi ke satuan dBm serta dihitung margin rasio sinyal terhadap deraunya menggunakan Persamaan~\eqref{eq:sik-dbm}.
+
+\begin{equation}
+    P_{\text{dBm}} = \frac{\text{nilai}_{\text{raw}}}{1{,}9} - 127, \qquad
+    \text{SNR}_{\text{dB}} = P_{\text{RSSI}} - P_{\text{noise}}
+    \label{eq:sik-dbm}
+\end{equation}
+
+Pada sisi UAV-01, setiap \textit{frame} masuk yang lolos pengecekan penanda awal dan IEEE~802.3 CRC-32 akan membarui pencacah waktu kedatangan terakhir untuk menentukan status tautan udara secara waktu nyata: \texttt{WAITING} sebelum ada \textit{frame} valid diterima sejak nyala ulang, \texttt{CONNECTED} bila umur terima $< 3.000$~ms, \texttt{DEGRADED} pada rentang $3.000$ hingga $5.999$~ms, dan \texttt{DISCONNECTED} apabila $\ge 6.000$~ms. Selanjutnya, seluruh rekaman serial USB-UART yang masuk ke SANCHAR dinormalisasi per awalan (\texttt{TELEMETRY\_JSON:}, \texttt{SYSTEM\_JSON:}, dan \texttt{UAV\_JSON:}), disimpan ke berkas CSV serta basis data SQLite, dan diproses menjadi metrik evaluasi pada tahap pengujian dan validasi.
+
+\subsection{Teknik Pengujian dan Validasi Hasil}
+
+Untuk memastikan sistem komunikasi berjalan sesuai rancangan serta menghasilkan data terukur yang dapat dipertanggungjawabkan secara ilmiah, pengujian dibagi menjadi verifikasi fungsional, pengujian batas dan integritas, validasi silang algoritmik, serta formulasi metrik evaluasi yang selaras dengan perangkat lunak SANCHAR.
+
+Pengujian fungsional (\textit{black-box testing}) memeriksa keberhasilan pertukaran data dari tiga simpul WSN ke UGV-01 dan penerusannya ke UAV-01 pada kondisi jarak dekat hingga bervariasi, termasuk kemampuan SANCHAR mengenali peran port serial secara otomatis. Pengujian batas (\textit{boundary testing}) dan injeksi kesalahan memvalidasi ketahanan sistem saat menerima \textit{frame} ber-CRC-32 cacat, pemutusan karakter baris baru (\textit{framing error}), pengiriman muatan besar di atas batas penyangga 512~byte untuk mengonfirmasi efektivitas pemecahan 120~byte, serta verifikasi transisi status \texttt{STALE} dan \texttt{DISCONNECTED} saat sumber dimatikan sementara. Validasi silang (\textit{cross-check}) dilakukan dengan membandingkan nilai QoS yang dilaporkan oleh \textit{firmware} terhadap hasil komputasi ulang di Python dengan toleransi selisih maksimal $0{,}5$~poin persentase serta memverifikasi nilai `0` untuk antrean dan galat penulisan MicroSD.
+
+Seluruh pengujian kuantitatif dievaluasi menggunakan persamaan matematis baku yang tertanam di dalam \textit{firmware} maupun mesin analitik SANCHAR berikut ini. Penentuan jumlah paket yang diharapkan dalam jendela pengamatan aktif sebuah sesi \textit{boot} dihitung menggunakan Persamaan~\eqref{eq:n-expected}.
+
+\begin{equation}
+    N_{\text{expected}} = \text{seq}_{\max} - \text{seq}_{\text{first}} + 1
+    \label{eq:n-expected}
+\end{equation}
+
+\noindent dengan $\text{seq}_{\max}$ menyatakan nomor urut tertinggi yang tercatat dan $\text{seq}_{\text{first}}$ menyatakan nomor urut valid pertama yang teramati pada sesi \texttt{boot\_id} atau \texttt{ugv\_boot\_id} terkait. Selanjutnya, nilai \textit{Packet Delivery Ratio} (PDR) dan \textit{Packet Loss Ratio} (PLR) berturut-turut dihitung melalui Persamaan~\eqref{eq:pdr} dan Persamaan~\eqref{eq:plr}.
+
+\begin{equation}
+    \text{PDR} = \frac{N_{\text{unique,rx}}}{N_{\text{expected}}} \times 100\%
+    \label{eq:pdr}
+\end{equation}
+
+\begin{equation}
+    \text{PLR} = 100\% - \text{PDR}
+    \label{eq:plr}
+\end{equation}
+
+\noindent dengan $N_{\text{unique,rx}}$ merupakan banyaknya paket unik valid di dalam jendela pengamatan. Laju penyaluran data efektif pada sistem dinyatakan secara konsisten menggunakan metrik \textit{throughput} dalam satuan bit per sekon sesuai Persamaan~\eqref{eq:throughput}.
+
+\begin{equation}
+    \text{Throughput} = \frac{8 \times B_{\text{unique}}}{T_{\text{obs}}}
+    \label{eq:throughput}
+\end{equation}
+
+\noindent dengan $B_{\text{unique}}$ adalah akumulasi ukuran byte paket atau \textit{frame} unik yang berhasil diterima dan $T_{\text{obs}}$ adalah rentang waktu pengamatan sejak paket unik pertama hingga paket terakhir diterima (dalam sekon). Karena jam sistem antar-mikrokontroler WSN, UGV-01, dan UAV-01 tidak disinkronkan secara seragam terhadap referensi waktu absolut UTC, waktu tunda satu arah (\textit{One-Way Delay} atau OWD) secara tegas tidak direkayasa dan selalu dilaporkan sebagai \texttt{NOT MEASURED}. Sebagai ukuran keteraturan kedatangan paket pada sisi penerima, sistem menghitung \textit{Inter-Arrival Time} ($\text{IAT}_k$) beserta variasi antar-kedatangannya ($J_{\text{IAT}}$) melalui Persamaan~\eqref{eq:iat-jitter}.
+
+\begin{equation}
+    \text{IAT}_k = t_k - t_{k-1}, \qquad
+    J_{\text{IAT}} = \frac{1}{M - 1}\sum_{k=2}^{M}\left|\text{IAT}_k - \text{IAT}_{k-1}\right|
+    \label{eq:iat-jitter}
+\end{equation}
+
+\noindent dengan $t_k$ merupakan stempel waktu lokal penerimaan paket unik ke-$k$ dan $M$ jumlah total kedatangan terurut. Untuk merangkum kekuatan sinyal serta rasio sinyal terhadap derau selama satu sesi pengujian pada tautan Wi-Fi maupun SiK 433~MHz, nilai rata-rata RSSI dan SNR dihitung melalui Persamaan~\eqref{eq:rssi-snr-avg}.
+
+\begin{equation}
+    \overline{\text{RSSI}} = \frac{1}{N}\sum_{i=1}^{N}\text{RSSI}_i, \qquad
+    \overline{\text{SNR}} = \frac{1}{N}\sum_{i=1}^{N}\text{SNR}_i
+    \label{eq:rssi-snr-avg}
+\end{equation}
+
+Lebih lanjut, untuk mengukur seberapa kuat hubungan antara pelemahan sinyal Wi-Fi (\textit{Hop}~1) terhadap keberhasilan pengiriman paket, SANCHAR menghitung koefisien korelasi linear Pearson ($r$) beserta koefisien determinasi ($R^2$) melalui Persamaan~\eqref{eq:pearson} serta koefisien korelasi peringkat monotonik Spearman ($\rho$) melalui Persamaan~\eqref{eq:spearman} atas seluruh pasangan jendela \textit{boot} valid ($n \ge 3$).
+
+\begin{equation}
+    r = \frac{\sum_{i=1}^{n}(x_i - \bar{x})(y_i - \bar{y})}{\sqrt{\sum_{i=1}^{n}(x_i - \bar{x})^2 \sum_{i=1}^{n}(y_i - \bar{y})^2}}, \qquad
+    R^2 = r^2
+    \label{eq:pearson}
+\end{equation}
+
+\begin{equation}
+    \rho = \frac{\sum_{i=1}^{n}\left(\text{rg}(x_i) - \overline{\text{rg}}_x\right)\left(\text{rg}(y_i) - \overline{\text{rg}}_y\right)}{\sqrt{\sum_{i=1}^{n}\left(\text{rg}(x_i) - \overline{\text{rg}}_x\right)^2 \sum_{i=1}^{n}\left(\text{rg}(y_i) - \overline{\text{rg}}_y\right)^2}}
+    \label{eq:spearman}
+\end{equation}
+
+\noindent dengan $x_i$ menyatakan median atau rata-rata Wi-Fi RSSI (dBm) pada jendela \textit{boot} ke-$i$, $y_i$ menyatakan PDR (\%) pada jendela yang sama, dan $\text{rg}(\cdot)$ menyatakan fungsi pemeringkatan sampel. Seluruh teknik pengujian dan kriteria validasi tersebut dirangkum dalam matriks pada Tabel~\ref{tab:matriks-pengujian}.
+
+\begin{table}[htbp]
+    \centering
+    \singlespacing
+    \caption{Matriks Skenario Pengujian dan Kriteria Validasi Sistem}
+    \label{tab:matriks-pengujian}
+    \small
+    \begin{tabularx}{\textwidth}{@{}L{0.6cm}L{3.5cm}L{4.2cm}Y@{}}
+        \toprule
+        \textbf{No.} & \textbf{Kategori Uji} & \textbf{Skenario yang Dijalankan} & \textbf{Parameter dan Kriteria Validasi} \\
+        \midrule
+        1 & Fungsional \textit{Hop}~1 (WSN ke UGV) & Pengiriman serentak tiga simpul pada kanal~6 SoftAP \texttt{UGV\_CLUSTER\_01}. & PDR, PLR, \textit{throughput}, RSSI, transisi \texttt{zone\_id} (0--7), serta status \texttt{AVAILABLE}/\texttt{STALE}. \\
+        2 & Fungsional \textit{Hop}~2 (UGV ke UAV) & Relai \textit{round-robin} bertahap (\texttt{sik\_node} dan \texttt{sik\_hb}) melintasi radio SiK 433~MHz. & Terbaca \texttt{CONNECTED}, galat CRC-32 = 0 pada jarak uji bersih, nilai PDR, \textit{throughput}, IAT, dan \texttt{ATI7} valid. \\
+        3 & Pengujian Batas dan Galat & Muatan $> 512$~byte, pemutusan simpul $> 3$~s dan $> 6$~s, serta injeksi \textit{frame} korup. & Tidak terjadi luapan penyangga radio, status beralih ke \texttt{STALE}/\texttt{DISCONNECTED}, galat CRC/\textit{framing} tercatat. \\
+        4 & Ketahanan Penyimpanan & Pencatatan berlanjut pada MicroSD UGV selama rotasi berkas dan perubahan zona. & Nilai \texttt{sd\_ready = true}, \texttt{sd\_queue\_dropped = 0}, dan \texttt{sd\_write\_errors = 0}. \\
+        5 & Validasi Silang dan Korelasi & Pembandingan hitung ulang SANCHAR terhadap \textit{firmware} serta agregasi lintas sesi RSSI--PDR. & Status validasi \texttt{MATCH} ($\Delta \le 0{,}5$~pp), nilai $r$, $\rho$, $R^2$ terhitung sah, dan OWD tetap berlabel \texttt{NOT MEASURED}. \\
+        \bottomrule
+    \end{tabularx}
+\end{table}
+
+Seluruh rancangan arsitektur, skema paket, mekanisme mitigasi tabrakan, serta parameter pengujian dan validasi pada Bab~3 ini menjadi acuan langsung bagi pelaksanaan eksperimen lapangan dan analisis data terukur yang disajikan pada Bab~4.

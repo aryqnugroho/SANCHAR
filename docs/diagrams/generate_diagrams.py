@@ -1040,6 +1040,268 @@ def build_fig3_4() -> str:
     return b.to_xml()
 
 
+# ==============================================================================
+# FIGURE 3.5 — PACKET COLLISION MITIGATION & CHUNKED TX PACING (760 x 765 px)
+# ==============================================================================
+def build_fig3_5() -> str:
+    b = DiagramBuilder(page_w=760, page_h=765)
+
+    def layer_frame(y: float, h: float, title: str, icons: list[str], dashed: bool = False) -> str:
+        dash_str = "dashed=1;dashPattern=5 4;" if dashed else ""
+        lid = b.add_vertex(
+            16,
+            y,
+            728,
+            h,
+            value="",
+            style=f"rounded=0;fillColor=#FFFFFF;strokeColor={PALETTE['ink']};strokeWidth=1.3;{dash_str}",
+        )
+        b.add_vertex(
+            0,
+            0,
+            728,
+            28,
+            value="",
+            style=f"rounded=0;fillColor={PALETTE['tint']};strokeColor={PALETTE['ink']};strokeWidth=1;{dash_str}",
+            parent=lid,
+        )
+        ix = 8
+        for ik in icons:
+            b.add_icon(ix, 4, 20, ik, parent=lid)
+            ix += 24
+        b.add_vertex(
+            ix + 4,
+            2,
+            728 - ix - 12,
+            24,
+            value=f'<span style="font-family:{FONT_SANS};font-size:13px;font-weight:700;color:{PALETTE["ink"]};">{title}</span>',
+            style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;",
+            parent=lid,
+        )
+        return lid
+
+    def proc_box(x: float, y: float, w: float, h: float, title: str, lines: list[str], tint: str = "#FFFFFF") -> str:
+        body = "<br>".join(lines)
+        val = (
+            f'<div style="font-family:{FONT_SANS};text-align:left;">'
+            f'<span style="font-size:12.5px;font-weight:700;color:{PALETTE["ink"]};">{title}</span><br>'
+            f'<span style="font-size:11.8px;line-height:1.35;color:{PALETTE["ink_secondary"]};">{body}</span>'
+            f"</div>"
+        )
+        return b.add_vertex(
+            x,
+            y,
+            w,
+            h,
+            value=val,
+            style=f"rounded=0;whiteSpace=wrap;html=1;fillColor={tint};strokeColor={PALETTE['ink']};strokeWidth=1.1;align=left;spacingLeft=8;spacingRight=6;",
+        )
+
+    # --- Layer 1: Hop 1 Contention & Sliding-Window Sequence Tracking ---
+    layer_frame(14, 206, "Layer 1 · Hop 1 Contention Avoidance &amp; Sliding-Window Tracking (WSN → UGV-01)", ["node_1", "node_2", "node_3", "ugv"])
+    l1_a = proc_box(28, 52, 202, 92, "Concurrent WSN Nodes", ["3 nodes (N1–N3) transmit", "asynchronously at 1 Hz", "via UDP (:4210–4212 → :5005)"])
+    l1_b = proc_box(268, 52, 210, 92, "IEEE 802.11 CSMA/CA", ["Physical carrier sense &amp;", "random backoff on Ch. 6", "avoids simultaneous RF TX"])
+    l1_c = proc_box(516, 52, 214, 92, "32-Bit Sliding Window", ["Isolated per (node_id, boot_id)", "Tracks 32-seq bitmask &amp;", "rejects stale duplicates"])
+    b.add_edge(l1_a, l1_b, stroke_width=1.2)
+    b.add_edge(l1_b, l1_c, stroke_width=1.2)
+
+    b.add_vertex(
+        28,
+        156,
+        702,
+        50,
+        value=(
+            f'<div style="font-family:{FONT_SANS};font-size:11.8px;line-height:1.35;color:{PALETTE["ink"]};">'
+            '<b>Sequence Classification Rule:</b> Packets classified as <span style="font-family:' + FONT_MONO + ';">FIRST / IN_ORDER / OUT_OF_ORDER_NEW</span> '
+            'update the RAM buffer; <span style="font-family:' + FONT_MONO + ';">DUPLICATE</span> and <span style="font-family:' + FONT_MONO + ';">OUTSIDE_WINDOW</span> '
+            'increment QoS counters only and never overwrite newer telemetry.'
+            '</div>'
+        ),
+        style=f"rounded=0;whiteSpace=wrap;html=1;fillColor={PALETTE['tint']};strokeColor={PALETTE['ink_secondary']};strokeWidth=1;align=left;spacingLeft=8;spacingRight=8;",
+    )
+
+    # --- Layer 2: Decoupled Buffering & Blocking Isolation inside UGV ---
+    layer_frame(244, 166, "Layer 2 · Decoupled Buffering &amp; Blocking Isolation Inside UGV-01", ["ugv"])
+    l2_b = proc_box(28, 284, 212, 112, "Async MicroSD Queue", ["FreeRTOS SPI writer task", "Decouples slow SD writes", "Prevents head-of-line blocking"])
+    l2_a = proc_box(274, 284, 212, 112, "Latest-State RAM Buffer", ["3 dedicated slots (N1–N3)", "Retains freshest state_version", "AVAILABLE &lt;3 s / STALE ≥3 s"])
+    l2_c = proc_box(520, 284, 210, 112, "Round-Robin Scheduler", ["Polls 1 node slot per turn", "Min 700 ms inter-frame", "Heartbeat: 2 s idle / 5 s forced"])
+    b.add_edge(l2_a, l2_b, dashed=True, stroke_width=1.2)
+    b.add_edge(l2_a, l2_c, stroke_width=1.3)
+
+    b.add_edge(l1_c, l2_a, exit_xy=(0.5, 1), entry_xy=(0.5, 0), waypoints=[(623, 228), (380, 228)], stroke_width=1.3)
+
+    # --- Layer 3: Hop 2 Paced Chunked TX & 20-Channel FHSS ---
+    layer_frame(444, 306, "Layer 3 · Hop 2 Chunked UART Pacing (512 B Buffer Protection) &amp; 20-Channel FHSS", ["ugv", "uav"])
+    b.add_vertex(
+        28,
+        476,
+        660,
+        24,
+        value=f'<span style="font-family:{FONT_SANS};font-size:12px;font-weight:700;color:{PALETTE["ink"]};">Non-Blocking Paced TX Timeline (593–696 B Frame Split Below 512 B Radio Buffer):</span>',
+        style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;",
+    )
+    chunk_xs = [28, 148, 268, 388, 508, 628]
+    chunk_lbls = [
+        ("Chunk 1", "120 B · t=0 ms"),
+        ("Chunk 2", "120 B · 65 ms"),
+        ("Chunk 3", "120 B · 130 ms"),
+        ("Chunk 4", "120 B · 195 ms"),
+        ("Chunk 5", "120 B · 260 ms"),
+        ("Chunk 6", "≤96 B · 325 ms"),
+    ]
+    chunk_ids = []
+    for cx, (ct, cs) in zip(chunk_xs, chunk_lbls):
+        cid = b.add_vertex(
+            cx,
+            510,
+            102,
+            48,
+            value=(
+                f'<div style="font-family:{FONT_SANS};text-align:center;">'
+                f'<span style="font-size:12px;font-weight:700;color:{PALETTE["ink"]};">{ct}</span><br>'
+                f'<span style="font-family:{FONT_MONO};font-size:11px;color:{PALETTE["muted"]};">{cs}</span>'
+                f"</div>"
+            ),
+            style=f"rounded=0;whiteSpace=wrap;html=1;fillColor={PALETTE['tint']};strokeColor={PALETTE['ink']};strokeWidth=1.1;",
+        )
+        chunk_ids.append(cid)
+    for i in range(len(chunk_ids) - 1):
+        b.add_edge(chunk_ids[i], chunk_ids[i + 1], stroke_width=1.2)
+
+    b.add_edge(l2_c, chunk_ids[0], label="Hop 2 Drain (≥700 ms guard)", exit_xy=(0.75, 1), entry_xy=(0.5, 0), waypoints=[(677, 426), (710, 426), (710, 498), (79, 498)], stroke_width=2.0, font_size=11.5)
+
+    b.add_vertex(
+        28,
+        562,
+        702,
+        24,
+        value=f'<div style="font-family:{FONT_SANS};font-size:11.8px;color:{PALETTE["ink_secondary"]};"><i>Total drain ≈ 325 ms via UART1 (57.6 kbps); next frame deferred until ≥ 700 ms from previous transmission start.</i></div>',
+        style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;",
+    )
+
+    l3_a = proc_box(
+        28,
+        594,
+        340,
+        140,
+        "Holybro SiK 433 MHz FHSS Link",
+        [
+            "Band: 433.050–434.800 MHz (20 channels)",
+            "Spacing: 79.55 kHz (&gt; 76.8 kHz GFSK BW)",
+            "Air rate: 64 kbps · TX power: 20 dBm",
+            "ECC=1 · OpResend=1 · NETID=80 · 15 s ATI7 poll",
+        ],
+    )
+    l3_b = proc_box(
+        396,
+        594,
+        334,
+        140,
+        "UAV-01 Streaming RX &amp; Validation",
+        [
+            "UART2 RX (57.6 kbps, 4 KB buffer)",
+            "Wi-Fi &amp; Bluetooth disabled (RX-only endpoint)",
+            "Verifies @SIK| sentinel &amp; IEEE 802.3 CRC-32",
+            "Discards &amp; resyncs on framing/CRC error",
+        ],
+    )
+    b.add_edge(l3_a, l3_b, label="RF", stroke_width=2.2, font_size=11.5)
+
+    return b.to_xml()
+
+
+# ==============================================================================
+# FIGURE 3.6 — RESEARCH METHODOLOGY (3.2.2) (760 x 540 px -> A4 portrait)
+# ==============================================================================
+def build_fig3_6() -> str:
+    b = DiagramBuilder(page_w=760, page_h=540)
+
+    def step_card(x: float, y: float, w: float, h: float, title: str, lines: list[str], tint: str = PALETTE["tint"]) -> str:
+        box = b.add_vertex(
+            x,
+            y,
+            w,
+            h,
+            value="",
+            style=f"rounded=0;fillColor=#FFFFFF;strokeColor={PALETTE['ink']};strokeWidth=1.3;",
+        )
+        b.add_vertex(
+            0,
+            0,
+            w,
+            28,
+            value=f'<span style="font-family:{FONT_SANS};font-size:12.5px;font-weight:700;color:{PALETTE["ink"]};">{title}</span>',
+            style=f"rounded=0;html=1;fillColor={tint};strokeColor={PALETTE['ink']};strokeWidth=1;align=left;spacingLeft=8;",
+            parent=box,
+        )
+        body = "<br>".join(lines)
+        b.add_vertex(
+            8,
+            34,
+            w - 16,
+            h - 40,
+            value=f'<div style="font-family:{FONT_SANS};font-size:11.8px;line-height:1.35;color:{PALETTE["ink"]};">{body}</div>',
+            style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=top;whiteSpace=wrap;",
+            parent=box,
+        )
+        return box
+
+    # Row 1: Stages 1 -> 2 -> 3
+    s1 = step_card(16, 36, 214, 136, "1. Problem &amp; Scope", ["• Disaster multi-hop link gap", "• WSN → UGV → UAV (RX-only)", "  &amp; local SANCHAR boundary", "• Determine QoS metrics"])
+    s2 = step_card(268, 36, 214, 136, "2. System &amp; RF Design", ["• Hop 1: 2.4 GHz Wi-Fi UDP", "• Hop 2: 433 MHz SiK 20-ch", "• CRC-32 framing &amp;", "  120 B/65 ms TX pacing"])
+    s3 = step_card(520, 36, 214, 136, "3. Implementation", ["• Incremental WSN, UGV &amp;", "  UAV-01 firmware build", "• Local SANCHAR capture,", "  CSV/SQLite &amp; plot engine"])
+
+    # Row 2 (serpentine right-to-left): Stages 4 -> 5 -> 6
+    s4 = step_card(520, 216, 214, 136, "4. Data Acquisition", ["• Bench &amp; outdoor range runs", "• Single USB-UART (115.2 kbps)", "• Record raw spool, node", "  CSVs, SiK &amp; MicroSD logs"])
+    s5 = step_card(268, 216, 214, 136, "5. QoS Processing", ["• Per-boot PDR, PLR, Thr.,", "  IAT &amp; RF RSSI/Noise/SNR", "• Wi-Fi RSSI–PDR correlation", "• Firmware vs. logger audit"])
+    s6 = step_card(16, 216, 214, 136, "6. System Validation", ["• Functional black-box tests", "• CRC-32 &amp; buffer boundary", "• MicroSD (0 queue drops)", "• Link-state transition audit"])
+
+    b.add_edge(s1, s2, stroke_width=1.4)
+    b.add_edge(s2, s3, stroke_width=1.4)
+    b.add_edge(s3, s4, exit_xy=(0.5, 1), entry_xy=(0.5, 0), stroke_width=1.4)
+    b.add_edge(s4, s5, stroke_width=1.4)
+    b.add_edge(s5, s6, stroke_width=1.4)
+
+    # Validation decision & completion / iteration loop
+    dec = b.add_vertex(
+        48,
+        402,
+        150,
+        74,
+        value=f'<span style="font-family:{FONT_SANS};font-size:12px;font-weight:700;color:{PALETTE["ink"]};">Criteria\nMet?</span>',
+        style=f"rhombus;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor={PALETTE['ink']};strokeWidth=1.3;",
+    )
+    end_box = b.add_vertex(
+        268,
+        408,
+        466,
+        62,
+        value=(
+            f'<div style="font-family:{FONT_SANS};text-align:center;">'
+            f'<span style="font-size:12.5px;font-weight:700;color:{PALETTE["ink"]};">Experimental Results &amp; Evaluation (BAB 4)</span><br>'
+            f'<span style="font-size:11.8px;color:{PALETTE["ink_secondary"]};">Compile validated datasets, statistical correlation &amp; publication plots</span>'
+            f"</div>"
+        ),
+        style=f"rounded=0;whiteSpace=wrap;html=1;fillColor={PALETTE['tint']};strokeColor={PALETTE['ink']};strokeWidth=1.3;",
+    )
+    b.add_edge(s6, dec, stroke_width=1.4)
+    b.add_edge(dec, end_box, label="Yes", exit_xy=(1, 0.5), entry_xy=(0, 0.5), stroke_width=1.4, font_size=11.5)
+    b.add_edge(
+        dec,
+        s2,
+        label="No (Refine RF / Pacing)",
+        exit_xy=(0.5, 1),
+        entry_xy=(0.5, 0),
+        waypoints=[(123, 504), (748, 504), (748, 12), (375, 12)],
+        dashed=True,
+        color=PALETTE["ink_secondary"],
+        stroke_width=1.3,
+        font_size=11.5,
+    )
+
+    return b.to_xml()
+
+
 def run_repair_pass(file_path: pathlib.Path) -> None:
     """Apply the drawio/SKILL.md Node.js XML repair pass."""
     js = r"""
@@ -1090,6 +1352,8 @@ def main() -> int:
         ("fig3-2-system-block-diagram", build_fig3_2),
         ("fig3-3-system-flowchart", build_fig3_3),
         ("fig3-4-packet-frame-structure", build_fig3_4),
+        ("fig3-5-collision-mitigation-pacing", build_fig3_5),
+        ("fig3-6-research-methodology", build_fig3_6),
     ]
 
     for slug, builder in specs:

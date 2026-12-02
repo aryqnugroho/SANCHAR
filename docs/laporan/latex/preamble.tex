@@ -1,0 +1,85 @@
+% Konfigurasi tipografi buku Proyek Akhir PENS (A4, Times New Roman 12 pt, EYD V)
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[indonesian]{babel}
+
+% Kertas A4 dengan margin resmi (lebar area teks efektif 155 mm)
+\usepackage[
+    a4paper,
+    top=2.5cm,
+    bottom=2.5cm,
+    left=3.0cm,
+    right=2.5cm
+]{geometry}
+
+% Font Times New Roman ukuran 12 pt untuk teks dan persamaan matematika
+\usepackage{newtxtext}
+\usepackage{newtxmath}
+
+% Perapian perataan paragraf, spasi baris 1.5, dan indentasi seragam
+\usepackage{setspace}
+\onehalfspacing
+\usepackage{indentfirst}
+\setlength{\parindent}{1.25cm}
+\setlength{\parskip}{0pt}
+\usepackage{microtype}
+\usepackage{ragged2e}
+
+% Dukungan matematika, penomoran persamaan per bab (3.1, 3.2, ...)
+\usepackage{amsmath}
+\numberwithin{equation}{chapter}
+
+% Gambar, tabel akademik booktabs, dan tata letak daftar
+\usepackage{graphicx}
+\usepackage{float}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{tabularx}
+\usepackage{longtable}
+\usepackage{enumitem}
+\usepackage[labelfont=bf,font={small},justification=centering]{caption}
+\usepackage{titlesec}
+\usepackage[hidelinks]{hyperref}
+
+% Penyesuaian nama dan format heading berbahasa Indonesia
+\addto\captionsindonesian{%
+    \renewcommand{\chaptername}{BAB}
+    \renewcommand{\figurename}{Gambar}
+    \renewcommand{\tablename}{Tabel}
+    \renewcommand{\contentsname}{DAFTAR ISI}
+    \renewcommand{\listfigurename}{DAFTAR GAMBAR}
+    \renewcommand{\listtablename}{DAFTAR TABEL}
+    \renewcommand{\bibname}{DAFTAR PUSTAKA}
+}
+
+\titleformat{\chapter}[display]
+    {\normalfont\fontsize{14}{17}\bfseries\centering}
+    {\chaptername\ \thechapter}
+    {4pt}
+    {\fontsize{14}{17}\bfseries}
+\titlespacing*{\chapter}{0pt}{-10pt}{18pt}
+
+\titleformat{\section}
+    {\normalfont\fontsize{12}{15}\bfseries}
+    {\thesection}
+    {0.8em}
+    {}
+\titlespacing*{\section}{0pt}{14pt}{6pt}
+
+\titleformat{\subsection}
+    {\normalfont\fontsize{12}{15}\bfseries}
+    {\thesubsection}
+    {0.8em}
+    {}
+\titlespacing*{\subsection}{0pt}{12pt}{4pt}
+
+\titleformat{\subsubsection}
+    {\normalfont\fontsize{12}{15}\bfseries}
+    {\thesubsubsection}
+    {0.8em}
+    {}
+\titlespacing*{\subsubsection}{0pt}{10pt}{4pt}
+
+% Kolom tabularx rata kiri dengan hyphenation aman
+\newcolumntype{L}[1]{>{\RaggedRight\arraybackslash}p{#1}}
+\newcolumntype{Y}{>{\RaggedRight\arraybackslash}X}
