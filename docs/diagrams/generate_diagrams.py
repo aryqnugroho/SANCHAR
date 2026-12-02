@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """
-Generate IEEE-standard BAB 3 draw.io diagrams for the SANCHAR WSN-UGV-UAV system
-and export publication-ready PDF and high-DPI PNG files via draw.io Desktop.
+Generate A4-printable, IEEE-Transactions monochrome-first BAB 3 draw.io diagrams
+for the SANCHAR WSN-UGV-UAV system and export embedded PDF and PNG files.
 
-All device icons match dashboard/frontend/icons.js verbatim.
+Design targets A4 portrait text width (155 mm = 439 pt) at canvas width 760 px
+so 12 px diagram text renders at ~7.0 pt in hardcopy thesis printouts.
+All device silhouettes match dashboard/frontend/icons.js verbatim.
 """
 
 from __future__ import annotations
@@ -21,33 +23,24 @@ PDF_DIR = ROOT / "pdf"
 PNG_DIR = ROOT / "png"
 DRAWIO_EXE = pathlib.Path(r"C:\Program Files\draw.io\draw.io.exe")
 
-# Color palette aligned with IEEE print clarity + dashboard/frontend/icons.js
-COLORS = {
+# IEEE monochrome-first print palette (B&W laser/photocopy safe)
+PALETTE = {
     "canvas": "#FFFFFF",
     "ink": "#111827",
-    "muted": "#475569",
-    "border": "#334155",
-    "border_light": "#CBD5E1",
-    "surface": "#FFFFFF",
-    "surface_alt": "#F8FAFC",
-    "header_bg": "#F1F5F9",
-    "dark_header": "#1E293B",
-    "shm": "#186346",
-    "shm_bg": "#ECFDF5",
-    "stability": "#295880",
-    "stability_bg": "#EFF6FF",
-    "victim": "#8C5610",
-    "victim_bg": "#FFFBEB",
-    "ugv": "#141413",
-    "ugv_bg": "#F8FAFC",
-    "uav": "#295880",
-    "uav_bg": "#F0F9FF",
-    "sanchar": "#141413",
-    "sanchar_bg": "#F8FAFC",
-    "alert_bg": "#FEF2F2",
-    "alert_border": "#991B1B",
-    "ok_bg": "#ECFDF5",
-    "ok_border": "#166534",
+    "ink_secondary": "#374151",
+    "muted": "#4B5563",
+    "tint": "#F5F6F7",
+    "tint_alt": "#F9FAFB",
+    "rule_heavy": "#111827",
+    "rule_light": "#D1D5DB",
+    "dash_border": "#4B5563",
+    # Restrained dark-ink strokes reserved strictly for the small 20-22px device icons
+    "icon_shm": "#186346",
+    "icon_stab": "#295880",
+    "icon_victim": "#7C4A0C",
+    "icon_ugv": "#111827",
+    "icon_uav": "#1E3A5F",
+    "icon_sanchar": "#111827",
 }
 
 FONT_SANS = "Arial"
@@ -61,26 +54,26 @@ def build_svg_data_uri(svg_inner: str) -> str:
     return f"data:image/svg+xml,{b64}"
 
 
-# Exact SVG silhouettes derived from dashboard/frontend/icons.js (with explicit xmlns & hex colors)
+# Exact SVG silhouettes derived from dashboard/frontend/icons.js (explicit xmlns & hex colors)
 ICON_URIS = {
     "node_1": build_svg_data_uri(
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
-        f'stroke="{COLORS["shm"]}" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">'
+        f'stroke="{PALETTE["icon_shm"]}" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round">'
         '<path d="M2 12.5h3.4l2.1-6.5 3.1 12 2.9-8.8 2.2 5.3 1.7-2H22"/>'
         "</svg>"
     ),
     "node_2": build_svg_data_uri(
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
-        f'stroke="{COLORS["stability"]}" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">'
+        f'stroke="{PALETTE["icon_stab"]}" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round">'
         '<path d="M3 19.5h18"/>'
         '<path d="M3.5 19.5L18.5 6.5"/>'
         '<path d="M12.5 19.5a9 9 0 0 0-2.4-6.1"/>'
-        f'<circle cx="13.8" cy="10.6" r="1.9" fill="{COLORS["stability"]}" stroke="none"/>'
+        f'<circle cx="13.8" cy="10.6" r="1.9" fill="{PALETTE["icon_stab"]}" stroke="none"/>'
         "</svg>"
     ),
     "node_3": build_svg_data_uri(
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
-        f'stroke="{COLORS["victim"]}" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">'
+        f'stroke="{PALETTE["icon_victim"]}" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round">'
         '<circle cx="12" cy="8.8" r="2.5"/>'
         '<path d="M7.6 18.4c0-2.5 2-4.3 4.4-4.3s4.4 1.8 4.4 4.3"/>'
         '<path d="M4.5 6.6C2.2 9.7 2.2 13.9 4.5 17"/>'
@@ -89,30 +82,30 @@ ICON_URIS = {
     ),
     "ugv": build_svg_data_uri(
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
-        f'stroke="{COLORS["ugv"]}" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">'
+        f'stroke="{PALETTE["icon_ugv"]}" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">'
         '<rect x="2" y="14.5" width="20" height="5" rx="2.5"/>'
-        f'<circle cx="5.8" cy="17" r="1.15" fill="{COLORS["ugv"]}" stroke="none"/>'
-        f'<circle cx="12" cy="17" r="1.15" fill="{COLORS["ugv"]}" stroke="none"/>'
-        f'<circle cx="18.2" cy="17" r="1.15" fill="{COLORS["ugv"]}" stroke="none"/>'
+        f'<circle cx="5.8" cy="17" r="1.15" fill="{PALETTE["icon_ugv"]}" stroke="none"/>'
+        f'<circle cx="12" cy="17" r="1.15" fill="{PALETTE["icon_ugv"]}" stroke="none"/>'
+        f'<circle cx="18.2" cy="17" r="1.15" fill="{PALETTE["icon_ugv"]}" stroke="none"/>'
         '<path d="M4.2 14.5l2-4.2h11.2l2.4 4.2"/>'
         '<path d="M8.5 10.3V7.8h5v2.5"/>'
         '<path d="M16.2 10.3V3.8"/>'
-        f'<circle cx="16.2" cy="3.1" r="1.15" fill="{COLORS["ugv"]}" stroke="none"/>'
+        f'<circle cx="16.2" cy="3.1" r="1.15" fill="{PALETTE["icon_ugv"]}" stroke="none"/>'
         "</svg>"
     ),
     "uav": build_svg_data_uri(
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
-        f'stroke="{COLORS["uav"]}" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">'
+        f'stroke="{PALETTE["icon_uav"]}" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">'
         '<rect x="9.6" y="8.6" width="4.8" height="6.8" rx="1.8"/>'
         '<path d="M9.9 9.4L5.6 5.6M14.1 9.4L18.4 5.6M9.9 14.6L5.6 18.4M14.1 14.6L18.4 18.4"/>'
         '<circle cx="5.6" cy="5.6" r="3.1"/>'
         '<circle cx="18.4" cy="5.6" r="3.1"/>'
         '<circle cx="5.6" cy="18.4" r="3.1"/>'
         '<circle cx="18.4" cy="18.4" r="3.1"/>'
-        f'<circle cx="5.6" cy="5.6" r="0.9" fill="{COLORS["uav"]}" stroke="none"/>'
-        f'<circle cx="18.4" cy="5.6" r="0.9" fill="{COLORS["uav"]}" stroke="none"/>'
-        f'<circle cx="5.6" cy="18.4" r="0.9" fill="{COLORS["uav"]}" stroke="none"/>'
-        f'<circle cx="18.4" cy="18.4" r="0.9" fill="{COLORS["uav"]}" stroke="none"/>'
+        f'<circle cx="5.6" cy="5.6" r="0.9" fill="{PALETTE["icon_uav"]}" stroke="none"/>'
+        f'<circle cx="18.4" cy="5.6" r="0.9" fill="{PALETTE["icon_uav"]}" stroke="none"/>'
+        f'<circle cx="5.6" cy="18.4" r="0.9" fill="{PALETTE["icon_uav"]}" stroke="none"/>'
+        f'<circle cx="18.4" cy="18.4" r="0.9" fill="{PALETTE["icon_uav"]}" stroke="none"/>'
         "</svg>"
     ),
     "sanchar": build_svg_data_uri(
@@ -124,14 +117,14 @@ ICON_URIS = {
         '<circle cx="25" cy="80" r="6.4" fill="#000000"/>'
         '</mask>'
         '</defs>'
-        f'<g fill="{COLORS["sanchar"]}" stroke="{COLORS["sanchar"]}" mask="url(#sanchar-m-1)">'
+        f'<g fill="{PALETTE["icon_sanchar"]}" stroke="{PALETTE["icon_sanchar"]}" mask="url(#sanchar-m-1)">'
         '<path d="M64 34H37.5L22.5 48.5C19.5 51.4 21.5 56.5 25.8 56.5H61.5C65.8 56.5 67.8 61.6 64.8 64.5L49.5 80H25" '
         'stroke-width="13.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>'
         '<circle cx="64" cy="34" r="10.6" stroke="none"/>'
         '<circle cx="25" cy="80" r="10.6" stroke="none"/>'
         '</g>'
-        f'<path d="M64 18.5A15.5 15.5 0 0 1 79.5 34" stroke="{COLORS["sanchar"]}" stroke-width="5.6" stroke-linecap="butt"/>'
-        f'<path d="M64 9.5A24.5 24.5 0 0 1 88.5 34" stroke="{COLORS["sanchar"]}" stroke-width="5.6" stroke-linecap="butt"/>'
+        f'<path d="M64 18.5A15.5 15.5 0 0 1 79.5 34" stroke="{PALETTE["icon_sanchar"]}" stroke-width="5.6" stroke-linecap="butt"/>'
+        f'<path d="M64 9.5A24.5 24.5 0 0 1 88.5 34" stroke="{PALETTE["icon_sanchar"]}" stroke-width="5.6" stroke-linecap="butt"/>'
         "</svg>"
     ),
 }
@@ -143,8 +136,8 @@ def xml_attr(text: str) -> str:
 
 @dataclass
 class DiagramBuilder:
-    page_w: int
-    page_h: int
+    page_w: int = 760
+    page_h: int = 600
     cells: list[str] = field(default_factory=list)
     _seq: int = 10
 
@@ -172,22 +165,6 @@ class DiagramBuilder:
         )
         return cid
 
-    def add_title(self, x: float, y: float, w: float, title: str, subtitle: str) -> str:
-        val = (
-            f'<div style="font-family:{FONT_SANS};text-align:left;">'
-            f'<span style="font-size:15px;font-weight:700;color:{COLORS["ink"]};">{title}</span><br>'
-            f'<span style="font-size:11px;color:{COLORS["muted"]};">{subtitle}</span>'
-            f"</div>"
-        )
-        return self.add_vertex(
-            x,
-            y,
-            w,
-            46,
-            value=val,
-            style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=top;whiteSpace=wrap;spacingLeft=0;",
-        )
-
     def add_icon(
         self,
         x: float,
@@ -195,14 +172,43 @@ class DiagramBuilder:
         size: float,
         icon_key: str,
         parent: str = "1",
-        cid: str | None = None,
     ) -> str:
         uri = ICON_URIS[icon_key]
         style = (
             "shape=image;verticalLabelPosition=bottom;verticalAlign=top;"
             f"imageAspect=1;aspect=fixed;image={uri};"
         )
-        return self.add_vertex(x, y, size, size, value="", style=style, parent=parent, cid=cid)
+        return self.add_vertex(x, y, size, size, value="", style=style, parent=parent)
+
+    def add_hline(
+        self,
+        x: float,
+        y: float,
+        w: float,
+        thickness: float = 1.0,
+        color: str = PALETTE["ink"],
+        parent: str = "1",
+        dashed: bool = False,
+    ) -> str:
+        cid = self.next_id("ln")
+        parts = [
+            "endArrow=none",
+            "html=1",
+            f"strokeColor={color}",
+            f"strokeWidth={thickness:g}",
+        ]
+        if dashed:
+            parts.append("dashed=1")
+            parts.append("dashPattern=5 4")
+        style = ";".join(parts) + ";"
+        self.cells.append(
+            f'    <mxCell id="{xml_attr(cid)}" value="" style="{xml_attr(style)}" edge="1" parent="{xml_attr(parent)}">'
+            f'<mxGeometry width="50" height="50" relative="1" as="geometry">'
+            f'<mxPoint x="{x:g}" y="{y:g}" as="sourcePoint"/>'
+            f'<mxPoint x="{x + w:g}" y="{y:g}" as="targetPoint"/>'
+            f'</mxGeometry></mxCell>'
+        )
+        return cid
 
     def add_edge(
         self,
@@ -211,19 +217,18 @@ class DiagramBuilder:
         label: str = "",
         parent: str = "1",
         dashed: bool = False,
-        color: str = "#334155",
-        stroke_width: float = 1.5,
+        color: str = PALETTE["ink"],
+        stroke_width: float = 1.3,
         exit_xy: tuple[float, float] | None = None,
         entry_xy: tuple[float, float] | None = None,
         waypoints: list[tuple[float, float]] | None = None,
-        bidirectional: bool = False,
-        font_size: int = 10,
+        font_size: int = 11.5,
         label_offset: tuple[float, float] | None = None,
     ) -> str:
         cid = self.next_id("e")
         parts = [
             "edgeStyle=orthogonalEdgeStyle",
-            "rounded=1",
+            "rounded=0",
             "orthogonalLoop=1",
             "jettySize=auto",
             "html=1",
@@ -231,17 +236,14 @@ class DiagramBuilder:
             f"strokeWidth={stroke_width:g}",
             f"fontFamily={FONT_SANS}",
             f"fontSize={font_size}",
-            f"fontColor={COLORS['ink']}",
+            f"fontColor={PALETTE['ink']}",
             "labelBackgroundColor=#FFFFFF",
             "endArrow=block",
             "endFill=1",
         ]
-        if bidirectional:
-            parts.append("startArrow=block")
-            parts.append("startFill=1")
         if dashed:
             parts.append("dashed=1")
-            parts.append("dashPattern=6 4")
+            parts.append("dashPattern=5 4")
         if exit_xy is not None:
             parts.append(f"exitX={exit_xy[0]:g}")
             parts.append(f"exitY={exit_xy[1]:g}")
@@ -260,10 +262,7 @@ class DiagramBuilder:
         if waypoints:
             pts = "".join(f'<mxPoint x="{px:g}" y="{py:g}"/>' for px, py in waypoints)
             geom_inner += f'<Array as="points">{pts}</Array>'
-        if geom_inner:
-            geom = f'<mxGeometry relative="1" as="geometry">{geom_inner}</mxGeometry>'
-        else:
-            geom = '<mxGeometry relative="1" as="geometry"/>'
+        geom = f'<mxGeometry relative="1" as="geometry">{geom_inner}</mxGeometry>'
 
         self.cells.append(
             f'    <mxCell id="{xml_attr(cid)}" value="{xml_attr(label)}" '
@@ -277,7 +276,7 @@ class DiagramBuilder:
         return (
             '<mxfile host="Electron" agent="SANCHAR-Diagram-Generator" version="24.7.17">\n'
             f'  <diagram id="sanchar_diag" name="Page-1">\n'
-            f'    <mxGraphModel dx="1422" dy="794" grid="1" gridSize="10" guides="1" tooltips="1" '
+            f'    <mxGraphModel dx="1000" dy="800" grid="1" gridSize="10" guides="1" tooltips="1" '
             f'connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="{self.page_w}" '
             f'pageHeight="{self.page_h}" math="0" shadow="0" background="#FFFFFF" adaptiveColors="none">\n'
             f'      <root>\n'
@@ -291,7 +290,7 @@ class DiagramBuilder:
         )
 
 
-def make_card(
+def make_ieee_box(
     b: DiagramBuilder,
     x: float,
     y: float,
@@ -300,61 +299,51 @@ def make_card(
     title: str,
     lines: list[str],
     icon_key: str | None = None,
-    border_color: str = COLORS["border"],
-    fill_color: str = COLORS["surface"],
-    header_fill: str = COLORS["header_bg"],
     dashed: bool = False,
+    border_w: float = 1.3,
+    header_tint: str = PALETTE["tint"],
     parent: str = "1",
 ) -> str:
-    """Create a structured engineering box with optional icon inside top-left."""
-    dash_str = "dashed=1;dashPattern=6 4;" if dashed else ""
+    """Sharp-corner monochrome engineering box suitable for A4 academic print."""
+    dash_str = "dashed=1;dashPattern=5 4;" if dashed else ""
     box_id = b.add_vertex(
         x,
         y,
         w,
         h,
         value="",
-        style=(
-            f"rounded=1;arcSize=6;whiteSpace=wrap;html=1;fillColor={fill_color};"
-            f"strokeColor={border_color};strokeWidth=1.4;{dash_str}"
-        ),
+        style=f"rounded=0;fillColor=#FFFFFF;strokeColor={PALETTE['ink']};strokeWidth={border_w:g};{dash_str}",
         parent=parent,
     )
-    # Header band
     b.add_vertex(
         0,
         0,
         w,
-        34,
+        28,
         value="",
-        style=(
-            f"rounded=1;arcSize=6;whiteSpace=wrap;html=1;fillColor={header_fill};"
-            f"strokeColor={border_color};strokeWidth=1.1;{dash_str}"
-        ),
+        style=f"rounded=0;fillColor={header_tint};strokeColor={PALETTE['ink']};strokeWidth=1;{dash_str}",
         parent=box_id,
     )
-    title_x = 10
+    tx = 8
     if icon_key:
-        b.add_icon(8, 5, 24, icon_key, parent=box_id)
-        title_x = 38
-
+        b.add_icon(7, 4, 20, icon_key, parent=box_id)
+        tx = 32
     b.add_vertex(
-        title_x,
-        3,
-        w - title_x - 8,
-        28,
-        value=f'<span style="font-family:{FONT_SANS};font-size:11.5px;font-weight:700;color:{COLORS["ink"]};">{title}</span>',
+        tx,
+        2,
+        w - tx - 6,
+        24,
+        value=f'<span style="font-family:{FONT_SANS};font-size:12.5px;font-weight:700;color:{PALETTE["ink"]};">{title}</span>',
         style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;",
         parent=box_id,
     )
-
     body_html = "<br>".join(lines)
     b.add_vertex(
-        10,
-        40,
-        w - 20,
-        h - 46,
-        value=f'<div style="font-family:{FONT_SANS};font-size:10.5px;line-height:1.42;color:{COLORS["ink"]};">{body_html}</div>',
+        8,
+        32,
+        w - 16,
+        h - 36,
+        value=f'<div style="font-family:{FONT_SANS};font-size:12px;line-height:1.35;color:{PALETTE["ink"]};">{body_html}</div>',
         style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=top;whiteSpace=wrap;",
         parent=box_id,
     )
@@ -362,297 +351,263 @@ def make_card(
 
 
 # ==============================================================================
-# FIGURE 3.1 — SYSTEM TOPOLOGY
+# FIGURE 3.1 — SYSTEM TOPOLOGY (760 x 560 px -> 155 mm A4 portrait width)
 # ==============================================================================
 def build_fig3_1() -> str:
-    b = DiagramBuilder(page_w=1580, page_h=840)
-    b.add_title(
-        40,
-        24,
-        1500,
-        "Fig. 3.1. Dual-Hop WSN–UGV–UAV System Topology and Local SANCHAR Diagnostic Setup",
-        "Architecture scope terminates at UAV-01 (RX-only aerial endpoint; Wi-Fi &amp; Bluetooth disabled). "
-        "SANCHAR operates as a local single-port USB-UART monitoring and dual-hop QoS evaluation suite.",
-    )
+    b = DiagramBuilder(page_w=760, page_h=565)
 
-    # Outer grouping zone for WSN Cluster
+    # Outer grouping zone: WSN Sensor Cluster
     wsn_zone = b.add_vertex(
-        40,
-        88,
-        335,
-        525,
+        16,
+        16,
+        214,
+        352,
         value="",
-        style=(
-            f"rounded=1;arcSize=4;fillColor={COLORS['surface_alt']};strokeColor={COLORS['border_light']};"
-            f"strokeWidth=1.2;dashed=1;dashPattern=5 4;"
-        ),
+        style=f"rounded=0;fillColor=#FFFFFF;strokeColor={PALETTE['dash_border']};strokeWidth=1.1;dashed=1;dashPattern=5 4;",
     )
     b.add_vertex(
-        14,
-        8,
-        305,
-        24,
-        value=f'<span style="font-family:{FONT_SANS};font-size:11px;font-weight:700;color:{COLORS["muted"]};">DISASTER AREA — WSN SENSOR CLUSTER</span>',
+        10,
+        4,
+        196,
+        22,
+        value=f'<span style="font-family:{FONT_SANS};font-size:12px;font-weight:700;color:{PALETTE["ink_secondary"]};">WSN SENSOR CLUSTER</span>',
         style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;",
         parent=wsn_zone,
     )
 
-    # 3 Sensor Nodes
-    n1 = make_card(
+    # 3 compact WSN Node boxes
+    n1 = make_ieee_box(
         b,
-        62,
-        128,
-        292,
-        142,
-        "Node 1 — SHM (Structural Health)",
+        26,
+        46,
+        190,
+        96,
+        "Node 1 · SHM",
         [
-            "<b>MCU:</b> ESP32-WROOM-32 (Wi-Fi STA)",
-            f"<b>Address:</b> <span style='font-family:{FONT_MONO};'>192.168.11.11</span> · UDP Port <span style='font-family:{FONT_MONO};'>4210</span>",
-            "<b>Payload:</b> Strain, pressure, 3-axis accel RMS",
-            "<b>Decision:</b> Edge threshold (<span style='font-family:{FONT_MONO};'>WASPADA</span> / score) · 1 Hz",
+            "<b>MCU:</b> ESP32-WROOM-32",
+            f"<b>IP/Port:</b> <span style='font-family:{FONT_MONO};'>.11 :4210</span> · 1 Hz",
+            "<b>Hop 1:</b> 656–664 B JSON",
         ],
         icon_key="node_1",
-        border_color=COLORS["shm"],
-        header_fill=COLORS["shm_bg"],
     )
-    n2 = make_card(
+    n2 = make_ieee_box(
         b,
-        62,
-        288,
-        292,
-        142,
-        "Node 2 — STABILITY (Slope Stability)",
+        26,
+        154,
+        190,
+        96,
+        "Node 2 · STABILITY",
         [
-            "<b>MCU:</b> ESP32-WROOM-32 (Wi-Fi STA)",
-            f"<b>Address:</b> <span style='font-family:{FONT_MONO};'>192.168.11.12</span> · UDP Port <span style='font-family:{FONT_MONO};'>4211</span>",
-            "<b>Payload:</b> Rainfall, slope angle, soil moisture",
-            "<b>Decision:</b> Edge threshold (<span style='font-family:{FONT_MONO};'>WASPADA</span> / score) · 1 Hz",
+            "<b>MCU:</b> ESP32-WROOM-32",
+            f"<b>IP/Port:</b> <span style='font-family:{FONT_MONO};'>.12 :4211</span> · 1 Hz",
+            "<b>Hop 1:</b> 603–610 B JSON",
         ],
         icon_key="node_2",
-        border_color=COLORS["stability"],
-        header_fill=COLORS["stability_bg"],
     )
-    n3 = make_card(
+    n3 = make_ieee_box(
         b,
-        62,
-        448,
-        292,
-        142,
-        "Node 3 — VICTIM (Victim Detection)",
+        26,
+        262,
+        190,
+        96,
+        "Node 3 · VICTIM",
         [
-            "<b>MCU:</b> ESP32-WROOM-32 (Wi-Fi STA)",
-            f"<b>Address:</b> <span style='font-family:{FONT_MONO};'>192.168.11.13</span> · UDP Port <span style='font-family:{FONT_MONO};'>4212</span>",
-            "<b>Payload:</b> Acoustic RMS/centroid, vibration RMS/Hz",
-            "<b>Decision:</b> Event classifier (<span style='font-family:{FONT_MONO};'>SCREAM</span> / score) · 1 Hz",
+            "<b>MCU:</b> ESP32-WROOM-32",
+            f"<b>IP/Port:</b> <span style='font-family:{FONT_MONO};'>.13 :4212</span> · 1 Hz",
+            "<b>Hop 1:</b> 646–653 B JSON",
         ],
         icon_key="node_3",
-        border_color=COLORS["victim"],
-        header_fill=COLORS["victim_bg"],
     )
 
-    # UGV Card (center, generous 225 px gap from WSN Zone)
-    ugv_box = make_card(
+    # UGV-01 Relay Box (generous 108 px gap from WSN Zone -> Hop 1 label fits cleanly)
+    ugv_box = make_ieee_box(
         b,
-        600,
-        155,
-        345,
-        365,
-        "UGV-01 — Mobile Ground Relay &amp; SoftAP",
+        338,
+        66,
+        180,
+        248,
+        "UGV-01 Relay",
         [
-            "<b>MCU:</b> ESP32-S3 DevKit",
-            f"<b>SoftAP:</b> <span style='font-family:{FONT_MONO};'>UGV_CLUSTER_01</span> (Ch. 6, <span style='font-family:{FONT_MONO};'>192.168.11.1</span>)",
-            f"<b>UDP Ingress:</b> Port <span style='font-family:{FONT_MONO};'>5005</span> (Hop 1 QoS &amp; Zone Monitor)",
-            "<b>Buffering:</b> Latest-State RAM (<span style='font-family:{FONT_MONO};'>FRESH/STALE</span>) + FreeRTOS MicroSD (SPI, 0 queue drops)",
-            "<b>GNSS:</b> Auto-baud UART (<span style='font-family:{FONT_MONO};'>4800–230400 bps</span>) + UTC est.",
-            "<b>SiK Radio 433 MHz (Ground):</b> Holybro Telemetry Radio",
-            f"<b>UART1 Cross-Wired:</b> <span style='font-family:{FONT_MONO};'>GPIO17 (TX1)→RX</span>, <span style='font-family:{FONT_MONO};'>GPIO18 (RX1)←TX</span> · <span style='font-family:{FONT_MONO};'>57600 bps</span>",
-            "<b>RF Link Poll:</b> Non-blocking <span style='font-family:{FONT_MONO};'>ATI7</span> every 15 s (RSSI, Noise, SNR)",
+            "<b>MCU:</b> ESP32-S3",
+            f"<b>SoftAP:</b> <span style='font-family:{FONT_MONO};'>192.168.11.1</span>",
+            f"<b>UDP Ingress:</b> Port <span style='font-family:{FONT_MONO};'>5005</span>",
+            "<b>Storage:</b> RAM Buffer +<br>Async MicroSD (SPI)",
+            "<b>Air Radio:</b> Holybro SiK<br>433 MHz (UART 57.6 kbps)",
+            "<b>RF Link Poll:</b> ATI7 RSSI/SNR",
         ],
         icon_key="ugv",
-        border_color=COLORS["ugv"],
-        header_fill=COLORS["ugv_bg"],
+        border_w=1.4,
     )
 
-    # UAV Card (right, generous 235 px gap from UGV)
-    uav_box = make_card(
+    # UAV-01 Aerial Endpoint (100 px gap from UGV -> Hop 2 label fits cleanly)
+    uav_box = make_ieee_box(
         b,
-        1180,
-        155,
-        360,
-        365,
-        "UAV-01 — Aerial Receiver Endpoint",
+        618,
+        66,
+        126,
+        248,
+        "UAV-01",
         [
-            "<b>MCU:</b> ESP32 DevKit V1 (<b>RX-Only Endpoint</b>)",
-            f"<b>Radio Isolation:</b> Wi-Fi <b>DISABLED</b> · Bluetooth <b>DISABLED</b> (<span style='font-family:{FONT_MONO};'>btStop()</span>)",
-            "<b>SiK Radio 433 MHz (Air):</b> Holybro Telemetry Radio",
-            f"<b>UART2 Auto-RX:</b> <span style='font-family:{FONT_MONO};'>GPIO16 (RX2) / GPIO18←TX</span>, <span style='font-family:{FONT_MONO};'>GPIO17 (TX2)→RX</span> · <span style='font-family:{FONT_MONO};'>57600 bps</span>",
-            "<b>Decoder:</b> Streaming <span style='font-family:{FONT_MONO};'>@SIK|</span> parser + IEEE 802.3 CRC-32 + schema check",
-            "<b>Hop 2 QoS Engine:</b> Per-<span style='font-family:{FONT_MONO};'>ugv_boot_id</span> SequenceTracker (PDR, PLR, Throughput, IAT/Jitter; OWD = NOT MEASURED)",
-            "<b>Watchdog:</b> <span style='font-family:{FONT_MONO};'>WAITING / CONNECTED / DEGRADED / DISCONNECTED</span>",
-            f"<b>USB Output:</b> <span style='font-family:{FONT_MONO};'>UAV_JSON:</span> stream at <span style='font-family:{FONT_MONO};'>115200 bps</span>",
+            "<b>ESP32 DevKit V1</b>",
+            "<b>RX-Only Endpoint</b>",
+            "(Wi-Fi &amp; BT OFF)",
+            "<b>SiK 433 MHz Air</b>",
+            "UART 57.6 kbps",
+            "<b>CRC-32 &amp; QoS</b>",
+            "PDR, PLR, Thr., IAT",
         ],
         icon_key="uav",
-        border_color=COLORS["uav"],
-        header_fill=COLORS["uav_bg"],
+        border_w=1.4,
     )
 
-    # Diagnostic / SANCHAR box at bottom right-center (120 px vertical clearance)
-    sanchar_box = make_card(
-        b,
-        600,
-        640,
-        940,
-        165,
-        "SANCHAR — Local Telemetry &amp; Link-Quality Analysis Suite (Ground Evaluation Tool)",
-        [
-            "<b>Academic Role:</b> Not an external cloud server — SANCHAR is a local web-based telemetry capture, archival, and dual-hop communication QoS evaluation instrument operating during field and laboratory experiments.",
-            f"<b>Capture Interface:</b> Monitors <b>one active USB-UART port at a time</b> (<span style='font-family:{FONT_MONO};'>115200 bps</span> — attached to either <b>UGV-01</b> or <b>UAV-01</b>); serial prefix auto-detection selects role (<span style='font-family:{FONT_MONO};'>UGV</span> / <span style='font-family:{FONT_MONO};'>UAV</span>).",
-            f"<b>Modules:</b> Raw spooler, CSV/SQLite store (<span style='font-family:{FONT_MONO};'>sik_telemetry.csv</span>), Dual-Hop QoS cross-check (Hop 1 WSN→UGV &amp; Hop 2 SiK UGV→UAV), Wi-Fi RSSI–PDR correlation, spatial map, and Matplotlib publication figure export.",
-        ],
-        icon_key="sanchar",
-        border_color=COLORS["border"],
-        fill_color=COLORS["surface_alt"],
-        header_fill=COLORS["header_bg"],
-        dashed=True,
-    )
-
-    # Legend box at bottom left
-    legend_box = b.add_vertex(
-        40,
-        640,
-        515,
-        165,
+    # Bottom-left Legend Box (clean separate text rows, no filler characters)
+    leg = b.add_vertex(
+        16,
+        408,
+        296,
+        140,
         value="",
-        style=f"rounded=1;arcSize=6;fillColor={COLORS['surface']};strokeColor={COLORS['border_light']};strokeWidth=1.2;",
+        style=f"rounded=0;fillColor=#FFFFFF;strokeColor={PALETTE['ink_secondary']};strokeWidth=1.1;",
     )
     b.add_vertex(
-        14,
         10,
-        487,
-        145,
-        value=(
-            f'<div style="font-family:{FONT_SANS};font-size:10.5px;line-height:1.48;color:{COLORS["ink"]};">'
-            '<b>Legend &amp; Link Specifications</b><br>'
-            '<b>Solid Line (Hop 1):</b> IEEE 802.11 b/g/n 2.4 GHz Wi-Fi UDP/IPv4 (376–431 B)<br>'
-            '<b>Solid Line (Hop 2):</b> 433.050–434.800 MHz FHSS/GFSK SiK Radio (64 kbps, 20 ch, 20 dBm, NETID=80, ECC=1, RTSCTS=0)<br>'
-            '<b>Dashed Line (Diagnostic Tap):</b> Mutually exclusive USB-UART 115200 bps (UGV <i>or</i> UAV-01 to SANCHAR Suite)'
-            '</div>'
-        ),
-        style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=top;whiteSpace=wrap;",
-        parent=legend_box,
+        6,
+        276,
+        22,
+        value=f'<span style="font-family:{FONT_SANS};font-size:12px;font-weight:700;color:{PALETTE["ink"]};">Link Legend</span>',
+        style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;",
+        parent=leg,
+    )
+    for row_y, thick, color, is_dash, ltxt in [
+        (36, 1.3, PALETTE["ink"], False, "<b>Hop 1:</b> 2.4 GHz Wi-Fi UDP (:5005)"),
+        (68, 2.3, PALETTE["ink"], False, "<b>Hop 2:</b> 433 MHz SiK (64 kbps FHSS)"),
+        (100, 1.4, PALETTE["ink_secondary"], True, "<b>USB-UART:</b> Single active tap (115.2 kbps)"),
+    ]:
+        b.add_hline(12, row_y + 12, 34, thickness=thick, color=color, dashed=is_dash, parent=leg)
+        b.add_vertex(
+            52,
+            row_y,
+            236,
+            24,
+            value=f'<span style="font-family:{FONT_SANS};font-size:11.8px;color:{PALETTE["ink"]};">{ltxt}</span>',
+            style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;",
+            parent=leg,
+        )
+
+    # Bottom-right SANCHAR Diagnostic Box
+    sanchar_box = make_ieee_box(
+        b,
+        338,
+        408,
+        406,
+        140,
+        "SANCHAR — Local Telemetry &amp; Link Analysis Tool",
+        [
+            "<b>Role:</b> Ground station software (<i>localhost</i>, not a cloud server) for telemetry capture, archival, and dual-hop QoS evaluation.",
+            "<b>Interface:</b> Monitors <b>one USB-UART port at a time</b> (115.2 kbps, connected to UGV-01 <b>or</b> UAV-01) with automatic role detection.",
+            "<b>Outputs:</b> CSV/SQLite session logs, PDR/PLR/Throughput, RSSI correlation.",
+        ],
+        icon_key="sanchar",
+        dashed=True,
+        border_w=1.3,
     )
 
-    # Hop 1 edges (Nodes -> UGV)
-    b.add_edge(n1, ugv_box, label="", exit_xy=(1, 0.5), entry_xy=(0, 0.28), color=COLORS["shm"], stroke_width=1.6)
+    # Hop 1 Links (3-line narrow label fits cleanly inside 108 px gap)
+    b.add_edge(n1, ugv_box, label="", exit_xy=(1, 0.5), entry_xy=(0, 0.25), stroke_width=1.3)
     b.add_edge(
         n2,
         ugv_box,
-        label="<b>Hop 1: 2.4 GHz Wi-Fi</b><br>UDP :5005 (1 Hz)<br>JSON v1 (376–431 B)",
+        label="<b>Hop 1</b><br>Wi-Fi UDP<br>603–664 B",
         exit_xy=(1, 0.5),
         entry_xy=(0, 0.5),
-        color=COLORS["stability"],
-        stroke_width=1.6,
-        font_size=9.5,
+        stroke_width=1.3,
+        font_size=11.5,
     )
-    b.add_edge(n3, ugv_box, label="", exit_xy=(1, 0.5), entry_xy=(0, 0.72), color=COLORS["victim"], stroke_width=1.6)
+    b.add_edge(n3, ugv_box, label="", exit_xy=(1, 0.5), entry_xy=(0, 0.75), stroke_width=1.3)
 
-    # Hop 2 edge (UGV -> UAV)
+    # Hop 2 Link (bold solid line)
     b.add_edge(
         ugv_box,
         uav_box,
-        label="<b>Hop 2: SiK Radio 433 MHz FHSS</b><br>64 kbps · 20 ch · 20 dBm · NETID=80<br>@SIK|&lt;CRC32&gt;|&lt;JSON&gt; (615–665 B)<br>Chunked TX: 120 B / 65 ms (700 ms min)",
+        label="<b>Hop 2:</b> SiK RF<br>593–696 B<br>(15 B hdr+CRC)",
         exit_xy=(1, 0.5),
         entry_xy=(0, 0.5),
-        color=COLORS["uav"],
-        stroke_width=2.0,
-        font_size=9.5,
+        stroke_width=2.3,
+        font_size=11.5,
     )
 
-    # Diagnostic USB edges (UGV / UAV -> SANCHAR)
+    # Mutually exclusive USB-UART diagnostic taps
     b.add_edge(
         ugv_box,
         sanchar_box,
-        label="<b>Option A: USB-UART</b><br>TELEMETRY_JSON: / SYSTEM_JSON:",
+        label="Option A: USB<br>(UGV Stream)",
         exit_xy=(0.5, 1),
-        entry_xy=(0.18, 0),
+        entry_xy=(0.22, 0),
         dashed=True,
-        color=COLORS["muted"],
+        color=PALETTE["ink_secondary"],
         stroke_width=1.4,
-        font_size=9.5,
+        font_size=11.5,
     )
     b.add_edge(
         uav_box,
         sanchar_box,
-        label="<b>Option B: USB-UART</b><br>UAV_JSON: (115200 bps)",
+        label="Option B: USB<br>(UAV Stream)",
         exit_xy=(0.5, 1),
-        entry_xy=(0.81, 0),
+        entry_xy=(0.85, 0),
         dashed=True,
-        color=COLORS["muted"],
+        color=PALETTE["ink_secondary"],
         stroke_width=1.4,
-        font_size=9.5,
+        font_size=11.5,
     )
 
     return b.to_xml()
 
 
 # ==============================================================================
-# FIGURE 3.2 — SYSTEM BLOCK DIAGRAM
+# FIGURE 3.2 — SYSTEM BLOCK DIAGRAM (760 x 830 px -> A4 portrait readable)
 # ==============================================================================
 def build_fig3_2() -> str:
-    b = DiagramBuilder(page_w=1800, page_h=920)
-    b.add_title(
-        40,
-        24,
-        1720,
-        "Fig. 3.2. End-to-End Functional Hardware–Software Block Diagram",
-        "Four-tier functional decomposition from WSN sensing nodes through UGV buffering/forwarding to the UAV-01 RX-only endpoint, "
-        "monitored locally by the SANCHAR Telemetry &amp; Link-Quality Analysis Suite.",
-    )
+    b = DiagramBuilder(page_w=760, page_h=830)
 
-    def make_tier(x: float, y: float, w: float, h: float, title: str, subtitle: str, icons: list[str], border: str, header_bg: str, dashed: bool = False) -> str:
-        dash_str = "dashed=1;dashPattern=6 4;" if dashed else ""
+    def tier_container(x: float, y: float, w: float, h: float, title: str, icons: list[str], dashed: bool = False) -> str:
+        dash_str = "dashed=1;dashPattern=5 4;" if dashed else ""
         t_id = b.add_vertex(
             x,
             y,
             w,
             h,
             value="",
-            style=f"rounded=1;arcSize=4;fillColor={COLORS['surface_alt']};strokeColor={border};strokeWidth=1.5;{dash_str}",
+            style=f"rounded=0;fillColor=#FFFFFF;strokeColor={PALETTE['ink']};strokeWidth=1.3;{dash_str}",
         )
         b.add_vertex(
             0,
             0,
             w,
-            52,
+            30,
             value="",
-            style=f"rounded=1;arcSize=4;fillColor={header_bg};strokeColor={border};strokeWidth=1.2;{dash_str}",
+            style=f"rounded=0;fillColor={PALETTE['tint']};strokeColor={PALETTE['ink']};strokeWidth=1;{dash_str}",
             parent=t_id,
         )
-        ix = 10
+        ix = 8
         for ik in icons:
-            b.add_icon(ix, 12, 26, ik, parent=t_id)
-            ix += 30
+            b.add_icon(ix, 5, 20, ik, parent=t_id)
+            ix += 24
         b.add_vertex(
             ix + 4,
-            6,
-            w - ix - 14,
-            40,
-            value=(
-                f'<div style="font-family:{FONT_SANS};text-align:left;">'
-                f'<span style="font-size:12px;font-weight:700;color:{COLORS["ink"]};">{title}</span><br>'
-                f'<span style="font-size:10px;color:{COLORS["muted"]};">{subtitle}</span>'
-                f"</div>"
-            ),
-            style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;",
+            3,
+            w - ix - 12,
+            24,
+            value=f'<span style="font-family:{FONT_SANS};font-size:13px;font-weight:700;color:{PALETTE["ink"]};">{title}</span>',
+            style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;",
             parent=t_id,
         )
         return t_id
 
-    def block(parent: str, x: float, y: float, w: float, h: float, title: str, detail: str, fill: str = "#FFFFFF", border: str = COLORS["border"]) -> str:
+    def sub_block(parent: str, x: float, y: float, w: float, h: float, title: str, detail: str) -> str:
         val = (
             f'<div style="font-family:{FONT_SANS};text-align:center;">'
-            f'<span style="font-size:10.5px;font-weight:700;color:{COLORS["ink"]};">{title}</span><br>'
-            f'<span style="font-size:9.5px;color:{COLORS["muted"]};">{detail}</span>'
+            f'<span style="font-size:12.5px;font-weight:700;color:{PALETTE["ink"]};">{title}</span><br>'
+            f'<span style="font-size:11.5px;color:{PALETTE["muted"]};">{detail}</span>'
             f"</div>"
         )
         return b.add_vertex(
@@ -661,549 +616,425 @@ def build_fig3_2() -> str:
             w,
             h,
             value=val,
-            style=f"rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor={fill};strokeColor={border};strokeWidth=1.2;",
+            style=f"rounded=0;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor={PALETTE['ink_secondary']};strokeWidth=1.1;",
             parent=parent,
         )
 
-    # Tier 1: WSN (x=40, w=320)
-    t1 = make_tier(40, 88, 320, 745, "Tier 1: WSN Sensor Nodes", "ESP32-WROOM-32 (Nodes 1–3)", ["node_1", "node_2", "node_3"], COLORS["shm"], COLORS["shm_bg"])
-    t1_acq = block(t1, 30, 82, 260, 108, "Sensor Acquisition &amp; Edge Decision", "SHM (strain/pressure/accel), STABILITY (rain/slope/soil), VICTIM (acoustic/vibration) + threshold score")
-    t1_gnss = block(t1, 30, 224, 260, 90, "Optional Node GNSS UART", "9600 bps NMEA/UBX fix when outdoor module attached (else fix_valid=false)")
-    t1_ser = block(t1, 30, 354, 260, 110, "JSON v1 Payload Serializer", "Adds node_id, boot_id, seq, tx_uptime_ms, wifi_rssi_dbm, time_sync_valid=false (376–431 B)")
-    t1_udp = block(t1, 30, 504, 260, 112, "Wi-Fi STA &amp; UDP Client", "Connects to SSID UGV_CLUSTER_01 (.11/.12/.13) · Transmits at 1 Hz to 192.168.11.1:5005")
-    b.add_edge(t1_acq, t1_ser, parent=t1, exit_xy=(1, 0.5), entry_xy=(1, 0.4), waypoints=[(304, 136), (304, 398)])
-    b.add_edge(t1_gnss, t1_ser, parent=t1, dashed=True, exit_xy=(0.5, 1), entry_xy=(0.5, 0))
-    b.add_edge(t1_ser, t1_udp, parent=t1, exit_xy=(0.5, 1), entry_xy=(0.5, 0))
+    # --- Tier 1: WSN Sensor Layer ---
+    t1 = tier_container(16, 14, 728, 128, "Tier 1 · WSN Sensor Layer (3× ESP32-WROOM-32 Nodes)", ["node_1", "node_2", "node_3"])
+    t1_a = sub_block(t1, 14, 42, 212, 72, "Sensor Acquisition &amp; Decision", "SHM, slope &amp; acoustic/vibration<br>with local threshold scoring")
+    t1_b = sub_block(t1, 258, 42, 212, 72, "JSON Telemetry Formatter", "Adds sequence ID, RSSI &amp; GNSS;<br>payload size: 603–664 B")
+    t1_c = sub_block(t1, 502, 42, 212, 72, "Wi-Fi STA &amp; UDP Client", "192.168.11.11–13 → Port 5005<br>(1 Hz, 631–692 B IPv4/UDP)")
+    b.add_edge(t1_a, t1_b, parent=t1, stroke_width=1.2)
+    b.add_edge(t1_b, t1_c, parent=t1, stroke_width=1.2)
 
-    # Tier 2: UGV (x=475, w=415 -> 115 px gap from Tier 1)
-    t2 = make_tier(475, 88, 415, 745, "Tier 2: UGV-01 Mobile Gateway", "ESP32-S3 + MicroSD + SiK 433 MHz Ground", ["ugv"], COLORS["ugv"], COLORS["ugv_bg"])
-    t2_ap = block(t2, 42, 78, 345, 82, "Wi-Fi SoftAP &amp; UDP Receiver", "192.168.11.1:5005 · Validates JSON &amp; updates Hop 1 SequenceTracker per node/boot_id")
-    t2_zone = block(t2, 42, 190, 162, 88, "Wi-Fi Zone Monitor", "Evaluates RSSI masks &amp; link health thresholds")
-    t2_ram = block(t2, 225, 190, 162, 88, "Latest-State RAM Buffer", "latestNodeStates[3] · FRESH / STALE retention")
-    t2_sd = block(t2, 42, 310, 162, 102, "FreeRTOS MicroSD Logger", "SPI async queue · 0 queue drops &amp; write errors", fill="#F8FAFC")
-    t2_gnss = block(t2, 42, 442, 162, 85, "UGV GNSS Auto-Baud", "Locks 4800–230400 bps · estimates tx_utc_ms")
-    t2_fwd = block(t2, 225, 310, 162, 102, "SiK Forwarder &amp; CRC-32", "Round-robin 700 ms · builds sik_node / sik_hb")
-    t2_poll = block(t2, 225, 442, 162, 85, "Non-Blocking ATI7 Poller", "Polls RF RSSI/Noise/SNR every 15 s + ATO exit")
-    t2_uart = block(t2, 42, 560, 345, 90, "Chunked UART1 TX &amp; SiK Ground Radio", "120 B every 65 ms (avoids 512 B XRAM overflow) · GPIO17 TX / GPIO18 RX · 57600 bps")
-    t2_usb = block(t2, 42, 672, 345, 56, "UGV USB-UART Diagnostic Emitter", "115200 bps · Emits TELEMETRY_JSON: &amp; SYSTEM_JSON:")
+    # --- Tier 2: UGV-01 Mobile Gateway ---
+    t2 = tier_container(16, 198, 728, 226, "Tier 2 · UGV-01 Mobile Gateway (ESP32-S3)", ["ugv"])
+    t2_ap = sub_block(t2, 14, 42, 326, 74, "Wi-Fi SoftAP &amp; UDP Receiver", "192.168.11.1:5005 · Hop 1 QoS &amp; RSSI Zone Monitor")
+    t2_ram = sub_block(t2, 388, 42, 326, 74, "Latest-State RAM Buffer", "Retains active/stale per-node state (round-robin queue)")
+    t2_sd = sub_block(t2, 14, 138, 326, 74, "Async MicroSD Logger &amp; UGV GNSS", "Non-blocking SPI storage + GNSS UTC estimation")
+    t2_sik = sub_block(t2, 388, 138, 326, 74, "CRC-32 Framing &amp; Paced 433 MHz SiK TX", "593–696 B frame in 120 B/65 ms chunks + 15 s RF poll")
+    b.add_edge(t2_ap, t2_ram, parent=t2, stroke_width=1.2)
+    b.add_edge(t2_ram, t2_sd, parent=t2, exit_xy=(0.25, 1), entry_xy=(0.8, 0), stroke_width=1.2)
+    b.add_edge(t2_ram, t2_sik, parent=t2, exit_xy=(0.75, 1), entry_xy=(0.75, 0), stroke_width=1.2)
 
-    b.add_edge(t2_ap, t2_zone, parent=t2, exit_xy=(0.25, 1), entry_xy=(0.5, 0))
-    b.add_edge(t2_ap, t2_ram, parent=t2, exit_xy=(0.75, 1), entry_xy=(0.5, 0))
-    b.add_edge(t2_ram, t2_sd, parent=t2, exit_xy=(0.25, 1), entry_xy=(0.75, 0))
-    b.add_edge(t2_ram, t2_fwd, parent=t2, exit_xy=(0.5, 1), entry_xy=(0.5, 0))
-    b.add_edge(t2_gnss, t2_fwd, parent=t2, dashed=True, exit_xy=(1, 0.3), entry_xy=(0, 0.7))
-    b.add_edge(t2_poll, t2_fwd, parent=t2, exit_xy=(0.5, 0), entry_xy=(0.5, 1))
-    b.add_edge(t2_fwd, t2_uart, parent=t2, exit_xy=(1, 0.5), entry_xy=(1, 0.5), waypoints=[(399, 361), (399, 605)])
-    b.add_edge(t2_sd, t2_usb, parent=t2, dashed=True, exit_xy=(0, 0.5), entry_xy=(0, 0.5), waypoints=[(20, 361), (20, 700)])
+    # --- Tier 3: UAV-01 Endpoint ---
+    t3 = tier_container(16, 480, 728, 128, "Tier 3 · UAV-01 Aerial Receiver Endpoint (ESP32 DevKit V1 · RX-Only, Wi-Fi/BT OFF)", ["uav"])
+    t3_a = sub_block(t3, 14, 42, 212, 72, "433 MHz Air Radio &amp; UART RX", "Holybro SiK Air (57.6 kbps)<br>4 KB stream receive buffer")
+    t3_b = sub_block(t3, 258, 42, 212, 72, "Frame Resync &amp; CRC-32 Check", "Detects @SIK| framing, CRC-32<br>&amp; JSON schema integrity")
+    t3_c = sub_block(t3, 502, 42, 212, 72, "Hop 2 QoS &amp; Serial Emitter", "PDR, PLR, Throughput, IAT<br>(OWD N/A) → 115.2 kbps USB")
+    b.add_edge(t3_a, t3_b, parent=t3, stroke_width=1.2)
+    b.add_edge(t3_b, t3_c, parent=t3, stroke_width=1.2)
 
-    # Tier 3: UAV-01 (x=1005, w=340 -> 115 px gap from Tier 2)
-    t3 = make_tier(1005, 88, 340, 745, "Tier 3: UAV-01 Endpoint", "ESP32 DevKit V1 (RX-Only · Wi-Fi/BT OFF)", ["uav"], COLORS["uav"], COLORS["uav_bg"])
-    t3_rf = block(t3, 25, 78, 290, 92, "SiK 433 MHz Air Radio &amp; UART2 RX", "Auto-detects RX on GPIO16 (RX2) or GPIO18 · 57600 bps · 4096 B RX stream buffer")
-    t3_parse = block(t3, 25, 204, 290, 92, "Streaming Parser &amp; @SIK| Resync", "Detects @SIK| sentinel, line overflow, and framing_errors on lost newlines")
-    t3_crc = block(t3, 25, 330, 290, 92, "IEEE 802.3 CRC-32 &amp; Schema Validator", "Verifies 8-hex CRC-32 and JSON payload fields; increments crc / json / schema errors")
-    t3_qos = block(t3, 25, 456, 290, 118, "Hop 2 QoS &amp; Link State Watchdog", "Isolated per ugv_boot_id · Computes PDR, PLR, Throughput (bps), IAT/Jitter · OWD = NOT MEASURED")
-    t3_usb = block(t3, 25, 610, 290, 118, "UAV USB-UART Telemetry Emitter", "115200 bps · Emits UAV_JSON: (uav_ready, sik_rx, uav_status every 2 s) + relayed node states")
-    b.add_edge(t3_rf, t3_parse, parent=t3)
-    b.add_edge(t3_parse, t3_crc, parent=t3)
-    b.add_edge(t3_crc, t3_qos, parent=t3)
-    b.add_edge(t3_qos, t3_usb, parent=t3)
+    # --- Tier 4: SANCHAR Suite ---
+    t4 = tier_container(16, 668, 728, 144, "Tier 4 · SANCHAR: Local Telemetry &amp; Link-Quality Analysis Tool (Host PC)", ["sanchar"], dashed=True)
+    t4_a = sub_block(t4, 14, 42, 212, 82, "Single-Port Serial Capture", "Reads UGV-01 OR UAV-01 USB<br>stream (auto-detects role)")
+    t4_b = sub_block(t4, 258, 42, 212, 82, "CSV &amp; SQLite Archival Store", "Persists raw streams, node CSVs<br>&amp; SiK logs for auditability")
+    t4_c = sub_block(t4, 502, 42, 212, 82, "QoS Analytics &amp; Export UI", "Live link health, RSSI–PDR<br>correlation &amp; IEEE plot export")
+    b.add_edge(t4_a, t4_b, parent=t4, stroke_width=1.2)
+    b.add_edge(t4_b, t4_c, parent=t4, stroke_width=1.2)
 
-    # Tier 4: SANCHAR (x=1460, w=315 -> 115 px gap from Tier 3)
-    t4 = make_tier(1460, 88, 315, 745, "Tier 4: SANCHAR Suite", "Local Telemetry &amp; QoS Evaluation Tool", ["sanchar"], COLORS["border"], COLORS["header_bg"], dashed=True)
-    t4_tap = block(t4, 25, 78, 265, 92, "Single-Port USB-UART Tap", "Selects UGV (COM31) OR UAV (COM35) at 115200 bps · Auto-detects device role")
-    t4_store = block(t4, 25, 204, 265, 108, "Raw Spooler, CSV &amp; SQLite Store", "Writes raw spool, node CSVs, sik_telemetry.csv, and session index in SQLite")
-    t4_ana = block(t4, 25, 346, 265, 118, "Dual-Hop QoS &amp; Statistical Engine", "summarize(), summarize_sik(), cross-check QoS, Wi-Fi RSSI–PDR correlation (r, ρ, R²)")
-    t4_ui = block(t4, 25, 498, 265, 108, "Web Monitoring &amp; Inspection UI", "Real-time topology, Hop 1 &amp; Hop 2 charts, link health timelines (SSE live stream)")
-    t4_exp = block(t4, 25, 638, 265, 90, "Academic Figure Studio Export", "Matplotlib PDF (FontType 42), 600 DPI PNG, SVG, EPS, CSV &amp; LaTeX snippets")
-    b.add_edge(t4_tap, t4_store, parent=t4)
-    b.add_edge(t4_store, t4_ana, parent=t4)
-    b.add_edge(t4_ana, t4_ui, parent=t4)
-    b.add_edge(t4_ui, t4_exp, parent=t4)
-
-    # Inter-tier links (clean orthogonal routes in wide 115 px gutters)
+    # Inter-tier links
     b.add_edge(
-        t1_udp,
-        t2_ap,
-        label="<b>Hop 1</b><br>802.11 UDP<br>:5005",
-        exit_xy=(1, 0.5),
-        entry_xy=(0, 0.5),
-        waypoints=[(418, 648), (418, 207)],
-        color=COLORS["shm"],
-        stroke_width=1.8,
-        font_size=9.5,
-    )
-    b.add_edge(
-        t2_uart,
-        t3_rf,
-        label="<b>Hop 2</b><br>433 MHz<br>SiK RF",
-        exit_xy=(1, 0.5),
-        entry_xy=(0, 0.5),
-        waypoints=[(948, 693), (948, 212)],
-        color=COLORS["uav"],
-        stroke_width=2.0,
-        font_size=9.5,
-    )
-    b.add_edge(
-        t3_usb,
-        t4_tap,
-        label="<b>USB-UART</b><br>(Option B)",
-        exit_xy=(1, 0.5),
-        entry_xy=(0, 0.7),
-        waypoints=[(1390, 757), (1390, 230)],
-        dashed=True,
-        color=COLORS["muted"],
-        stroke_width=1.5,
-        font_size=9.5,
-    )
-    b.add_edge(
-        t2_usb,
-        t4_tap,
-        label="<b>USB-UART (Option A: UGV Diagnostic Tap, 115200 bps)</b>",
+        t1,
+        t2,
+        label="<b>Hop 1:</b> IEEE 802.11 b/g/n (2.4 GHz) · UDP/IPv4 · 603–664 B JSON (631–692 B UDP/IP)",
         exit_xy=(0.5, 1),
-        entry_xy=(0, 0.32),
-        waypoints=[(690, 875), (1418, 875), (1418, 195)],
-        dashed=True,
-        color=COLORS["muted"],
+        entry_xy=(0.5, 0),
         stroke_width=1.4,
-        font_size=9.5,
+        font_size=11.5,
+    )
+    b.add_edge(
+        t2,
+        t3,
+        label="<b>Hop 2:</b> 433 MHz FHSS/GFSK SiK Radio · 64 kbps · 593–696 B Frame (5–6 chunks @ 120 B)",
+        exit_xy=(0.5, 1),
+        entry_xy=(0.5, 0),
+        stroke_width=2.3,
+        font_size=11.5,
+    )
+    b.add_edge(
+        t3,
+        t4,
+        label="<b>Diagnostic Tap:</b> Single-Port USB-UART (115.2 kbps) — Connected to UGV-01 <b>or</b> UAV-01",
+        exit_xy=(0.5, 1),
+        entry_xy=(0.5, 0),
+        dashed=True,
+        color=PALETTE["ink_secondary"],
+        stroke_width=1.4,
+        font_size=11.5,
     )
 
     return b.to_xml()
 
 
 # ==============================================================================
-# FIGURE 3.3 — END-TO-END FLOWCHART
+# FIGURE 3.3 — DISTILLED OPERATIONAL FLOWCHART (760 x 960 px -> A4 portrait)
 # ==============================================================================
 def build_fig3_3() -> str:
-    b = DiagramBuilder(page_w=1660, page_h=1090)
-    b.add_title(
-        40,
-        24,
-        1580,
-        "Fig. 3.3. End-to-End Multi-Hop Telemetry Acquisition, SiK Relay, and SANCHAR Processing Flowchart",
-        "Deterministic execution across WSN sensor transmission, non-blocking UGV buffering/chunked forwarding, "
-        "UAV-01 CRC-32 verification, and local SANCHAR QoS evaluation.",
-    )
+    b = DiagramBuilder(page_w=760, page_h=1005)
 
-    def make_lane(x: float, y: float, w: float, h: float, title: str, icons: list[str], border: str, header_bg: str) -> str:
-        lane = b.add_vertex(
-            x,
+    def stage_band(y: float, h: float, title: str, icons: list[str], dashed: bool = False) -> str:
+        dash_str = "dashed=1;dashPattern=5 4;" if dashed else ""
+        s_id = b.add_vertex(
+            16,
             y,
-            w,
+            728,
             h,
             value="",
-            style=f"rounded=1;arcSize=3;fillColor={COLORS['surface_alt']};strokeColor={border};strokeWidth=1.4;",
+            style=f"rounded=0;fillColor=#FFFFFF;strokeColor={PALETTE['ink']};strokeWidth=1.2;{dash_str}",
         )
         b.add_vertex(
             0,
             0,
-            w,
-            42,
+            728,
+            28,
             value="",
-            style=f"rounded=1;arcSize=3;fillColor={header_bg};strokeColor={border};strokeWidth=1.2;",
-            parent=lane,
+            style=f"rounded=0;fillColor={PALETTE['tint']};strokeColor={PALETTE['ink']};strokeWidth=1;{dash_str}",
+            parent=s_id,
         )
-        ix = 10
+        ix = 8
         for ik in icons:
-            b.add_icon(ix, 9, 24, ik, parent=lane)
-            ix += 28
+            b.add_icon(ix, 4, 20, ik, parent=s_id)
+            ix += 24
         b.add_vertex(
             ix + 4,
-            5,
-            w - ix - 12,
-            32,
-            value=f'<span style="font-family:{FONT_SANS};font-size:11.5px;font-weight:700;color:{COLORS["ink"]};">{title}</span>',
+            2,
+            728 - ix - 12,
+            24,
+            value=f'<span style="font-family:{FONT_SANS};font-size:13px;font-weight:700;color:{PALETTE["ink"]};">{title}</span>',
             style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;",
-            parent=lane,
+            parent=s_id,
         )
-        return lane
+        return s_id
 
-    def fc_term(parent: str, x: float, y: float, w: float, h: float, text: str, fill: str = "#F1F5F9") -> str:
+    def fc_term(x: float, y: float, w: float, h: float, text: str) -> str:
         return b.add_vertex(
             x,
             y,
             w,
             h,
-            value=f'<span style="font-family:{FONT_SANS};font-size:10.5px;font-weight:700;color:{COLORS["ink"]};">{text}</span>',
-            style=f"ellipse;whiteSpace=wrap;html=1;fillColor={fill};strokeColor={COLORS['border']};strokeWidth=1.3;",
-            parent=parent,
+            value=f'<span style="font-family:{FONT_SANS};font-size:12px;font-weight:700;color:{PALETTE["ink"]};">{text}</span>',
+            style=f"ellipse;whiteSpace=wrap;html=1;fillColor={PALETTE['tint']};strokeColor={PALETTE['ink']};strokeWidth=1.3;",
         )
 
-    def fc_proc(parent: str, x: float, y: float, w: float, h: float, text: str, fill: str = "#FFFFFF") -> str:
+    def fc_proc(x: float, y: float, w: float, h: float, text: str) -> str:
         return b.add_vertex(
             x,
             y,
             w,
             h,
-            value=f'<div style="font-family:{FONT_SANS};font-size:10px;line-height:1.3;color:{COLORS["ink"]};">{text}</div>',
-            style=f"rounded=1;arcSize=6;whiteSpace=wrap;html=1;fillColor={fill};strokeColor={COLORS['border']};strokeWidth=1.2;",
-            parent=parent,
+            value=f'<div style="font-family:{FONT_SANS};font-size:12px;line-height:1.3;color:{PALETTE["ink"]};">{text}</div>',
+            style=f"rounded=0;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor={PALETTE['ink']};strokeWidth=1.2;",
         )
 
-    def fc_dec(parent: str, x: float, y: float, w: float, h: float, text: str) -> str:
+    def fc_dec(x: float, y: float, w: float, h: float, text: str) -> str:
         return b.add_vertex(
             x,
             y,
             w,
             h,
-            value=f'<span style="font-family:{FONT_SANS};font-size:9.8px;font-weight:700;color:{COLORS["ink"]};">{text}</span>',
-            style=f"rhombus;whiteSpace=wrap;html=1;fillColor=#FFFBEB;strokeColor={COLORS['border']};strokeWidth=1.2;",
-            parent=parent,
+            value=f'<span style="font-family:{FONT_SANS};font-size:12px;font-weight:700;color:{PALETTE["ink"]};">{text}</span>',
+            style=f"rhombus;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor={PALETTE['ink']};strokeWidth=1.3;",
         )
 
-    def fc_db(parent: str, x: float, y: float, w: float, h: float, text: str) -> str:
+    def fc_db(x: float, y: float, w: float, h: float, text: str) -> str:
         return b.add_vertex(
             x,
             y,
             w,
             h,
-            value=f'<div style="font-family:{FONT_SANS};font-size:10px;line-height:1.25;color:{COLORS["ink"]};">{text}</div>',
-            style=f"shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;size=10;fillColor=#F8FAFC;strokeColor={COLORS['border']};strokeWidth=1.2;",
-            parent=parent,
+            value=f'<div style="font-family:{FONT_SANS};font-size:12px;line-height:1.25;color:{PALETTE["ink"]};">{text}</div>',
+            style=f"shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;size=10;fillColor={PALETTE['tint']};strokeColor={PALETTE['ink']};strokeWidth=1.2;",
         )
 
-    # 3 Lanes with wide 95 px cross-lane gutters
-    l1 = make_lane(40, 88, 385, 960, "Lane 1: WSN Sensor Node (ESP32-WROOM-32)", ["node_1", "node_2", "node_3"], COLORS["shm"], COLORS["shm_bg"])
-    l2 = make_lane(520, 88, 530, 960, "Lane 2: UGV Mobile Gateway (ESP32-S3)", ["ugv"], COLORS["ugv"], COLORS["ugv_bg"])
-    l3 = make_lane(1145, 88, 475, 960, "Lane 3: UAV-01 (RX-Only) &amp; SANCHAR Suite", ["uav", "sanchar"], COLORS["uav"], COLORS["uav_bg"])
+    # Background stage frames with generous 42-46 px white inter-stage gaps
+    stage_band(14, 240, "Stage I · WSN Sensor Acquisition &amp; Wi-Fi UDP Transmission (1 Hz)", ["node_1", "node_2", "node_3"])
+    stage_band(296, 294, "Stage II · UGV-01 Buffering, MicroSD Logging &amp; Paced 433 MHz Relay", ["ugv"])
+    stage_band(638, 352, "Stage III · UAV-01 Verification (RX-Only) &amp; SANCHAR QoS Evaluation", ["uav", "sanchar"], dashed=True)
 
-    # --- Lane 1 Nodes ---
-    l1_start = fc_term(l1, 118, 62, 165, 44, "START / BOOT NODE")
-    l1_init = fc_proc(l1, 75, 134, 250, 66, "<b>Init Peripherals &amp; Wi-Fi STA</b><br>Generate boot_id, bind UDP :4210–4212,<br>connect SSID UGV_CLUSTER_01")
-    l1_conn = fc_dec(l1, 110, 232, 180, 74, "Wi-Fi Connected?")
-    l1_reconn = fc_proc(l1, 75, 340, 250, 52, "<b>Reconnect Backoff</b><br>Increment disconnect_count, retry 5 s", fill=COLORS["alert_bg"])
-    l1_samp = fc_proc(l1, 75, 428, 250, 68, "<b>Sample Sensors &amp; Edge Decision</b><br>Read features (SHM/STAB/VICTIM),<br>assign decision class &amp; score")
-    l1_json = fc_proc(l1, 75, 530, 250, 66, "<b>Serialize JSON v1 Packet</b><br>seq++, tx_uptime_ms, wifi_rssi_dbm,<br>time_sync_valid=false (376–431 B)")
-    l1_tx = fc_proc(l1, 75, 632, 250, 64, "<b>Transmit UDP Datagrams</b><br>Send to 192.168.11.1:5005<br>Update tx_ok / tx_fail counters", fill=COLORS["ok_bg"])
-    l1_wait = fc_term(l1, 90, 732, 220, 50, "WAIT 1000 ms (1 Hz Loop)")
+    # --- Stage I Nodes ---
+    s1_start = fc_term(32, 62, 74, 46, "START")
+    s1_init = fc_proc(128, 54, 140, 62, "<b>Init Wi-Fi STA</b><br>Static IP (.11–.13)<br>&amp; UDP Socket")
+    s1_chk = fc_dec(318, 48, 120, 74, "Wi-Fi\nConnected?")
+    s1_wait = fc_proc(298, 158, 160, 56, "<b>Reconnect Backoff</b><br>Wait 5 s &amp; retry")
+    s1_samp = fc_proc(488, 52, 236, 66, "<b>Acquire Sensors &amp; Format JSON</b><br>Edge decision + seq + RSSI<br>(603–664 B payload)")
+    s1_tx = fc_proc(488, 154, 236, 60, "<b>Transmit UDP Packet (1 Hz)</b><br>Send to 192.168.11.1:5005")
 
-    b.add_edge(l1_start, l1_init, parent=l1)
-    b.add_edge(l1_init, l1_conn, parent=l1)
-    b.add_edge(l1_conn, l1_reconn, label="No", parent=l1)
-    b.add_edge(l1_reconn, l1_conn, label="Retry", parent=l1, exit_xy=(0, 0.5), entry_xy=(0, 0.4), waypoints=[(44, 366), (44, 262)])
-    b.add_edge(l1_conn, l1_samp, label="Yes", parent=l1, exit_xy=(1, 0.5), entry_xy=(1, 0.5), waypoints=[(354, 269), (354, 462)])
-    b.add_edge(l1_samp, l1_json, parent=l1)
-    b.add_edge(l1_json, l1_tx, parent=l1)
-    b.add_edge(l1_tx, l1_wait, parent=l1)
-    b.add_edge(l1_wait, l1_conn, label="Next<br>Cycle", parent=l1, exit_xy=(0, 0.5), entry_xy=(0, 0.7), waypoints=[(20, 757), (20, 284)])
+    b.add_edge(s1_start, s1_init, stroke_width=1.2)
+    b.add_edge(s1_init, s1_chk, stroke_width=1.2)
+    b.add_edge(s1_chk, s1_wait, label="No", stroke_width=1.2, font_size=11.5)
+    b.add_edge(s1_wait, s1_chk, label="Retry", exit_xy=(0, 0.5), entry_xy=(0, 0.78), waypoints=[(288, 186), (288, 102)], stroke_width=1.2, font_size=11.5)
+    b.add_edge(s1_chk, s1_samp, label="Yes", stroke_width=1.2, font_size=11.5)
+    b.add_edge(s1_samp, s1_tx, stroke_width=1.2)
 
-    # --- Lane 2 UGV ---
-    l2_start = fc_term(l2, 170, 62, 190, 44, "START UGV-01 LOOP")
-    l2_init = fc_proc(l2, 105, 132, 320, 66, "<b>Init SoftAP, MicroSD Queue &amp; UART1</b><br>AP 192.168.11.1:5005, FreeRTOS SD task,<br>SiK UART1 57600 bps (TX17/RX18)")
-    l2_rx_chk = fc_dec(l2, 165, 224, 200, 72, "UDP Packet<br>Arrived (:5005)?")
-    l2_rx_proc = fc_proc(l2, 22, 326, 232, 86, "<b>Parse &amp; Update State</b><br>Update Hop 1 SequenceTracker,<br>Zone Monitor &amp; latestNodeStates[i]<br>Emit TELEMETRY_JSON: (115200 bps)", fill=COLORS["ok_bg"])
-    l2_sd = fc_db(l2, 50, 442, 175, 58, "<b>MicroSD Queue</b><br>Async SPI Write")
-    l2_ati_chk = fc_dec(l2, 292, 328, 195, 76, "15 s ATI7 Poll<br>Timer Due?")
-    l2_ati = fc_proc(l2, 278, 434, 224, 68, "<b>Non-Blocking ATI7 Poll</b><br>Query RF RSSI/Noise/SNR via<br>state machine &amp; exit with ATO")
-    l2_tx_chk = fc_dec(l2, 160, 538, 210, 74, "SiK TX Idle &amp;<br>&gt;=700 ms Elapsed?")
-    l2_sel = fc_proc(l2, 100, 644, 330, 68, "<b>Select Frame (Round-Robin / Keep-Alive)</b><br>If pending node update: build sik_node (615–665 B)<br>Else if &gt;=2 s idle / &gt;=5 s forced: build sik_hb (~260 B)")
-    l2_crc = fc_proc(l2, 100, 742, 330, 64, "<b>Wrap IEEE 802.3 CRC-32 Frame</b><br>Compute 8-hex CRC over JSON payload;<br>format @SIK|&lt;CRC32_8HEX&gt;|&lt;JSON&gt;\\n")
-    l2_chunk = fc_proc(l2, 100, 838, 330, 78, "<b>Chunked Non-Blocking UART1 TX</b><br>Drain 120 B every 65 ms via availableForWrite()<br>to prevent 512 B HM-TRP XRAM overflow", fill=COLORS["uav_bg"])
+    # --- Stage II UGV-01 ---
+    s2_rx = fc_proc(468, 338, 256, 66, "<b>Receive UDP &amp; Update RAM</b><br>Update Hop 1 QoS, Zone state,<br>and latest per-node buffer")
+    s2_sd = fc_db(48, 334, 176, 74, "<b>MicroSD Storage</b><br>Async SPI Write")
+    s2_tmr = fc_dec(516, 434, 160, 74, "Relay Interval\n>= 700 ms?")
+    s2_frm = fc_proc(240, 440, 212, 62, "<b>Build Relay / Heartbeat</b><br>Wrap IEEE 802.3 CRC-32<br>(593–696 B wire frame)")
+    s2_sik = fc_proc(206, 520, 280, 56, "<b>Transmit Paced UART Chunks</b><br>Drain 120 B / 65 ms → 433 MHz SiK")
 
-    b.add_edge(l2_start, l2_init, parent=l2)
-    b.add_edge(l2_init, l2_rx_chk, parent=l2)
-    b.add_edge(l2_rx_chk, l2_rx_proc, label="Yes", parent=l2, exit_xy=(0, 0.5), entry_xy=(0.5, 0))
-    b.add_edge(l2_rx_proc, l2_sd, parent=l2)
-    b.add_edge(l2_rx_chk, l2_ati_chk, label="No / Done", parent=l2, exit_xy=(1, 0.5), entry_xy=(0.5, 0))
-    b.add_edge(l2_sd, l2_tx_chk, parent=l2, exit_xy=(0.5, 1), entry_xy=(0, 0.5))
-    b.add_edge(l2_ati_chk, l2_ati, label="Yes", parent=l2)
-    b.add_edge(l2_ati, l2_tx_chk, parent=l2, exit_xy=(0.5, 1), entry_xy=(1, 0.5))
-    b.add_edge(l2_ati_chk, l2_tx_chk, label="No", parent=l2, exit_xy=(0, 0.5), entry_xy=(0.5, 0))
-    b.add_edge(l2_tx_chk, l2_sel, label="Yes", parent=l2)
-    b.add_edge(l2_tx_chk, l2_rx_chk, label="Wait", parent=l2, dashed=True, exit_xy=(1, 0.3), entry_xy=(1, 0.25), waypoints=[(512, 560), (512, 242)])
-    b.add_edge(l2_sel, l2_crc, parent=l2)
-    b.add_edge(l2_crc, l2_chunk, parent=l2)
+    b.add_edge(s1_tx, s2_rx, label="Hop 1 (Wi-Fi)", exit_xy=(0.5, 1), entry_xy=(0.54, 0), stroke_width=1.4, font_size=11.5)
+    b.add_edge(s2_rx, s2_sd, label="Async Enqueue", exit_xy=(0, 0.5), entry_xy=(1, 0.5), stroke_width=1.2, font_size=11.5)
+    b.add_edge(s2_rx, s2_tmr, stroke_width=1.2)
+    b.add_edge(s2_tmr, s2_rx, label="No", exit_xy=(1, 0.5), entry_xy=(1, 0.5), waypoints=[(732, 471), (732, 371)], dashed=True, stroke_width=1.2, font_size=11.5)
+    b.add_edge(s2_tmr, s2_frm, label="Yes", exit_xy=(0, 0.5), entry_xy=(1, 0.5), stroke_width=1.2, font_size=11.5)
+    b.add_edge(s2_frm, s2_sik, stroke_width=1.2)
 
-    # --- Lane 3 UAV + SANCHAR ---
-    l3_init = fc_term(l3, 108, 62, 260, 50, "UAV-01 INIT (RX-Only, Wi-Fi/BT OFF)")
-    l3_uart = fc_proc(l3, 68, 140, 340, 62, "<b>Read SiK UART2 Byte Stream</b><br>57600 bps (RX GPIO16/18), 4096 B buffer;<br>scan for @SIK| ... \\n frame sentinel")
-    l3_frm = fc_dec(l3, 133, 232, 210, 72, "Framing /<br>Overflow Error?")
-    l3_frm_err = fc_proc(l3, 30, 338, 175, 56, "<b>Framing Error</b><br>framing_errors++ &amp; resync", fill=COLORS["alert_bg"])
-    l3_crc_chk = fc_dec(l3, 250, 330, 190, 74, "CRC-32 &amp;<br>Schema Valid?")
-    l3_crc_err = fc_proc(l3, 252, 434, 186, 56, "<b>Invalid Frame</b><br>crc/json_errors++ &amp; discard", fill=COLORS["alert_bg"])
-    l3_qos = fc_proc(l3, 58, 524, 360, 90, "<b>Update Hop 2 QoS &amp; Link Watchdog</b><br>Track SequenceTracker per ugv_boot_id; compute PDR, PLR,<br>Throughput, IAT/Jitter; set OWD = NOT MEASURED;<br>status: CONNECTED (&lt;3s) / DEGRADED (3–6s) / DISCONN (&ge;6s)", fill=COLORS["ok_bg"])
-    l3_emit = fc_proc(l3, 58, 648, 360, 66, "<b>Emit UAV_JSON: over USB-UART (115200 bps)</b><br>Stream sik_rx, decoded node summary &amp; uav_status (2 s)")
-    l3_sanchar = fc_proc(l3, 58, 752, 360, 96, "<b>SANCHAR Local Telemetry &amp; Analysis Suite</b><br>Capture single USB port (UGV <i>or</i> UAV), store raw spool +<br>CSV/SQLite, compute Hop 1 &amp; Hop 2 QoS, RSSI–PDR correlation,<br>and export IEEE-grade figures (PDF/PNG/SVG)", fill=COLORS["surface"])
-    l3_db = fc_db(l3, 148, 878, 180, 58, "<b>CSV &amp; SQLite Archive</b><br>sik_telemetry.csv")
+    # --- Stage III UAV-01 & SANCHAR ---
+    s3_rx = fc_proc(196, 682, 300, 62, "<b>Receive SiK Stream (UAV-01 RX-Only)</b><br>Read UART2 (57.6 kbps), detect @SIK| frame")
+    s3_chk = fc_dec(256, 774, 180, 74, "Framing &amp;\nCRC-32 Valid?")
+    s3_err = fc_proc(506, 782, 206, 58, "<b>Discard Invalid Frame</b><br>Increment framing / CRC error")
+    s3_qos = fc_proc(34, 886, 240, 72, "<b>Compute Hop 2 QoS</b><br>PDR, PLR, Throughput, IAT<br>Link state (OWD N/A)")
+    s3_usb = fc_proc(304, 886, 198, 72, "<b>USB-UART Serial Stream</b><br>Emit JSON (115.2 kbps)<br>from UGV or UAV")
+    s3_san = fc_db(534, 882, 192, 80, "<b>SANCHAR Tool</b><br>Archive CSV/SQLite<br>&amp; Analyze QoS")
 
-    b.add_edge(l3_init, l3_uart, parent=l3)
-    b.add_edge(l3_uart, l3_frm, parent=l3)
-    b.add_edge(l3_frm, l3_frm_err, label="Yes", parent=l3, exit_xy=(0, 0.5), entry_xy=(0.5, 0))
-    b.add_edge(l3_frm_err, l3_uart, parent=l3, exit_xy=(0, 0.5), entry_xy=(0, 0.5), waypoints=[(16, 366), (16, 171)])
-    b.add_edge(l3_frm, l3_crc_chk, label="No", parent=l3, exit_xy=(1, 0.5), entry_xy=(0.5, 0))
-    b.add_edge(l3_crc_chk, l3_crc_err, label="No", parent=l3)
-    b.add_edge(l3_crc_err, l3_uart, parent=l3, exit_xy=(1, 0.5), entry_xy=(1, 0.5), waypoints=[(454, 462), (454, 171)])
-    b.add_edge(l3_crc_chk, l3_qos, label="Yes", parent=l3, exit_xy=(0, 0.5), entry_xy=(0.5, 0), waypoints=[(228, 367), (228, 495), (238, 495)])
-    b.add_edge(l3_qos, l3_emit, parent=l3)
-    b.add_edge(l3_emit, l3_sanchar, label="USB-UART Tap", parent=l3, dashed=True)
-    b.add_edge(l3_sanchar, l3_db, parent=l3)
-
-    # Cross-lane links (Air interfaces in wide 95 px gutters)
-    b.add_edge(
-        l1_tx,
-        l2_rx_chk,
-        label="<b>2.4 GHz Wi-Fi</b><br>UDP :5005",
-        exit_xy=(1, 0.5),
-        entry_xy=(0, 0.5),
-        waypoints=[(472, 752), (472, 348)],
-        color=COLORS["shm"],
-        stroke_width=1.8,
-        font_size=9.5,
-    )
-    b.add_edge(
-        l2_chunk,
-        l3_uart,
-        label="<b>433 MHz SiK RF</b><br>@SIK| Frame",
-        exit_xy=(1, 0.5),
-        entry_xy=(0, 0.5),
-        waypoints=[(1098, 965), (1098, 259)],
-        color=COLORS["uav"],
-        stroke_width=2.0,
-        font_size=9.5,
-    )
+    b.add_edge(s2_sik, s3_rx, label="Hop 2 (433 MHz SiK)", exit_xy=(0.5, 1), entry_xy=(0.5, 0), label_offset=(0, -14), stroke_width=2.3, font_size=11.5)
+    b.add_edge(s3_rx, s3_chk, stroke_width=1.2)
+    b.add_edge(s3_chk, s3_err, label="No", exit_xy=(1, 0.5), entry_xy=(0, 0.5), stroke_width=1.2, font_size=11.5)
+    b.add_edge(s3_err, s3_rx, label="Resync", exit_xy=(0.5, 0), entry_xy=(1, 0.5), waypoints=[(609, 713)], stroke_width=1.2, font_size=11.5)
+    b.add_edge(s3_chk, s3_qos, label="Yes", exit_xy=(0, 0.5), entry_xy=(0.5, 0), waypoints=[(154, 811)], stroke_width=1.2, font_size=11.5)
+    b.add_edge(s3_qos, s3_usb, stroke_width=1.2)
+    b.add_edge(s3_usb, s3_san, dashed=True, stroke_width=1.4)
 
     return b.to_xml()
 
 
 # ==============================================================================
-# FIGURE 3.4 — PACKET & FRAME SPECIFICATION
+# FIGURE 3.4 — PROTOCOL ENCAPSULATION & MEASURED BYTE BUDGET (760 x 960 px)
 # ==============================================================================
 def build_fig3_4() -> str:
-    b = DiagramBuilder(page_w=1480, page_h=1050)
-    b.add_title(
-        40,
-        24,
-        1400,
-        "Fig. 3.4. Protocol Encapsulation, Over-the-Air Frame Layout, and Telemetry Field Specification",
-        "Exact packet formats verified across WSN, UGV-01, UAV-01 firmwares and SANCHAR archival schemas (Hop 1 Wi-Fi UDP, "
-        "Hop 2 Holybro SiK 433 MHz, and local 115200 bps USB-UART output).",
-    )
+    b = DiagramBuilder(page_w=760, page_h=960)
 
-    def add_panel_frame(x: float, y: float, w: float, h: float, title: str, badge: str, border: str, header_bg: str, icons: list[str]) -> str:
-        p = b.add_vertex(
-            x,
-            y,
-            w,
-            h,
-            value="",
-            style=f"rounded=1;arcSize=3;fillColor={COLORS['surface']};strokeColor={border};strokeWidth=1.4;",
-        )
-        b.add_vertex(
-            0,
-            0,
-            w,
-            36,
-            value="",
-            style=f"rounded=1;arcSize=3;fillColor={header_bg};strokeColor={border};strokeWidth=1.2;",
-            parent=p,
-        )
-        ix = 10
+    def add_section_header(x: float, y: float, w: float, title: str, icons: list[str]) -> None:
+        ix = x
         for ik in icons:
-            b.add_icon(ix, 6, 22, ik, parent=p)
-            ix += 26
+            b.add_icon(ix, y + 2, 20, ik)
+            ix += 24
         b.add_vertex(
             ix + 4,
-            4,
-            w - ix - 220,
-            28,
-            value=f'<span style="font-family:{FONT_SANS};font-size:12px;font-weight:700;color:{COLORS["ink"]};">{title}</span>',
-            style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;",
-            parent=p,
-        )
-        b.add_vertex(
-            w - 225,
-            6,
-            215,
+            y,
+            w - (ix - x) - 4,
             24,
-            value=f'<span style="font-family:{FONT_MONO};font-size:10px;font-weight:700;color:{COLORS["ink"]};">{badge}</span>',
-            style=f"rounded=1;arcSize=20;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor={border};strokeWidth=1;",
-            parent=p,
+            value=f'<span style="font-family:{FONT_SANS};font-size:13.5px;font-weight:700;color:{PALETTE["ink"]};">{title}</span>',
+            style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;",
         )
-        return p
 
-    def add_seg_bar(parent: str, x: float, y: float, segs: list[tuple[float, str, str, str]]) -> None:
+    def add_seg_bar(x: float, y: float, segs: list[tuple[float, str, str, str]]) -> None:
         cx = x
-        for sw, label, sub, fill in segs:
+        for sw, top_lbl, bot_lbl, fill in segs:
             b.add_vertex(
                 cx,
                 y,
                 sw,
-                46,
+                48,
                 value=(
                     f'<div style="font-family:{FONT_SANS};text-align:center;">'
-                    f'<span style="font-family:{FONT_MONO};font-size:10.5px;font-weight:700;color:{COLORS["ink"]};">{label}</span><br>'
-                    f'<span style="font-size:9.5px;color:{COLORS["muted"]};">{sub}</span>'
+                    f'<span style="font-family:{FONT_MONO};font-size:11.5px;font-weight:700;color:{PALETTE["ink"]};">{top_lbl}</span><br>'
+                    f'<span style="font-size:11.5px;color:{PALETTE["muted"]};">{bot_lbl}</span>'
                     f"</div>"
                 ),
-                style=f"rounded=0;whiteSpace=wrap;html=1;fillColor={fill};strokeColor={COLORS['border']};strokeWidth=1.2;",
-                parent=parent,
+                style=f"rounded=0;whiteSpace=wrap;html=1;fillColor={fill};strokeColor={PALETTE['ink']};strokeWidth=1.2;",
             )
             cx += sw
 
-    def add_spec_table(parent: str, x: float, y: float, col_widths: list[float], headers: list[str], rows: list[list[str]], row_h: float = 34) -> None:
+    def add_booktabs_table(
+        x: float,
+        y: float,
+        col_widths: list[float],
+        headers: list[str],
+        rows: list[list[str]],
+        row_heights: list[float] | None = None,
+        mono_cols: set[int] | None = None,
+    ) -> float:
+        """Render a LaTeX-style IEEE booktabs table (horizontal rules only, no dark fill or vertical grid)."""
         total_w = sum(col_widths)
-        # Header row
+        mono_cols = mono_cols or set()
+        hdr_h = 30
+
+        # Heavy top rule
+        b.add_hline(x, y, total_w, thickness=1.8, color=PALETTE["rule_heavy"])
+
+        # Column headers on very light tint
         cx = x
         for cw, htxt in zip(col_widths, headers):
             b.add_vertex(
                 cx,
-                y,
+                y + 1,
                 cw,
-                28,
-                value=f'<span style="font-family:{FONT_SANS};font-size:10px;font-weight:700;color:#FFFFFF;">{htxt}</span>',
-                style=f"rounded=0;whiteSpace=wrap;html=1;fillColor={COLORS['dark_header']};strokeColor={COLORS['border']};strokeWidth=1;align=left;spacingLeft=8;",
-                parent=parent,
+                hdr_h,
+                value=f'<span style="font-family:{FONT_SANS};font-size:12px;font-weight:700;color:{PALETTE["ink"]};">{htxt}</span>',
+                style=f"rounded=0;whiteSpace=wrap;html=1;fillColor={PALETTE['tint']};strokeColor=none;align=left;spacingLeft=6;spacingRight=4;",
             )
             cx += cw
+
+        # Midrule under header
+        cy = y + hdr_h + 1
+        b.add_hline(x, cy, total_w, thickness=1.1, color=PALETTE["rule_heavy"])
+
         # Data rows
-        cy = y + 28
-        for idx, r in enumerate(rows):
-            bg = "#FFFFFF" if idx % 2 == 0 else "#F8FAFC"
+        heights = row_heights or [36] * len(rows)
+        for r_idx, (row, rh) in enumerate(zip(rows, heights)):
+            bg = "#FFFFFF" if r_idx % 2 == 0 else PALETTE["tint_alt"]
             cx = x
-            for c_idx, (cw, val) in enumerate(zip(col_widths, r)):
-                ff = FONT_MONO if c_idx == 1 else FONT_SANS
+            for c_idx, (cw, cell_txt) in enumerate(zip(col_widths, row)):
+                ff = FONT_MONO if c_idx in mono_cols else FONT_SANS
                 fw = "700" if c_idx == 0 else "400"
                 b.add_vertex(
                     cx,
-                    cy,
+                    cy + 1,
                     cw,
-                    row_h,
-                    value=f'<div style="font-family:{ff};font-size:9.8px;font-weight:{fw};line-height:1.28;color:{COLORS["ink"]};">{val}</div>',
-                    style=f"rounded=0;whiteSpace=wrap;html=1;fillColor={bg};strokeColor={COLORS['border_light']};strokeWidth=1;align=left;spacingLeft=8;spacingRight=6;",
-                    parent=parent,
+                    rh,
+                    value=f'<div style="font-family:{ff};font-size:11.8px;font-weight:{fw};line-height:1.28;color:{PALETTE["ink"]};">{cell_txt}</div>',
+                    style=f"rounded=0;whiteSpace=wrap;html=1;fillColor={bg};strokeColor=none;align=left;spacingLeft=6;spacingRight=4;",
                 )
                 cx += cw
-            cy += row_h
-        # Outer frame around table
-        b.add_vertex(
-            x,
-            y,
-            total_w,
-            28 + len(rows) * row_h,
-            value="",
-            style=f"rounded=0;fillColor=none;strokeColor={COLORS['border']};strokeWidth=1.2;",
-            parent=parent,
-        )
+            cy += rh + 1
+            if r_idx < len(rows) - 1:
+                b.add_hline(x, cy, total_w, thickness=0.6, color=PALETTE["rule_light"])
 
-    # --- PANEL A: Hop 1 Wi-Fi UDP Packet ---
-    pa = add_panel_frame(
-        40,
-        84,
-        1400,
-        295,
-        "A. Hop 1 Telemetry Packet (WSN Sensor Nodes → UGV-01 SoftAP)",
-        "Wi-Fi UDP :5005 · 376–431 B",
-        COLORS["shm"],
-        COLORS["shm_bg"],
-        ["node_1", "node_2", "node_3"],
-    )
-    add_seg_bar(
-        pa,
-        20,
-        48,
-        [
-            (220, "IEEE 802.11 b/g/n MAC", "2.4 GHz · Ch. 6 (UGV_CLUSTER_01)", "#F1F5F9"),
-            (270, "IPv4 Header (20 B)", "Src: 192.168.11.11–13 → Dst: .1", "#F8FAFC"),
-            (230, "UDP Header (8 B)", "Src: 4210–4212 → Dst: 5005", "#EFF6FF"),
-            (640, "UTF-8 JSON v1 Telemetry Payload (376–431 B, 1 Hz)", "Unfragmented single datagram; validated by ArduinoJson v7", "#ECFDF5"),
-        ],
-    )
-    add_spec_table(
-        pa,
-        20,
-        106,
-        [200, 450, 170, 540],
-        ["Field Group", "JSON Keys (Exact Firmware Schema)", "Data Type", "Protocol Semantics &amp; Role"],
-        [
-            ["Identity &amp; Boot", "v, node_id, boot_id", "uint8, string", "Protocol v=1; node_id in {1,2,3}; unique boot_id prevents wrap ambiguity across resets"],
-            ["Sequence &amp; Timing", "seq, tx_attempt, tx_ok, tx_fail, tx_uptime_ms, time_sync_valid", "uint32, bool", "Per-boot monotonic seq (1-based) for Hop 1 PDR/PLR; time_sync_valid=false (OWD N/A)"],
-            ["Wi-Fi Link Metrics", "wifi_rssi_dbm, wifi_disconnect_count, wifi_outage_s_total", "int8, uint32, float", "Node-side STA RSSI (dBm) for RSSI–PDR correlation and disconnect/outage tracking"],
-            ["Payload &amp; Decision", "data.features.{...}, data.decision.{class|event_class, score}", "object, float", "SHM (strain/pressure/accel), STABILITY (rain/slope/soil), VICTIM (acoustic/vibration) + score"],
-        ],
-        row_h=36,
-    )
+        # Heavy bottom rule
+        b.add_hline(x, cy, total_w, thickness=1.8, color=PALETTE["rule_heavy"])
+        return cy
 
-    # --- PANEL B: Hop 2 SiK Radio Frame ---
-    pb = add_panel_frame(
-        40,
-        396,
-        1400,
-        375,
-        "B. Hop 2 Holybro SiK Radio 433 MHz Frame (UGV-01 → UAV-01 Endpoint)",
-        "433 MHz FHSS · 615–665 B",
-        COLORS["uav"],
-        COLORS["uav_bg"],
-        ["ugv", "uav"],
-    )
+    # ------------------------------------------------------------------
+    # SECTION A: Hop 1 Wi-Fi UDP Packet (Node -> UGV)
+    # ------------------------------------------------------------------
+    add_section_header(16, 14, 728, "A. Hop 1 Packet Structure (WSN Node → UGV-01, Wi-Fi UDP :5005)", ["node_1", "node_2", "node_3"])
     add_seg_bar(
-        pb,
-        20,
-        48,
+        16,
+        46,
         [
-            (150, "@SIK| (5 B)", "Frame Sentinel", "#EFF6FF"),
-            (190, "&lt;CRC32_8HEX&gt; (8 B)", "IEEE 802.3 Checksum", "#FFFBEB"),
-            (90, "| (1 B)", "Delim", "#F1F5F9"),
-            (790, "&lt;JSON Payload&gt; (sik_node: 600–650 B · sik_hb: ~245 B)", "UTF-8 JSON serialized per node in round-robin", "#F0F9FF"),
-            (140, "\\n (1 B)", "EOL Delim", "#F1F5F9"),
+            (130, "802.11 MAC", "2.4 GHz Ch. 6", PALETTE["tint"]),
+            (116, "IPv4 (20 B)", ".11–.13 → .1", PALETTE["tint"]),
+            (96, "UDP (8 B)", ":421x → :5005", PALETTE["tint"]),
+            (386, "UTF-8 JSON v1 Telemetry (603–664 B)", "Unfragmented single datagram at 1 Hz", "#FFFFFF"),
         ],
     )
-    add_spec_table(
-        pb,
-        20,
-        106,
-        [200, 450, 170, 540],
-        ["Section", "JSON Keys (sik_node vs. sik_hb)", "Data Type", "Protocol Semantics &amp; Role"],
-        [
-            ["UGV Relay Header", "v, type, ugv_id, ugv_boot_id, sik_seq, ugv_tx_ms, tx_utc", "string, uint32, uint64", "type in {sik_node, sik_hb}; monotonic sik_seq per ugv_boot_id for Hop 2 PDR &amp; IAT/Jitter"],
-            ["Cluster &amp; Storage", "zone_id, connected_mask, usable_mask, sd_ready, ugv_fix/lat/lon", "int, bitmask, bool", "Bitmasks summarize 3 WSN nodes inside single frame; exposes UGV GNSS &amp; SD health to UAV"],
-            ["SiK RF Link (ATI7)", "sik_rssi, sik_rem_rssi, sik_noise, sik_rem_noise", "float (dBm)", "Non-blocking 15 s ATI7 poll converted via raw/1.9 - 127; tracks 433 MHz RF margin"],
-            ["Relayed Node (sik_node)", "node_id, boot_id, seq, state_version, age_ms, link_state, data_state, rssi_dbm, node_pdr_pct, node_thr_bps, features", "mixed / object", "Carries freshest buffered state &amp; Hop 1 QoS per node; omitted in compact sik_hb keep-alive"],
-        ],
-        row_h=38,
-    )
-    # Pacing callout inside Panel B
     b.add_vertex(
-        20,
-        304,
-        1360,
-        56,
+        16,
+        98,
+        728,
+        24,
         value=(
-            f'<div style="font-family:{FONT_SANS};font-size:10px;line-height:1.38;color:{COLORS["ink"]};">'
-            '<b>Hardware Buffer Constraint &amp; Pacing Design (HM-TRP 433 MHz):</b> '
-            'Because <span style="font-family:' + FONT_MONO + ';">S14:RTSCTS=0</span> (3-wire UART) and <span style="font-family:' + FONT_MONO + ';">S5:ECC=1</span>, '
-            'an unpaced write &gt;512 B overflows the radio module XRAM <span style="font-family:' + FONT_MONO + ';">rx_buf</span> (~byte 533). '
-            'UGV-01 therefore drains <span style="font-family:' + FONT_MONO + ';">sik_node</span> frames via non-blocking chunked TX '
-            '(<b>120 B every 65 ms</b>, min inter-frame <b>700 ms</b>) using profile <span style="font-family:' + FONT_MONO + ';">S1=57, S2=64, S3=80, S4=20, S10=20, S15=131</span>.'
+            f'<div style="font-family:{FONT_SANS};font-size:11.8px;color:{PALETTE["ink_secondary"]};">'
+            '<i>Measured IPv4/UDP size:</i> <b>Node 1</b> 684–692 B · <b>Node 2</b> 631–638 B · <b>Node 3</b> 674–681 B (28 B IPv4+UDP overhead).'
             '</div>'
         ),
-        style=f"rounded=1;arcSize=6;whiteSpace=wrap;html=1;fillColor={COLORS['surface_alt']};strokeColor={COLORS['uav']};strokeWidth=1.1;align=left;spacingLeft=10;spacingRight=10;",
-        parent=pb,
+        style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;",
+    )
+    end_a = add_booktabs_table(
+        16,
+        126,
+        [152, 286, 290],
+        ["Field Group", "JSON Fields", "Protocol Function"],
+        [
+            ["Identity &amp; Boot", "v, node_id, boot_id", "Protocol v1; isolates reset counters"],
+            ["Sequence &amp; Time", "seq, tx_ok/fail, tx_uptime_ms", "Hop 1 PDR/PLR basis (no UTC OWD)"],
+            ["Wi-Fi Metrics", "wifi_rssi_dbm, disconnect_count", "STA RSSI for RSSI–PDR correlation"],
+            ["Payload &amp; Decision", "data.features, data.decision", "Sensor values &amp; edge alert score"],
+        ],
+        row_heights=[32, 32, 32, 32],
+        mono_cols={1},
     )
 
-    # --- PANEL C: USB-UART Diagnostic Streams to SANCHAR ---
-    pc = add_panel_frame(
-        40,
-        788,
-        1400,
-        228,
-        "C. Local USB-UART Serial Streams to SANCHAR Suite (115200 bps · Single Active Port)",
-        "UGV or UAV → SANCHAR",
-        COLORS["border"],
-        COLORS["header_bg"],
-        ["sanchar"],
-    )
-    add_spec_table(
-        pc,
-        20,
-        48,
-        [240, 420, 700],
-        ["Serial Line Prefix", "Source Hardware &amp; Record Types", "SANCHAR Role Detection, Derived Metrics &amp; Archival Schema"],
+    # ------------------------------------------------------------------
+    # SECTION B: Hop 2 Wire Frame (UGV -> UAV)
+    # ------------------------------------------------------------------
+    y_b = end_a + 22
+    add_section_header(16, y_b, 728, "B. Hop 2 Wire Frame Structure (UGV-01 → UAV-01, 433 MHz SiK Radio)", ["ugv", "uav"])
+    add_seg_bar(
+        16,
+        y_b + 32,
         [
-            ["TELEMETRY_JSON:", "UGV-01 ESP32-S3 (USB COM Port)", "Raw Hop 1 WSN packet events; auto-detects UGV role and writes per-node telemetry CSVs."],
-            ["SYSTEM_JSON:", "UGV-01 ESP32-S3 (USB COM Port)", "Subsystem diagnostics: udp_rx, wifi_status (zone/RSSI), sd_status, sik_tx, sik_status."],
-            ["UAV_JSON:", "UAV-01 ESP32 DevKit V1 (USB COM Port)", "Auto-detects UAV role; logs sik_telemetry.csv (uav_ready, sik_rx, uav_status) · OWD = NOT MEASURED."],
+            (92, "@SIK| (5 B)", "Sentinel", PALETTE["tint"]),
+            (118, "CRC32 (8 B)", "IEEE 802.3", PALETTE["tint"]),
+            (58, "| (1 B)", "Delim", PALETTE["tint"]),
+            (384, "UTF-8 JSON Payload (398–681 B)", "sik_node (578–681 B) or sik_hb (398–455 B)", "#FFFFFF"),
+            (76, "\\n (1 B)", "EOL", PALETTE["tint"]),
         ],
-        row_h=38,
+    )
+    b.add_vertex(
+        16,
+        y_b + 84,
+        728,
+        24,
+        value=(
+            f'<div style="font-family:{FONT_SANS};font-size:11.8px;color:{PALETTE["ink_secondary"]};">'
+            '<i>Fixed 15 B framing overhead:</i> Total wire frame <b>593–696 B</b> (node relay) or <b>413–470 B</b> (heartbeat).'
+            '</div>'
+        ),
+        style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;",
+    )
+    end_b = add_booktabs_table(
+        16,
+        y_b + 112,
+        [152, 286, 290],
+        ["Frame Section", "JSON Fields", "Protocol Function"],
+        [
+            ["Relay Header", "type, ugv_boot_id, sik_seq", "Hop 2 sequence &amp; heartbeat tracking"],
+            ["Cluster Status", "zone_id, masks, sd_ready, ugv_gps", "Summarizes 3-node &amp; SD health to UAV"],
+            ["RF Margin", "sik_rssi, sik_rem_rssi, noise", "15 s radio link RSSI &amp; Noise Floor (dBm)"],
+            ["Relayed Node", "node_id, node_pdr_pct, features", "Fresh state &amp; Hop 1 QoS (sik_node only)"],
+        ],
+        row_heights=[32, 32, 32, 32],
+        mono_cols={1},
+    )
+    b.add_vertex(
+        16,
+        end_b + 6,
+        728,
+        36,
+        value=(
+            f'<div style="font-family:{FONT_SANS};font-size:11.8px;line-height:1.3;color:{PALETTE["ink_secondary"]};">'
+            '<i>Pacing Note:</i> To stay within the 512 B SiK radio UART receive buffer without RTS/CTS hardware flow control, '
+            'UGV-01 transmits each <i>sik_node</i> frame in 5–6 paced chunks (120 B every 65 ms; minimum 700 ms inter-frame).'
+            '</div>'
+        ),
+        style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=top;whiteSpace=wrap;",
+    )
+
+    # ------------------------------------------------------------------
+    # SECTION C: Measured Packet & Frame Byte Budget Summary
+    # ------------------------------------------------------------------
+    y_c = end_b + 54
+    add_section_header(16, y_c, 728, "C. Measured Packet and Frame Byte Budget Summary", ["sanchar"])
+    add_booktabs_table(
+        16,
+        y_c + 30,
+        [208, 152, 212, 156],
+        ["Link &amp; Message Type", "Header / Overhead", "JSON Payload (Measured)", "Total Wire / IP Size"],
+        [
+            ["Hop 1 · Node 1 (SHM)", "28 B (IPv4+UDP)", "656–664 B (med. 660 B)", "684–692 B (1 Hz)"],
+            ["Hop 1 · Node 2 (STABILITY)", "28 B (IPv4+UDP)", "603–610 B (med. 606 B)", "631–638 B (1 Hz)"],
+            ["Hop 1 · Node 3 (VICTIM)", "28 B (IPv4+UDP)", "646–653 B (med. 650 B)", "674–681 B (1 Hz)"],
+            ["Hop 2 · Node Relay (sik_node)", "15 B (@SIK|+CRC+\\n)", "578–681 B (med. 629 B)", "593–696 B (paced)"],
+            ["Hop 2 · Heartbeat (sik_hb)", "15 B (@SIK|+CRC+\\n)", "398–455 B (med. 405 B)", "413–470 B (idle)"],
+            ["USB Tap → SANCHAR Suite", "Prefix + \\n", "TELEMETRY / SYSTEM / UAV JSON", "115.2 kbps USB"],
+        ],
+        row_heights=[32, 32, 32, 32, 32, 32],
+        mono_cols={1, 2, 3},
     )
 
     return b.to_xml()
@@ -1234,7 +1065,7 @@ def export_diagram(drawio_path: pathlib.Path, fmt: str, out_path: pathlib.Path, 
         fmt,
         "-e",
         "-b",
-        "12",
+        "10",
         "--disable-gpu",
         *extra_args,
         "-o",
@@ -1263,8 +1094,7 @@ def main() -> int:
 
     for slug, builder in specs:
         drawio_path = ROOT / f"{slug}.drawio"
-        xml_str = builder()
-        drawio_path.write_text(xml_str, encoding="utf-8")
+        drawio_path.write_text(builder(), encoding="utf-8")
         run_repair_pass(drawio_path)
 
         png_path = PNG_DIR / f"{slug}.drawio.png"
@@ -1278,8 +1108,10 @@ def main() -> int:
             print(f"  --crop rejected for {slug}, retrying PDF without --crop...")
             export_diagram(drawio_path, "pdf", pdf_path, [])
 
-        print(f"  OK: {drawio_path.name} ({drawio_path.stat().st_size} B), "
-              f"PNG ({png_path.stat().st_size} B), PDF ({pdf_path.stat().st_size} B)")
+        print(
+            f"  OK: {drawio_path.name} ({drawio_path.stat().st_size} B), "
+            f"PNG ({png_path.stat().st_size} B), PDF ({pdf_path.stat().st_size} B)"
+        )
 
     return 0
 
