@@ -1,5 +1,6 @@
 import {patchHTML, continuous} from './ui.js';
-import {registerChart, installChartInteractions, seriesHidden} from './charts.js';
+import {registerChart, installChartInteractions, seriesHidden, computeNiceTicks, computeCorrelation} from './charts.js';
+import {openPublicationModal, fetchExportCapabilities, formatCorrSummary} from './publication.js';
 import {deviceLogo, deviceMeta, sancharLogoSvg} from './icons.js';
 import {renderMapPanel, mountMaps, setMapProvider, focusMapDevice, fitMapToSession, startPickOnMap, cancelPickOnMap, buildPinModalHtml} from './map.js';
 const $ = (query, root = document) => root.querySelector(query);
@@ -95,7 +96,7 @@ const initial = new URLSearchParams(location.hash.split('?')[1] || '');
 const S = {
   view:titles[location.hash.slice(1).split('?')[0]]?location.hash.slice(1).split('?')[0]:'overview',
   id:initial.get('session'),filters:Object.fromEntries([...initial].filter(([k])=>k!=='session')),
-  sessions:[],summary:null,live:{active:false},ports:[],bleDevices:[],bleScanning:false,transport:'serial',loading:true,error:null,offset:0,records:[],total:0,
+  sessions:[],summary:null,wifiRssiPdrCorpus:null,rssiPdrScope:'corpus',live:{active:false},ports:[],bleDevices:[],bleScanning:false,transport:'serial',loading:true,error:null,offset:0,records:[],total:0,
   recordType:'',search:'',docSearch:'',nodeTab:1,compareIds:[],comparisons:[],comparisonError:'',form:{port:'',blePort:'',name:'',duration:''},job:null,
   theme:applyTheme(localStorage.getItem(THEME_KEY)),mpOptionsOpen:false,disconnectArmed:false,portsRefreshing:false,connectError:'',activeDocId:'doc-concepts',savedPins:null,
 };
@@ -269,48 +270,59 @@ function filters() {
   return `<div class="mobile-filter-bar hide-desktop">${button(S.view==='telemetry'?'Filter boot & waktu':'Filter node & waktu','mobile-filters','search','small')}${sessionBadge(S.summary.session)}</div><div class="filters desktop-filters" aria-label="Filter analisis"><span class="filter-label">${icon('search')}<span>Filter</span></span>${nodeSelectHtml}<select id="run-filter" aria-label="Filter boot UGV"><option value="">Semua boot UGV</option>${runs.map(run=>`<option value="${esc(run)}" ${S.filters.run===run?'selected':''}>${esc(run)}</option>`).join('')}</select><span class="filter-divider"></span><input id="time-from" class="range-input" type="number" min="0" step="0.1" placeholder="Dari (s UGV)" aria-label="Uptime UGV awal dalam detik" value="${esc(S.filterDraft.from)}"><input id="time-to" class="range-input" type="number" min="0" step="0.1" placeholder="Sampai (s)" aria-label="Uptime UGV akhir dalam detik" value="${esc(S.filterDraft.to)}">${button('Terapkan','time-filter',null,'small')}${Object.values(S.filters).some(Boolean)?button('Reset filter','reset-filter','refresh','small subtle filter-reset'):''}<span class="small muted filter-reset">${sessionBadge(S.summary.session)}</span></div>`;
 }
 
-function lineChart(series,{unit='dBm',min=null,max=null,step=false,height=240}={}) {
-  const chartId=registerChart(series,unit);
+function lineChart(series,{unit='dBm',min=null,max=null,step=false,height=246,title='',subtitle='',xLabel='Uptime UGV',xUnit='s',yLabel='',thresholds=[],slug=''}={}) {
+  const chartId=registerChart(series,unit,{kind:step?'step':'timeseries',step,min,max,title,subtitle,xLabel,xUnit,yLabel,thresholds,slug});
   const valid=series.flatMap(s=>s.points.filter(p=>finite(p[0])&&finite(p[1])));
   if (!valid.length) return empty('Belum ada sampel valid',`Nilai yang kosong atau tidak valid ditampilkan sebagai gap, bukan ${unit==='dBm'?'0 dBm':'angka nol'}.`,'signal',Object.values(S.filters).some(Boolean)?button('Reset filter','reset-filter','refresh','small'):'');
   const all=series.flatMap(s=>s.points.filter(p=>finite(p[0])));
   let xmin=Math.min(...all.map(p=>p[0])),xmax=Math.max(...all.map(p=>p[0])); if(xmin===xmax)xmax=xmin+1;
-  let ymin=min??Math.min(...valid.map(p=>p[1])),ymax=max??Math.max(...valid.map(p=>p[1]));
-  if(ymin===ymax){ymin=min!==null?min:ymin-1;ymax+=1;}
-  else if(min===null&&max===null){const pad=(ymax-ymin)*.12;ymin-=pad;ymax+=pad;}
-  else if(min!==null&&max===null){ymax+=(ymax-ymin)*.12;}
-  const width=800,left=50,right=20,top=16,bottom=34,ph=height-top-bottom,pw=width-left-right;
+  let yminRaw=min??Math.min(...valid.map(p=>p[1])),ymaxRaw=max??Math.max(...valid.map(p=>p[1]));
+  if(yminRaw===ymaxRaw){yminRaw=min!==null?min:yminRaw-1;ymaxRaw+=1;}
+  else if(min===null&&max===null){const pad=(ymaxRaw-yminRaw)*.12;yminRaw-=pad;ymaxRaw+=pad;}
+  else if(min!==null&&max===null){ymaxRaw+=(ymaxRaw-yminRaw)*.12;}
+  const yTickInfo=(step&&min===0&&max===7)?{min:0,max:7,ticks:[0,1,2,3,4,5,6,7]}:computeNiceTicks(yminRaw,ymaxRaw,5);
+  const ymin=min!==null?min:yTickInfo.min,ymax=max!==null?max:yTickInfo.max;
+  const width=800,left=60,right=20,top=16,bottom=42,ph=height-top-bottom,pw=width-left-right;
   const x=t=>left+(t-xmin)/(xmax-xmin)*pw,y=v=>top+(ymax-v)/(ymax-ymin)*ph;
-  let svg=`<svg class="chart" tabindex="0" data-chart-id="${chartId}" role="img" aria-label="Grafik ${esc(series.map(s=>s.name).join(', '))} dalam ${unit}, uptime UGV ${num(xmin,1)} sampai ${num(xmax,1)} detik" viewBox="0 0 ${width} ${height}" data-xmin="${xmin}" data-xmax="${xmax}" data-ymin="${ymin}" data-ymax="${ymax}" data-top="${top}" data-ph="${ph}" xmlns="http://www.w3.org/2000/svg"><title>${esc(series.map(s=>s.name).join(', '))} (${esc(unit)})</title>`;
-  for(let i=0;i<5;i++){let value=ymin+(ymax-ymin)*i/4,yy=y(value);svg+=`<line class="chart-grid" stroke="var(--chart-grid)" stroke-dasharray="3 4" x1="${left}" y1="${yy}" x2="${width-right}" y2="${yy}"/><text text-anchor="end" x="${left-12}" y="${yy+4}" fill="var(--chart-label)">${num(value,unit==='dBm'?0:1)}</text>`;}
-  for(let i=0;i<5;i++){const value=xmin+(xmax-xmin)*i/4;svg+=`<text text-anchor="middle" x="${x(value)}" y="${height-9}" fill="var(--chart-label)">${shortTime(value)}</text>`;}
-  svg+=`<text class="chart-unit-label" text-anchor="end" x="${width-right}" y="10" fill="var(--chart-label)">${esc(unit)}</text>`;
+  let svg=`<svg class="chart" tabindex="0" data-chart-id="${chartId}" role="img" aria-label="Grafik ${esc(series.map(s=>s.name).join(', '))} dalam ${unit}, uptime UGV ${num(xmin,1)} sampai ${num(xmax,1)} detik" viewBox="0 0 ${width} ${height}" data-xmin="${xmin}" data-xmax="${xmax}" data-ymin="${ymin}" data-ymax="${ymax}" data-left="${left}" data-pw="${pw}" data-top="${top}" data-ph="${ph}" xmlns="http://www.w3.org/2000/svg"><title>${esc(series.map(s=>s.name).join(', '))} (${esc(unit)})</title>`;
+  for(const value of yTickInfo.ticks){if(value<ymin-1e-9||value>ymax+1e-9)continue;const yy=y(value);svg+=`<line class="chart-grid" stroke="var(--chart-grid)" stroke-dasharray="3 4" x1="${left}" y1="${yy}" x2="${width-right}" y2="${yy}"/><line x1="${left-4}" y1="${yy}" x2="${left}" y2="${yy}" stroke="var(--chart-label)" stroke-width="1"/><text text-anchor="end" x="${left-8}" y="${yy+4}" fill="var(--chart-label)">${num(value,(unit==='dBm'||step)?0:1)}</text>`;}
+  for(let i=0;i<5;i++){const value=xmin+(xmax-xmin)*i/4,xx=x(value);svg+=`<line x1="${xx}" y1="${top+ph}" x2="${xx}" y2="${top+ph+4}" stroke="var(--chart-label)" stroke-width="1"/><text text-anchor="middle" x="${xx}" y="${height-20}" fill="var(--chart-label)">${shortTime(value)}</text>`;}
+  svg+=`<line x1="${left}" y1="${top}" x2="${left}" y2="${top+ph}" stroke="var(--line-strong)" stroke-width="1"/><line x1="${left}" y1="${top+ph}" x2="${width-right}" y2="${top+ph}" stroke="var(--line-strong)" stroke-width="1"/>`;
+  svg+=`<text class="chart-unit-label" text-anchor="middle" x="${left+pw/2}" y="${height-4}" fill="var(--chart-label)">${esc(xLabel)} (${esc(xUnit==='s'?'mm:ss':xUnit)})</text>`;
+  svg+=`<text class="chart-unit-label" text-anchor="start" x="${left}" y="11" fill="var(--chart-label)">${esc(yLabel?`${yLabel} (${unit})`:unit)}</text>`;
+  for(const th of thresholds){if(!finite(th.value)||th.value<ymin||th.value>ymax)continue;const yy=y(th.value);svg+=`<line x1="${left}" y1="${yy}" x2="${width-right}" y2="${yy}" stroke="${th.color||'var(--amber)'}" stroke-width="1.1" stroke-dasharray="4 3" opacity="0.8"/>`;}
   for(const [seriesIndex,s] of series.entries()){let d='',last=null; for(const p of s.points){if(!finite(p[0])||!finite(p[1])){last=null;continue;}const same=continuous(last,p,step);d+=`${same?(step?`H${x(p[0])}V`:'L'):'M'}${step&&same?y(p[1]):`${x(p[0])},${y(p[1])}`} `;last=p;}
     svg+=`<path class="chart-line" data-series-index="${seriesIndex}" visibility="${seriesHidden(chartId,seriesIndex)?'hidden':'visible'}" d="${d}" stroke="${s.color}" fill="none" stroke-width="1.8" ${s.dashed?'stroke-dasharray="5 4"':''}/>`;
     if(s.points.filter(p=>finite(p[1])).length===1){const p=s.points.find(p=>finite(p[1]));svg+=`<circle data-series-index="${seriesIndex}" visibility="${seriesHidden(chartId,seriesIndex)?'hidden':'visible'}" cx="${x(p[0])}" cy="${y(p[1])}" r="3" fill="${s.color}"/>`;}
   }
-  svg+=`<rect class="chart-selection" visibility="hidden" y="${top}" height="${ph}"/><rect data-brush="true" x="50" y="${top}" width="730" height="${ph}" fill="transparent"/></svg>`;
-  return `<div class="legend" aria-label="Pilih seri grafik">${series.map((s,i)=>`<button class="legend-item" data-chart-legend="${chartId}" data-series="${i}" aria-pressed="${!seriesHidden(chartId,i)}"><span class="legend-line ${s.dashed?'dashed':''}" style="--node-color:${s.color}"></span>${esc(s.name)}</button>`).join('')}</div><div class="chart-wrap">${svg}<div><div class="chart-caption"><span>Uptime UGV &middot; menit:detik</span><span>Geser untuk rentang &middot; panah kiri/kanan: detail &middot; +/- zoom</span></div><div class="chart-tools"><button class="btn small" data-chart-zoom="in">+ Zoom</button><button class="btn small" data-chart-zoom="out">&minus; Zoom</button>${button('Rentang waktu','mobile-filters','clock','small')}${Object.values(S.filters).some(Boolean)?button('Reset filter','reset-filter','refresh','small subtle'):''}</div></div></div>`;
+  svg+=`<rect class="chart-selection" visibility="hidden" y="${top}" height="${ph}"/><rect data-brush="true" x="${left}" y="${top}" width="${pw}" height="${ph}" fill="transparent"/></svg>`;
+  return `<div class="legend" aria-label="Pilih seri grafik">${series.map((s,i)=>`<button class="legend-item" data-chart-legend="${chartId}" data-series="${i}" aria-pressed="${!seriesHidden(chartId,i)}"><span class="legend-line ${s.dashed?'dashed':''}" style="--node-color:${s.color}"></span>${esc(s.name)}</button>`).join('')}</div><div class="chart-wrap">${svg}<div><div class="chart-caption"><span>${esc(xLabel)} &middot; menit:detik</span><span>Geser untuk rentang &middot; panah kiri/kanan: detail &middot; +/- zoom</span></div><div class="chart-tools"><button class="btn small" data-chart-zoom="in">+ Zoom</button><button class="btn small" data-chart-zoom="out">&minus; Zoom</button>${button('Rentang waktu','mobile-filters','clock','small')}${Object.values(S.filters).some(Boolean)?button('Reset filter','reset-filter','refresh','small subtle'):''}</div></div></div>`;
 }
-function chartCard(title,subtitle,series,options={}) {return card(title,subtitle,lineChart(series,options),'<button class="icon-button" data-action="chart-export" aria-label="Unduh grafik SVG" title="Unduh grafik SVG">'+icon('download')+'</button>').replace('<section class="card">','<section class="card chart-card">');}
-function distanceChart(series,{unit='dBm',min=null,max=null,height=230}={}) {
-  const chartId=registerChart(series,unit,{xMode:'distance',xUnit:'m',xLabel:'Jarak 2D'});
+function chartCard(title,subtitle,series,options={}) {return card(title,subtitle,lineChart(series,{title,subtitle,...options}),'<button class="icon-button" data-action="chart-export" aria-label="Studio Ekspor Grafik Akademik" title="Studio Ekspor Grafik Akademik (PDF / PNG 600 DPI / SVG / LaTeX)">'+icon('download')+'</button>').replace('<section class="card">','<section class="card chart-card">');}
+function distanceChart(series,{unit='dBm',min=null,max=null,height=240,title='',subtitle='',yLabel='',corrText='',correlation=null,slug=''}={}) {
+  const chartId=registerChart(series,unit,{kind:'distance',xMode:'distance',xUnit:'m',xLabel:'Jarak 2D',yLabel,title,subtitle,min,max,corrText,correlation,slug});
   const validPts=series.flatMap(s=>(s.points||[]).filter(p=>finite(p[0])&&finite(p[1])));
   const validTrend=series.flatMap(s=>(s.trend||[]).filter(p=>finite(p[0])&&finite(p[1])));
   const allValid=[...validPts,...validTrend];
   if (!allValid.length) return empty('Belum ada data jarak terukur','Perlu minimal satu titik posisi GPS atau Pin Manual (USER PROVIDED) untuk memetakan metrik terhadap jarak.','signal');
-  let xmin=Math.min(0,Math.min(...allValid.map(p=>p[0]))),xmax=Math.max(...allValid.map(p=>p[0]));
-  if(xmin===xmax)xmax=xmin+10;
-  let ymin=min??Math.min(...allValid.map(p=>p[1])),ymax=max??Math.max(...allValid.map(p=>p[1]));
-  if(ymin===ymax){ymin=min!==null?min:ymin-1;ymax+=1;}
-  else if(min===null&&max===null){const pad=(ymax-ymin)*.14;ymin-=pad;ymax+=pad;}
-  else if(min!==null&&max===null){ymax+=(ymax-ymin)*.14;}
-  const width=800,left=50,right=20,top=16,bottom=34,ph=height-top-bottom,pw=width-left-right;
+  let xminRaw=Math.min(0,Math.min(...allValid.map(p=>p[0]))),xmaxRaw=Math.max(...allValid.map(p=>p[0]));
+  if(xminRaw===xmaxRaw)xmaxRaw=xminRaw+10;
+  let yminRaw=min??Math.min(...allValid.map(p=>p[1])),ymaxRaw=max??Math.max(...allValid.map(p=>p[1]));
+  if(yminRaw===ymaxRaw){yminRaw=min!==null?min:yminRaw-1;ymaxRaw+=1;}
+  else if(min===null&&max===null){const pad=(ymaxRaw-yminRaw)*.14;yminRaw-=pad;ymaxRaw+=pad;}
+  else if(min!==null&&max===null){ymaxRaw+=(ymaxRaw-yminRaw)*.14;}
+  const xTickInfo=computeNiceTicks(xminRaw,xmaxRaw,5);
+  const yTickInfo=computeNiceTicks(yminRaw,ymaxRaw,5);
+  const xmin=Math.min(0,xTickInfo.min),xmax=xTickInfo.max;
+  const ymin=min!==null?min:yTickInfo.min,ymax=max!==null?max:yTickInfo.max;
+  const width=800,left=60,right=20,top=16,bottom=42,ph=height-top-bottom,pw=width-left-right;
   const x=d=>left+(d-xmin)/(xmax-xmin)*pw,y=v=>top+(ymax-v)/(ymax-ymin)*ph;
-  let svg=`<svg class="chart" tabindex="0" data-chart-id="${chartId}" role="img" aria-label="Grafik perbandingan jarak ${esc(series.map(s=>s.name).join(', '))} dalam ${unit}, rentang ${num(xmin,1)} sampai ${num(xmax,1)} meter" viewBox="0 0 ${width} ${height}" data-xmin="${xmin}" data-xmax="${xmax}" data-ymin="${ymin}" data-ymax="${ymax}" data-top="${top}" data-ph="${ph}" xmlns="http://www.w3.org/2000/svg"><title>${esc(series.map(s=>s.name).join(', '))} vs Jarak 2D (${esc(unit)})</title>`;
-  for(let i=0;i<5;i++){const value=ymin+(ymax-ymin)*i/4,yy=y(value);svg+=`<line class="chart-grid" stroke="var(--chart-grid)" stroke-dasharray="3 4" x1="${left}" y1="${yy}" x2="${width-right}" y2="${yy}"/><text text-anchor="end" x="${left-12}" y="${yy+4}" fill="var(--chart-label)">${num(value,unit==='dBm'||unit==='%'?0:1)}</text>`;}
-  for(let i=0;i<5;i++){const value=xmin+(xmax-xmin)*i/4;svg+=`<text text-anchor="middle" x="${x(value)}" y="${height-9}" fill="var(--chart-label)">${num(value,value>=100?0:1)} m</text>`;}
-  svg+=`<text class="chart-unit-label" text-anchor="end" x="${width-right}" y="10" fill="var(--chart-label)">${esc(unit)}</text>`;
+  let svg=`<svg class="chart" tabindex="0" data-chart-id="${chartId}" role="img" aria-label="Grafik perbandingan jarak ${esc(series.map(s=>s.name).join(', '))} dalam ${unit}, rentang ${num(xmin,1)} sampai ${num(xmax,1)} meter" viewBox="0 0 ${width} ${height}" data-xmin="${xmin}" data-xmax="${xmax}" data-ymin="${ymin}" data-ymax="${ymax}" data-left="${left}" data-pw="${pw}" data-top="${top}" data-ph="${ph}" xmlns="http://www.w3.org/2000/svg"><title>${esc(series.map(s=>s.name).join(', '))} vs Jarak 2D (${esc(unit)})</title>`;
+  for(const value of yTickInfo.ticks){if(value<ymin-1e-9||value>ymax+1e-9)continue;const yy=y(value);svg+=`<line class="chart-grid" stroke="var(--chart-grid)" stroke-dasharray="3 4" x1="${left}" y1="${yy}" x2="${width-right}" y2="${yy}"/><line x1="${left-4}" y1="${yy}" x2="${left}" y2="${yy}" stroke="var(--chart-label)" stroke-width="1"/><text text-anchor="end" x="${left-8}" y="${yy+4}" fill="var(--chart-label)">${num(value,unit==='dBm'||unit==='%'?0:1)}</text>`;}
+  for(const value of xTickInfo.ticks){if(value<xmin-1e-9||value>xmax+1e-9)continue;const xx=x(value);svg+=`<line x1="${xx}" y1="${top+ph}" x2="${xx}" y2="${top+ph+4}" stroke="var(--chart-label)" stroke-width="1"/><text text-anchor="middle" x="${xx}" y="${height-20}" fill="var(--chart-label)">${num(value,value>=100?0:1)} m</text>`;}
+  svg+=`<line x1="${left}" y1="${top}" x2="${left}" y2="${top+ph}" stroke="var(--line-strong)" stroke-width="1"/><line x1="${left}" y1="${top+ph}" x2="${width-right}" y2="${top+ph}" stroke="var(--line-strong)" stroke-width="1"/>`;
+  svg+=`<text class="chart-unit-label" text-anchor="middle" x="${left+pw/2}" y="${height-4}" fill="var(--chart-label)">Jarak Horizontal 2D (m)</text>`;
+  svg+=`<text class="chart-unit-label" text-anchor="start" x="${left}" y="11" fill="var(--chart-label)">${esc(yLabel?`${yLabel} (${unit})`:unit)}</text>`;
   for(const [seriesIndex,s] of series.entries()){
     const vis=seriesHidden(chartId,seriesIndex)?'hidden':'visible';
     for(const p of (s.points||[])){
@@ -330,13 +342,80 @@ function distanceChart(series,{unit='dBm',min=null,max=null,height=230}={}) {
   return `<div class="legend" aria-label="Pilih seri grafik jarak">${series.map((s,i)=>`<button class="legend-item" data-chart-legend="${chartId}" data-series="${i}" aria-pressed="${!seriesHidden(chartId,i)}"><span class="legend-line ${s.dashed?'dashed':''}" style="--node-color:${s.color}"></span>${esc(s.name)}</button>`).join('')}</div><div class="chart-wrap">${svg}<div><div class="chart-caption"><span>Jarak 2D (meter) &middot; titik: sampel mentah &middot; garis: rata-rata per interval</span><span>Hover atau panah kiri/kanan: inspeksi titik</span></div></div></div>`;
 }
 function distanceChartCard(title,subtitle,series,options={},corrText='') {
-  const act=`<div class="chart-card-actions">${corrText?`<span class="distance-corr-badge numeric">${esc(corrText)}</span>`:''}<button class="icon-button" data-action="chart-export" aria-label="Unduh grafik SVG" title="Unduh grafik SVG">${icon('download')}</button></div>`;
-  return card(title,subtitle,distanceChart(series,options),act).replace('<section class="card">','<section class="card chart-card">');
+  const act=`<div class="chart-card-actions">${corrText?`<span class="distance-corr-badge numeric" title="Koefisien korelasi Pearson (r), Spearman (ρ), determinasi (R²), dan jumlah sampel (n)">${esc(corrText)}</span>`:''}<button class="icon-button" data-action="chart-export" aria-label="Studio Ekspor Grafik Akademik" title="Studio Ekspor Grafik Akademik (PDF / PNG 600 DPI / SVG / LaTeX)">${icon('download')}</button></div>`;
+  return card(title,subtitle,distanceChart(series,{title,subtitle,corrText,...options}),act).replace('<section class="card">','<section class="card chart-card">');
+}
+function correlationChart(series,{unit='%',height=252,title='',subtitle='',thresholds=[],corrObj=null,slug='wifi-rssi-pdr-correlation'}={}) {
+  const allPts=series.flatMap(s=>(s.points||[]).filter(p=>finite(p[0])&&finite(p[1])));
+  const computedCorr=corrObj||(allPts.length?computeCorrelation(allPts.map(p=>p[0]),allPts.map(p=>p[1])):null);
+  const chartId=registerChart(series,unit,{kind:'correlation',xMode:'rssi',xUnit:'dBm',xLabel:'Median Wi-Fi RSSI Sisi AP UGV',yLabel:'PDR Observasi UGV',title,subtitle,min:0,max:108,thresholds,correlation:computedCorr,slug});
+  if (!allPts.length) return empty('Belum ada titik korelasi RSSI–PDR','Diperlukan minimal satu jendela node-boot dengan pengukuran Wi-Fi RSSI dan sequence PDR valid.','signal');
+  const xmin=Math.min(-95,Math.min(...allPts.map(p=>p[0]))-2);
+  const xmax=Math.max(-52,Math.max(...allPts.map(p=>p[0]))+3);
+  const ymin=0,ymax=108;
+  const xTickInfo=computeNiceTicks(xmin,xmax,6);
+  const yTicks=[0,20,40,60,80,100];
+  const width=800,left=60,right=20,top=18,bottom=42,ph=height-top-bottom,pw=width-left-right;
+  const x=v=>left+(v-xmin)/(xmax-xmin)*pw,y=v=>top+(ymax-v)/(ymax-ymin)*ph;
+  let svg=`<svg class="chart" tabindex="0" data-chart-id="${chartId}" role="img" aria-label="Grafik korelasi Wi-Fi RSSI terhadap PDR (${allPts.length} titik)" viewBox="0 0 ${width} ${height}" data-xmin="${xmin}" data-xmax="${xmax}" data-ymin="${ymin}" data-ymax="${ymax}" data-left="${left}" data-pw="${pw}" data-top="${top}" data-ph="${ph}" xmlns="http://www.w3.org/2000/svg"><title>${esc(title||'Korelasi Wi-Fi RSSI vs PDR')}</title>`;
+  if (xmin < -88) {
+    const xCliff=Math.min(left+pw,x(-88));
+    svg+=`<rect x="${left}" y="${top}" width="${Math.max(0,xCliff-left).toFixed(1)}" height="${ph}" fill="var(--amber-soft)" opacity="0.65"/>`;
+    svg+=`<text x="${((left+xCliff)/2).toFixed(1)}" y="${top+15}" text-anchor="middle" fill="var(--amber)">Degradasi (&lt; −88 dBm)</text>`;
+  }
+  for(const value of yTicks){const yy=y(value);svg+=`<line class="chart-grid" stroke="var(--chart-grid)" stroke-dasharray="3 4" x1="${left}" y1="${yy}" x2="${width-right}" y2="${yy}"/><line x1="${left-4}" y1="${yy}" x2="${left}" y2="${yy}" stroke="var(--chart-label)" stroke-width="1"/><text text-anchor="end" x="${left-8}" y="${yy+4}" fill="var(--chart-label)">${num(value,0)}</text>`;}
+  for(const value of xTickInfo.ticks){if(value<xmin-1e-9||value>xmax+1e-9)continue;const xx=x(value);svg+=`<line x1="${xx}" y1="${top+ph}" x2="${xx}" y2="${top+ph+4}" stroke="var(--chart-label)" stroke-width="1"/><text text-anchor="middle" x="${xx}" y="${height-20}" fill="var(--chart-label)">${num(value,0)} dBm</text>`;}
+  svg+=`<line x1="${left}" y1="${top}" x2="${left}" y2="${top+ph}" stroke="var(--line-strong)" stroke-width="1"/><line x1="${left}" y1="${top+ph}" x2="${width-right}" y2="${top+ph}" stroke="var(--line-strong)" stroke-width="1"/>`;
+  svg+=`<text class="chart-unit-label" text-anchor="middle" x="${left+pw/2}" y="${height-4}" fill="var(--chart-label)">Median Wi-Fi RSSI Sisi AP UGV (dBm)</text>`;
+  svg+=`<text class="chart-unit-label" text-anchor="start" x="${left}" y="12" fill="var(--chart-label)">PDR (%)</text>`;
+  if (-80>=xmin&&-80<=xmax){const x80=x(-80);svg+=`<line x1="${x80.toFixed(1)}" y1="${top}" x2="${x80.toFixed(1)}" y2="${top+ph}" stroke="var(--teal)" stroke-width="1.3" stroke-dasharray="5 3"/><text x="${(x80+5).toFixed(1)}" y="${top+ph-10}" fill="var(--teal)">usable ≥ −80 dBm</text>`;}
+  if (computedCorr?.valid) {
+    const lx1=Math.min(...allPts.map(p=>p[0])),lx2=Math.max(...allPts.map(p=>p[0]));
+    const ly1=Math.max(ymin,Math.min(ymax,computedCorr.slope*lx1+computedCorr.intercept));
+    const ly2=Math.max(ymin,Math.min(ymax,computedCorr.slope*lx2+computedCorr.intercept));
+    svg+=`<line x1="${x(lx1).toFixed(1)}" y1="${y(ly1).toFixed(1)}" x2="${x(lx2).toFixed(1)}" y2="${y(ly2).toFixed(1)}" stroke="var(--muted)" stroke-width="1.4" stroke-dasharray="3 3"/>`;
+  }
+  for(const [seriesIndex,s] of series.entries()){
+    const vis=seriesHidden(chartId,seriesIndex)?'hidden':'visible';
+    for(const p of (s.points||[])){
+      if(!finite(p[0])||!finite(p[1]))continue;
+      svg+=`<circle class="chart-scatter-dot" data-series-index="${seriesIndex}" visibility="${vis}" cx="${x(p[0]).toFixed(1)}" cy="${y(p[1]).toFixed(1)}" r="4.5" fill="${s.color}" stroke="var(--surface)" stroke-width="1.2"/>`;
+    }
+  }
+  svg+=`</svg>`;
+  return `<div class="legend" aria-label="Pilih seri grafik korelasi">${series.map((s,i)=>`<button class="legend-item" data-chart-legend="${chartId}" data-series="${i}" aria-pressed="${!seriesHidden(chartId,i)}"><span class="legend-line" style="--node-color:${s.color}"></span>${esc(s.name)}</button>`).join('')}</div><div class="chart-wrap">${svg}<div><div class="chart-caption"><span>Tiap titik mewakili 1 jendela node-boot · garis putus: regresi linear OLS</span><span>Hover atau panah kiri/kanan: inspeksi titik</span></div></div></div>`;
+}
+function hop1QosBarChart(qosRows,{height=226,title='Perbandingan PDR & Throughput Hop 1 per Node',subtitle='Ringkasan teragregasi per node sensor WSN → UGV'}={}) {
+  const aggBars=[1,2,3].flatMap(nid=>{
+    const matches=(qosRows||[]).filter(q=>q.node_id===nid);
+    if(!matches.length)return [];
+    const uSum=matches.reduce((a,q)=>a+(q.unique||0),0),eSum=matches.reduce((a,q)=>a+(q.expected||0),0);
+    const pdr=eSum>0?uSum*100/eSum:null;
+    const thrVals=matches.map(q=>q.throughput?.value).filter(finite).map(Number);
+    const thrBps=thrVals.length?thrVals.reduce((a,b)=>a+b,0)/thrVals.length:null;
+    return [{node_id:nid,label:`N${nid} ${NODE[nid].name}`,shortLabel:`N${nid} · ${NODE[nid].name}`,pdr,throughput_bps:thrBps,color:seriesStroke(nid)}];
+  });
+  const chartId=registerChart([{name:'PDR (%)',color:seriesStroke(1),points:[]},{name:'Throughput (kbps)',color:seriesStroke(2),points:[]}],'%',{kind:'bar_qos',barData:aggBars,title,subtitle,slug:'hop1-qos-per-node'});
+  if(!aggBars.length)return empty('Belum ada metrik Hop 1 per node','Perlu telemetry udp_rx valid dari Node 1–3.','qos');
+  const width=800,top=20,bottom=38,ph=height-top-bottom;
+  const drawPanel=(ox,pw,vals,validFn,yMaxRaw,unitLbl,isPct)=>{
+    const yT=computeNiceTicks(0,yMaxRaw,5),yMax=Math.max(yMaxRaw,yT.max),yOf=v=>top+(yMax-v)/yMax*ph;
+    let out=`<text x="${ox}" y="12" class="chart-unit-label" fill="var(--chart-label)">${esc(unitLbl)}</text>`;
+    for(const tv of yT.ticks){if(tv<0||tv>yMax+1e-9)continue;const yy=yOf(tv);out+=`<line class="chart-grid" stroke="var(--chart-grid)" stroke-dasharray="3 4" x1="${ox}" y1="${yy}" x2="${ox+pw}" y2="${yy}"/><text text-anchor="end" x="${ox-7}" y="${yy+4}" fill="var(--chart-label)">${num(tv,isPct?0:1)}</text>`;}
+    out+=`<line x1="${ox}" y1="${top}" x2="${ox}" y2="${top+ph}" stroke="var(--line-strong)" stroke-width="1"/><line x1="${ox}" y1="${top+ph}" x2="${ox+pw}" y2="${top+ph}" stroke="var(--line-strong)" stroke-width="1"/>`;
+    if(isPct&&95<=yMax){const y95=yOf(95);out+=`<line x1="${ox}" y1="${y95}" x2="${ox+pw}" y2="${y95}" stroke="var(--amber)" stroke-width="1.1" stroke-dasharray="4 3"/>`;}
+    const slot=pw/aggBars.length,bw=Math.min(68,slot*0.56);
+    aggBars.forEach((b,i)=>{const v=vals[i]||0,ok=validFn(b),bx=ox+slot*i+(slot-bw)/2,by=yOf(v),bh=Math.max(0,top+ph-by);out+=`<rect x="${bx.toFixed(1)}" y="${by.toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" rx="3" fill="${b.color}"/><text text-anchor="middle" x="${(bx+bw/2).toFixed(1)}" y="${(by-5).toFixed(1)}" fill="var(--ink)">${ok?(isPct?fmtPct(v,2):num(v,2)): 'N/A'}</text><text text-anchor="middle" x="${(bx+bw/2).toFixed(1)}" y="${top+ph+17}" fill="var(--chart-label)">${esc(b.shortLabel)}</text>`;});
+    return out;
+  };
+  const maxThrKbps=Math.max(1,...aggBars.map(b=>finite(b.throughput_bps)?b.throughput_bps/1000:0))*1.22;
+  const svg=`<svg class="chart" tabindex="0" data-chart-id="${chartId}" role="img" aria-label="Grafik perbandingan PDR dan Throughput Hop 1 per node" viewBox="0 0 ${width} ${height}" xmlns="http://www.w3.org/2000/svg"><title>${esc(title)}</title>${drawPanel(54,320,aggBars.map(b=>b.pdr??0),b=>finite(b.pdr),110,'PDR Hop 1 (%)',true)}${drawPanel(448,320,aggBars.map(b=>finite(b.throughput_bps)?b.throughput_bps/1000:0),b=>finite(b.throughput_bps),maxThrKbps,'Throughput Hop 1 (kbps)',false)}</svg>`;
+  return card(title,subtitle,`<div class="chart-wrap">${svg}<div class="chart-caption"><span>PDR (%) &amp; Throughput efektif (kbps) per node WSN</span><span>Garis putus: target 95% PDR</span></div></div>`,'<button class="icon-button" data-action="chart-export" aria-label="Studio Ekspor Grafik Akademik" title="Studio Ekspor Grafik Akademik (PDF / PNG 600 DPI / SVG / LaTeX)">'+icon('download')+'</button>').replace('<section class="card">','<section class="card chart-card">');
 }
 function rssiCard() {
   const series=[];
   for(const [id,node] of Object.entries(NODE)){if(S.filters.node&&String(S.filters.node)!==id)continue;const source=S.summary.rssi[id],stroke=seriesStroke(id);series.push({name:node.name,color:stroke,points:source.raw});if(source.ema.some(p=>finite(p[1])))series.push({name:node.name+' EMA',color:stroke,points:source.ema,dashed:true});}
-  return chartCard('Wi-Fi RSSI (Hop 1)','SoftAP UGV · raw & EMA α = 0,25',series,{unit:'dBm',min:-110,max:-20});
+  return chartCard('Wi-Fi RSSI (Hop 1)','SoftAP UGV · raw & EMA α = 0,25',series,{unit:'dBm',min:-110,max:-20,yLabel:'Wi-Fi RSSI',thresholds:[{axis:'y',value:-80,label:'usable (−80 dBm)',color:'var(--teal)'},{axis:'y',value:-88,label:'degradasi (−88 dBm)',color:'var(--amber)'}],slug:'hop1-wifi-rssi'});
 }
 function sikRssiCard() {
   const sr=S.summary?.sik?.rssi||{},lat=sr.latest||{},ser=sr.series||{};
@@ -351,7 +430,7 @@ function sikRssiCard() {
     <div><span>UAV RSSI</span><strong class="numeric">${finite(lat.uav_rssi_dbm)?num(lat.uav_rssi_dbm,1)+' dBm':'N/A'}</strong></div>
     <div><span>Noise / SNR</span><strong class="numeric">${finite(lat.noise_dbm)?num(lat.noise_dbm,1)+' dBm':'N/A'} / ${finite(lat.snr_db)?num(lat.snr_db,1)+' dB':'N/A'}</strong></div>
   </div>`;
-  return card('SiK 433 MHz RSSI (Hop 2)','UGV & UAV RSSI, Noise Floor & SNR (ATI7 / relay)',`<div class="card-inner">${strip}${lineChart(series,{unit:'dBm',min:-125,max:10})}</div>`,'<button class="icon-button" data-action="chart-export" aria-label="Unduh grafik SVG" title="Unduh grafik SVG">'+icon('download')+'</button>').replace('<section class="card">','<section class="card chart-card">');
+  return card('SiK 433 MHz RSSI (Hop 2)','UGV & UAV RSSI, Noise Floor & SNR (ATI7 / relay)',`<div class="card-inner">${strip}${lineChart(series,{unit:'dBm',min:-125,max:10,title:'SiK 433 MHz RSSI (Hop 2)',subtitle:'UGV & UAV RSSI, Noise Floor & SNR',yLabel:'Level Sinyal SiK',slug:'hop2-sik-rssi'})}</div>`,'<button class="icon-button" data-action="chart-export" aria-label="Studio Ekspor Grafik Akademik" title="Studio Ekspor Grafik Akademik (PDF / PNG 600 DPI / SVG / LaTeX)">'+icon('download')+'</button>').replace('<section class="card">','<section class="card chart-card">');
 }
 function sikStreamCard(limit=12) {
   const frames=(S.summary?.sik?.recent_frames||[]).slice(0,limit);
@@ -592,12 +671,63 @@ function sessionsView() {
 }
 function connectivityView() {
   const c=S.summary.connectivity;
-  const chart=chartCard('Timeline zona','Zone ID terkonfirmasi · gap saat observasi tidak valid',[{name:'Zone ID',color:seriesStroke(1),points:c.series.map(p=>[p[0],p[1],p[2]])}],{unit:'zone',min:0,max:7,step:true});
+  const chart=chartCard('Timeline zona','Zone ID terkonfirmasi · gap saat observasi tidak valid',[{name:'Zone ID',color:seriesStroke(1),points:c.series.map(p=>[p[0],p[1],p[2]])}],{unit:'zone',min:0,max:7,step:true,yLabel:'Zone ID',slug:'wifi-zone-timeline'});
   const total=Object.values(c.occupancy_seconds).reduce((a,b)=>a+b,0);
-  return heading('Konektivitas & zona',sourceCaption(),exportActions())+mobileMonitorTabs()+filters()+realLinkPanel()+`<div class="grid two-columns">${zoneBrief(false)}${card('Durasi zona teramati','Interval valid antar-sampel; tanpa ekstrapolasi akhir',`<div class="card-inner">${Object.entries(c.occupancy_seconds).map(([zone,seconds])=>`<div class="occupancy-bar"><span class="occupancy-label">${ZONES[zone]}</span><div class="occupancy-track"><div class="occupancy-fill" style="width:${total?seconds/total*100:0}%"></div></div><span class="occupancy-value">${num(seconds,1)} s · ${num(total?seconds/total*100:0,1)}%</span></div>`).join('')||'<p class="small">NOT MEASURED · belum ada interval zona yang valid.</p>'}</div>`,'',`<span>Coverage unknown: ${duration(c.unknown_seconds)} · batas gap analisis 3 detik</span>`)}</div><div class="stack">${chart}${rssiCard()}${chartCard('Connected dan usable mask','Bit 1 / 2 / 4 untuk node 1 / 2 / 3',[{name:'Connected',color:seriesStroke(1),points:c.series.map(p=>[p[0],p[3]>=0?p[3]:null,p[2]])},{name:'Usable',color:seriesStroke(2),points:c.series.map(p=>[p[0],p[4]>=0?p[4]:null,p[2]])}],{unit:'mask',min:0,max:7,step:true})}${card('Transisi zona','Diturunkan dari perubahan sampel valid yang berurutan',c.transitions.length?`<div class="table-wrap" tabindex="0" role="region" aria-label="Tabel transisi zona"><table class="data-table"><thead><tr><th>Uptime UGV</th><th>Dari</th><th>Ke</th><th>Basis</th></tr></thead><tbody>${c.transitions.map(t=>`<tr><td>${shortTime(t.time)}</td><td>${ZONES[t.old]}</td><td>${ZONES[t.new]}</td><td>${badge('DERIVED','gray')}</td></tr>`).join('')}</tbody></table></div>`:empty('Tidak ada transisi teramati','Data tetap atau belum cukup untuk menunjukkan perubahan zona.','connectivity'))}</div>`;
+  return heading('Konektivitas & zona',sourceCaption(),exportActions())+mobileMonitorTabs()+filters()+realLinkPanel()+`<div class="grid two-columns">${zoneBrief(false)}${card('Durasi zona teramati','Interval valid antar-sampel; tanpa ekstrapolasi akhir',`<div class="card-inner">${Object.entries(c.occupancy_seconds).map(([zone,seconds])=>`<div class="occupancy-bar"><span class="occupancy-label">${ZONES[zone]}</span><div class="occupancy-track"><div class="occupancy-fill" style="width:${total?seconds/total*100:0}%"></div></div><span class="occupancy-value">${num(seconds,1)} s · ${num(total?seconds/total*100:0,1)}%</span></div>`).join('')||'<p class="small">NOT MEASURED · belum ada interval zona yang valid.</p>'}</div>`,'',`<span>Coverage unknown: ${duration(c.unknown_seconds)} · batas gap analisis 3 detik</span>`)}</div><div class="stack">${chart}${rssiCard()}${chartCard('Connected dan usable mask','Bit 1 / 2 / 4 untuk node 1 / 2 / 3',[{name:'Connected',color:seriesStroke(1),points:c.series.map(p=>[p[0],p[3]>=0?p[3]:null,p[2]])},{name:'Usable',color:seriesStroke(2),points:c.series.map(p=>[p[0],p[4]>=0?p[4]:null,p[2]])}],{unit:'mask',min:0,max:7,step:true,yLabel:'Bitmask',slug:'wifi-connected-usable-mask'})}${card('Transisi zona','Diturunkan dari perubahan sampel valid yang berurutan',c.transitions.length?`<div class="table-wrap" tabindex="0" role="region" aria-label="Tabel transisi zona"><table class="data-table"><thead><tr><th>Uptime UGV</th><th>Dari</th><th>Ke</th><th>Basis</th></tr></thead><tbody>${c.transitions.map(t=>`<tr><td>${shortTime(t.time)}</td><td>${ZONES[t.old]}</td><td>${ZONES[t.new]}</td><td>${badge('DERIVED','gray')}</td></tr>`).join('')}</tbody></table></div>`:empty('Tidak ada transisi teramati','Data tetap atau belum cukup untuk menunjukkan perubahan zona.','connectivity'))}</div>`;
 }
-function fmtCorr(val) {
-  return finite(val) ? `r = ${num(val, 2)}` : 'r = N/A';
+function fmtCorr(val, detail=null) {
+  if (detail && (detail.valid || detail.n !== undefined)) return formatCorrSummary(detail, 'id');
+  return finite(val) ? `r = ${num(val, 3)}` : 'r = N/A';
+}
+function wifiRssiPdrSection() {
+  const useCorpus=S.rssiPdrScope!=='session'&&S.wifiRssiPdrCorpus?.has_data;
+  const src=useCorpus?S.wifiRssiPdrCorpus:(S.summary?.wifi_rssi_pdr||S.wifiRssiPdrCorpus||{});
+  const byNode=src.by_node||{};
+  const corr=src.correlation||{};
+  const series=[1,2,3].flatMap(nid=>{
+    const pts=byNode[String(nid)]||[];
+    if(!pts.length)return [];
+    return [{
+      name:`N${nid} ${NODE[nid].name}`,
+      color:seriesStroke(nid),
+      points:pts.map(p=>[p.rssi_med_dbm,p.pdr_pct,`${p.session_name||'Sesi'} · ${p.unique_rx}/${p.expected_tx} pkt`]),
+    }];
+  });
+  const corrSummary=formatCorrSummary(corr,'id');
+  const scopeControls=`<div class="chart-card-actions">
+    <div class="seg-toggle" role="group" aria-label="Cakupan data korelasi Wi-Fi RSSI dan PDR">
+      <button type="button" class="seg-btn ${useCorpus?'active':''}" data-action="rssi-pdr-scope" data-scope="corpus">Semua Sesi (${num(S.wifiRssiPdrCorpus?.point_count||0)})</button>
+      <button type="button" class="seg-btn ${!useCorpus?'active':''}" data-action="rssi-pdr-scope" data-scope="session">Sesi Aktif (${num(S.summary?.wifi_rssi_pdr?.point_count||0)})</button>
+    </div>
+    <span class="distance-corr-badge numeric" title="Dihitung dengan fungsi korelasi Pearson r, Spearman ρ, dan koefisien determinasi R²">${esc(corrSummary)}</span>
+    <button class="icon-button" data-action="chart-export" aria-label="Studio Ekspor Grafik Akademik" title="Studio Ekspor Grafik Akademik (PDF / PNG 600 DPI / SVG / LaTeX)">${icon('download')}</button>
+  </div>`;
+  const perNodeCorr=src.per_node_correlation||{};
+  const strip=`<div class="distance-meta-strip">
+    <div><span>Korelasi Gabungan (r / &rho; / R&sup2;)</span><strong class="numeric">${esc(corrSummary)}</strong></div>
+    <div><span>N1 SHM</span><strong class="numeric">${esc(formatCorrSummary(perNodeCorr['1'],'id'))}</strong></div>
+    <div><span>N2 STABILITY</span><strong class="numeric">${esc(formatCorrSummary(perNodeCorr['2'],'id'))}</strong></div>
+    <div><span>N3 VICTIM</span><strong class="numeric">${esc(formatCorrSummary(perNodeCorr['3'],'id'))}</strong></div>
+  </div>`;
+  const chartHtml=correlationChart(series,{
+    title:`Korelasi Kekuatan Sinyal Wi-Fi dan PDR (${num(src.point_count||0)} Sesi Node-Boot)`,
+    subtitle:useCorpus?`Agregasi ${num(src.session_count||0)} sesi (${num(src.point_count||0)} jendela node-boot · min. ${num(src.min_expected_used||15)} paket)`:'Jendela node-boot pada sesi aktif',
+    thresholds:[{axis:'x',value:-80,label:'Ambang usable (−80 dBm)',color:'var(--teal)'}],
+    corrObj:corr,
+    slug:'wifi-rssi-pdr-correlation',
+  });
+  const binRows=(src.bins||[]).map(b=>`<tr>
+    <td class="strong numeric">${esc(b.label)}</td>
+    <td class="right numeric">${num(b.count)}</td>
+    <td class="right numeric">${fmtPct(b.pdr_mean,2)}</td>
+    <td class="right numeric">&plusmn; ${num(b.pdr_sd,2)}%</td>
+  </tr>`).join('');
+  return card(
+    'Hop 1 · Korelasi Kekuatan Sinyal Wi-Fi (RSSI) dan PDR',
+    useCorpus?`Lintas ${num(src.session_count||0)} sesi · ${num(src.point_count||0)} jendela node-boot (ambang usable −80 dBm & zona degradasi < −88 dBm)`:'Sesi aktif · hubungan median Wi-Fi RSSI terhadap PDR observasi UGV',
+    `<div class="card-inner">${strip}${chartHtml}${binRows?`<div class="table-wrap" style="margin-top:14px" tabindex="0" role="region" aria-label="Ringkasan interval Wi-Fi RSSI vs PDR"><table class="data-table"><thead><tr><th>Interval RSSI</th><th class="right">Jendela Node-Boot</th><th class="right">Rata-rata PDR</th><th class="right">Simpangan Baku (SD)</th></tr></thead><tbody>${binRows}</tbody></table></div>`:''}</div>`,
+    scopeControls
+  ).replace('<section class="card">','<section class="card chart-card">');
 }
 function distanceAnalysisSection() {
   const da = S.summary?.distance_analysis || {};
@@ -608,6 +738,7 @@ function distanceAnalysisSection() {
   if (h2.has_data) {
     const ds = h2.distance_stats || {};
     const corr = h2.correlations || {};
+    const cDet = h2.correlation_details || {};
     const s2 = h2.series || {};
     const t2 = h2.trend || {};
     const rangeTxt = finite(ds.min) && finite(ds.max) ? `${num(ds.min, 1)} – ${num(ds.max, 1)} m` : 'N/A';
@@ -617,8 +748,8 @@ function distanceAnalysisSection() {
     const strip = `<div class="distance-meta-strip">
       <div><span>Rentang Jarak 2D</span><strong class="numeric">${rangeTxt}</strong></div>
       <div><span>Jarak 3D Maks. / Sampel</span><strong class="numeric">${max3dTxt} · ${num(h2.count)}</strong></div>
-      <div><span>Korelasi Jarak–RSSI (UGV/UAV)</span><strong class="numeric">${fmtCorr(corr.ugv_rssi)} / ${fmtCorr(corr.uav_rssi)}</strong></div>
-      <div><span>Korelasi Jarak–SNR</span><strong class="numeric">${fmtCorr(corr.snr)}</strong></div>
+      <div><span>Korelasi Jarak–RSSI (UGV/UAV)</span><strong class="numeric">${fmtCorr(corr.ugv_rssi, cDet.ugv_rssi)}</strong></div>
+      <div><span>Korelasi Jarak–SNR</span><strong class="numeric">${fmtCorr(corr.snr, cDet.snr)}</strong></div>
     </div>`;
 
     const rssiCard = distanceChartCard(
@@ -628,22 +759,22 @@ function distanceAnalysisSection() {
         {name:'UGV SiK RSSI', color:sikStroke('ugv'), points:s2.ugv_rssi||[], trend:t2.ugv_rssi||[]},
         {name:'UAV SiK RSSI', color:sikStroke('uav'), points:s2.uav_rssi||[], trend:t2.uav_rssi||[], dashed:true},
       ],
-      {unit:'dBm', min:-125, max:0},
-      finite(corr.ugv_rssi) ? `r = ${num(corr.ugv_rssi, 2)}` : ''
+      {unit:'dBm', min:-125, max:0, yLabel:'SiK RSSI', correlation:cDet.ugv_rssi, slug:'hop2-distance-rssi'},
+      fmtCorr(corr.ugv_rssi, cDet.ugv_rssi)
     );
     const snrCard = distanceChartCard(
       'Jarak 2D vs SiK SNR (Hop 2)',
       'Margin Signal-to-Noise Ratio terhadap jarak Horizontal (m)',
       [{name:'SiK SNR', color:'var(--teal)', points:s2.snr||[], trend:t2.snr||[]}],
-      {unit:'dB', min:0},
-      finite(corr.snr) ? `r = ${num(corr.snr, 2)}` : ''
+      {unit:'dB', min:0, yLabel:'SiK SNR', correlation:cDet.snr, slug:'hop2-distance-snr'},
+      fmtCorr(corr.snr, cDet.snr)
     );
     const pdrCard = distanceChartCard(
       'Jarak 2D vs SiK PDR (Hop 2)',
       'Rasio penerimaan frame unik @SIK terhadap jarak 2D',
       [{name:'SiK PDR', color:seriesStroke(1), points:s2.pdr||[], trend:t2.pdr||[]}],
-      {unit:'%', min:0, max:105},
-      finite(corr.pdr) ? `r = ${num(corr.pdr, 2)}` : ''
+      {unit:'%', min:0, max:105, yLabel:'SiK PDR', correlation:cDet.pdr, slug:'hop2-distance-pdr'},
+      fmtCorr(corr.pdr, cDet.pdr)
     );
     const hasH2Owd = (s2.owd || []).some(p => finite(p[1]));
     const rightPerfCard = hasH2Owd
@@ -651,23 +782,23 @@ function distanceAnalysisSection() {
           'Jarak 2D vs OWD Hop 2 (GPS UTC)',
           'One-Way Delay UGV→UAV (NMEA/MAVLink, non-1PPS ±50–150 ms)',
           [{name:'OWD GPS UTC', color:'var(--amber)', points:s2.owd||[], trend:t2.owd||[]}],
-          {unit:'ms', min:0},
-          finite(corr.owd) ? `r = ${num(corr.owd, 2)}` : ''
+          {unit:'ms', min:0, yLabel:'OWD Hop 2', correlation:cDet.owd, slug:'hop2-distance-owd'},
+          fmtCorr(corr.owd, cDet.owd)
         )
       : distanceChartCard(
           'Jarak 2D vs SiK Throughput (Hop 2)',
           'Bitrate efektif @SIK terkonfirmasi terhadap jarak 2D (OWD GPS UTC belum ada di log ini)',
           [{name:'SiK Throughput', color:sikStroke('ugv'), points:s2.throughput||[], trend:t2.throughput||[]}],
-          {unit:'bit/s', min:0},
-          finite(corr.throughput) ? `r = ${num(corr.throughput, 2)}` : ''
+          {unit:'bit/s', min:0, yLabel:'SiK Throughput', correlation:cDet.throughput, slug:'hop2-distance-throughput'},
+          fmtCorr(corr.throughput, cDet.throughput)
         );
     const extraThrCard = hasH2Owd
       ? `<div class="page-section">${distanceChartCard(
           'Jarak 2D vs SiK Throughput (Hop 2)',
           'Bitrate efektif frame @SIK terkonfirmasi UAV terhadap jarak 2D',
           [{name:'SiK Throughput', color:sikStroke('ugv'), points:s2.throughput||[], trend:t2.throughput||[]}],
-          {unit:'bit/s', min:0},
-          finite(corr.throughput) ? `r = ${num(corr.throughput, 2)}` : ''
+          {unit:'bit/s', min:0, yLabel:'SiK Throughput', correlation:cDet.throughput, slug:'hop2-distance-throughput'},
+          fmtCorr(corr.throughput, cDet.throughput)
         )}</div>`
       : '';
 
@@ -708,6 +839,7 @@ function distanceAnalysisSection() {
       return {name:`N${nid} ${NODE[nid].name} PDR`, color:seriesStroke(nid), points:nData.series?.pdr||[], trend:nData.trend?.pdr||[]};
     });
     const h1Corr = h1.correlations || {};
+    const h1CDet = h1.correlation_details || {};
     const h1BinRows = (h1.bins || []).map(b => `<tr>
       <td class="strong numeric">${esc(b.label)}</td>
       <td class="right numeric">${num(b.count)}</td>
@@ -722,8 +854,8 @@ function distanceAnalysisSection() {
       'Menggunakan Pin Manual Node (USER PROVIDED) terhadap trajektori GNSS UGV · OWD Hop 1 tetap NOT MEASURED',
       `<div class="card-inner">
         <div class="grid two-columns">
-          ${distanceChartCard('Jarak 2D vs Wi-Fi RSSI (Hop 1)','SoftAP 2,4 GHz per node',rssiSeries,{unit:'dBm',min:-110,max:-20},finite(h1Corr.rssi)?`r = ${num(h1Corr.rssi,2)}`:'')}
-          ${distanceChartCard('Jarak 2D vs Hop 1 PDR (%)','Keandalan paket UDP node terhadap jarak ke UGV',pdrSeries,{unit:'%',min:0,max:105},finite(h1Corr.pdr)?`r = ${num(h1Corr.pdr,2)}`:'')}
+          ${distanceChartCard('Jarak 2D vs Wi-Fi RSSI (Hop 1)','SoftAP 2,4 GHz per node',rssiSeries,{unit:'dBm',min:-110,max:-20,yLabel:'Wi-Fi RSSI',correlation:h1CDet.rssi,slug:'hop1-distance-wifi-rssi'},fmtCorr(h1Corr.rssi,h1CDet.rssi))}
+          ${distanceChartCard('Jarak 2D vs Hop 1 PDR (%)','Keandalan paket UDP node terhadap jarak ke UGV',pdrSeries,{unit:'%',min:0,max:105,yLabel:'Hop 1 PDR',correlation:h1CDet.pdr,slug:'hop1-distance-pdr'},fmtCorr(h1Corr.pdr,h1CDet.pdr))}
         </div>
         ${h1BinRows?`<div class="table-wrap" style="margin-top:16px" tabindex="0" role="region" aria-label="Ringkasan interval jarak Hop 1"><table class="data-table"><thead><tr><th>Interval Jarak</th><th class="right">Sampel</th><th class="right">Wi-Fi RSSI</th><th class="right">PDR</th><th class="right">Throughput</th><th class="right">OWD Hop 1</th></tr></thead><tbody>${h1BinRows}</tbody></table></div>`:''}
       </div>`,
@@ -749,7 +881,7 @@ function qosView() {
   const sikOwdVal=sikOv.owd?.value;
   const hasSikCharts=(sik.series?.throughput?.some(p=>finite(p[1]))||sik.series?.iat?.some(p=>finite(p[1]))||sik.series?.owd?.some(p=>finite(p[1])));
   const sikCharts=hasSikCharts
-    ? `<div class="grid two-columns page-section">${chartCard('Throughput SiK Radio (UGV → UAV)','Laju terima frame unik @SIK di UAV',[{name:'SiK Throughput',color:sikStroke('ugv'),points:sik.series.throughput||[]}],{unit:'bit/s',min:0})}${sik.series?.owd?.some(p=>finite(p[1]))?chartCard('OWD Hop 2 · GPS UTC (UGV → UAV)','One-Way Delay NMEA/MAVLink (estimasi non-1PPS)',[{name:'OWD Hop 2',color:'var(--amber)',points:sik.series.owd||[]}],{unit:'ms',min:0}):chartCard('IAT SiK Radio (UGV → UAV)','Selang kedatangan antar-frame unik di UAV',[{name:'SiK IAT',color:sikStroke('iat'),points:sik.series.iat||[]}],{unit:'ms',min:0})}</div>`
+    ? `<div class="grid two-columns page-section">${chartCard('Throughput SiK Radio (UGV → UAV)','Laju terima frame unik @SIK di UAV',[{name:'SiK Throughput',color:sikStroke('ugv'),points:sik.series.throughput||[]}],{unit:'bit/s',min:0,yLabel:'Throughput',slug:'hop2-sik-throughput'})}${sik.series?.owd?.some(p=>finite(p[1]))?chartCard('OWD Hop 2 · GPS UTC (UGV → UAV)','One-Way Delay NMEA/MAVLink (estimasi non-1PPS)',[{name:'OWD Hop 2',color:'var(--amber)',points:sik.series.owd||[]}],{unit:'ms',min:0,yLabel:'OWD Hop 2',slug:'hop2-sik-owd'}):chartCard('IAT SiK Radio (UGV → UAV)','Selang kedatangan antar-frame unik di UAV',[{name:'SiK IAT',color:sikStroke('iat'),points:sik.series.iat||[]}],{unit:'ms',min:0,yLabel:'IAT SiK',slug:'hop2-sik-iat'})}</div>`
     : '';
   const rssiSummary=sikRssi.valid?`${finite(sikRssi.ugv_rssi_dbm)?num(sikRssi.ugv_rssi_dbm,1):'—'} / ${finite(sikRssi.uav_rssi_dbm)?num(sikRssi.uav_rssi_dbm,1):'—'} dBm`:'N/A';
   const owdInlineTxt=finite(sikOwdVal)?`${num(sikOwdVal,1)} ms (GPS UTC)`:'NOT MEASURED';
@@ -771,13 +903,13 @@ function qosView() {
     ['IAT variation','Bukan OWD jitter RFC 3393'],
   ];
 
-  return heading('Kualitas jaringan',sourceCaption(),exportActions())+mobileMonitorTabs()+filters()+sikSection+sikCharts+`<div class="page-section">${sikRssiCard()}</div>`+distanceAnalysisSection()+`<div class="page-section">${sikStreamCard(25)}</div><div class="page-section">${qosBrief(false)}</div><div class="page-section">${card('Hop 1 · Detail metrik WSN → UGV per run dan boot','Tidak menggabungkan sequence antar-boot',S.summary.qos.length?`<div class="table-wrap" tabindex="0" role="region" aria-label="Tabel detail QoS WSN ke UGV"><table class="data-table"><thead><tr><th>Node / boot</th><th>Sequence window</th><th class="right">PDR / PLR</th><th class="right">Throughput</th><th class="right">IAT mean</th><th class="right">IAT variation mean</th><th>Cross-check sumber</th></tr></thead><tbody>${S.summary.qos.map(q=>`<tr><td><strong>${q.node_name}</strong><br><code>${esc(q.boot_id||'UNKNOWN')}</code></td><td>${num(q.first_seq)}–${num(q.last_seq)}<br><span class="muted small">${esc(q.clock_basis)}</span></td><td class="right numeric">${fmtPct(q.pdr.value,2)} / ${fmtPct(q.plr.value,2)}</td><td class="right numeric">${fmtBitrateText(q.throughput?.value)}</td><td class="right numeric">${fmtUnit(q.iat.mean,1,'ms')}</td><td class="right numeric">${fmtUnit(q.iat_variation.mean,1,'ms')}</td><td>${badge(q.comparison?.status||'NOT COMPARABLE',q.comparison?.status==='REVIEW_DIFFERENCE'?'amber':'gray')+`<div class="small muted">Logger: ${esc(q.logger_status||'NOT AVAILABLE')}</div>`}</td></tr>`).join('')}</tbody></table></div>`:empty('Metrik WSN belum tersedia','Perlu telemetry udp_rx valid dengan sequence dan timestamp.','qos'))}</div><div class="grid two-columns page-section">${card('Formula PDR, PLR & Throughput','Berlaku konsisten untuk Hop 1 (WSN→UGV) & Hop 2 (SiK UGV→UAV)',`<div class="card-inner"><code class="formula">PDR = unique_RX / (highest_seq − first_seq + 1) × 100   |   PLR = 100 − PDR</code><code class="formula">Throughput = (8 × total_byte_unik) / durasi_observasi_positif   [bit/s]</code><p class="small">Duplicate, OUTSIDE_WINDOW, dan CRC_ERROR tidak menambah unique_RX.</p></div>`)}${card('Waktu & sinkronisasi','Batas interpretasi metrik',`<div class="card-inner">${details(syncRows)}</div>`)}</div>`;
+  return heading('Kualitas jaringan',sourceCaption(),exportActions())+mobileMonitorTabs()+filters()+sikSection+sikCharts+`<div class="page-section">${sikRssiCard()}</div>`+`<div class="page-section">${wifiRssiPdrSection()}</div>`+`<div class="page-section">${hop1QosBarChart(S.summary.qos)}</div>`+distanceAnalysisSection()+`<div class="page-section">${sikStreamCard(25)}</div><div class="page-section">${qosBrief(false)}</div><div class="page-section">${card('Hop 1 · Detail metrik WSN → UGV per run dan boot','Tidak menggabungkan sequence antar-boot',S.summary.qos.length?`<div class="table-wrap" tabindex="0" role="region" aria-label="Tabel detail QoS WSN ke UGV"><table class="data-table"><thead><tr><th>Node / boot</th><th>Sequence window</th><th class="right">PDR / PLR</th><th class="right">Throughput</th><th class="right">IAT mean</th><th class="right">IAT variation mean</th><th>Cross-check sumber</th></tr></thead><tbody>${S.summary.qos.map(q=>`<tr><td><strong>${q.node_name}</strong><br><code>${esc(q.boot_id||'UNKNOWN')}</code></td><td>${num(q.first_seq)}–${num(q.last_seq)}<br><span class="muted small">${esc(q.clock_basis)}</span></td><td class="right numeric">${fmtPct(q.pdr.value,2)} / ${fmtPct(q.plr.value,2)}</td><td class="right numeric">${fmtBitrateText(q.throughput?.value)}</td><td class="right numeric">${fmtUnit(q.iat.mean,1,'ms')}</td><td class="right numeric">${fmtUnit(q.iat_variation.mean,1,'ms')}</td><td>${badge(q.comparison?.status||'NOT COMPARABLE',q.comparison?.status==='REVIEW_DIFFERENCE'?'amber':'gray')+`<div class="small muted">Logger: ${esc(q.logger_status||'NOT AVAILABLE')}</div>`}</td></tr>`).join('')}</tbody></table></div>`:empty('Metrik WSN belum tersedia','Perlu telemetry udp_rx valid dengan sequence dan timestamp.','qos'))}</div><div class="grid two-columns page-section">${card('Formula PDR, PLR & Throughput','Berlaku konsisten untuk Hop 1 (WSN→UGV) & Hop 2 (SiK UGV→UAV)',`<div class="card-inner"><code class="formula">PDR = unique_RX / (highest_seq − first_seq + 1) × 100   |   PLR = 100 − PDR</code><code class="formula">Throughput = (8 × total_byte_unik) / durasi_observasi_positif   [bit/s]</code><p class="small">Duplicate, OUTSIDE_WINDOW, dan CRC_ERROR tidak menambah unique_RX.</p></div>`)}${card('Waktu & sinkronisasi','Batas interpretasi metrik',`<div class="card-inner">${details(syncRows)}</div>`)}</div>`;
 }
 function telemetryView() {
   const node=S.filters.node?Number(S.filters.node):S.nodeTab,config=NODE[node]||NODE[1];
   const features=S.summary.features[node]||{};
   const hasAnySamples=Object.values(features).some(pts=>pts.some(p=>finite(p[0])&&finite(p[1])));
-  return heading('Telemetry node','Nilai fitur dan decision yang tersedia dari payload UDP UGV atau relay SiK UAV.',exportActions())+mobileMonitorTabs()+filters()+`<div class="node-tabs">${Object.entries(NODE).map(([id,n])=>`<button class="node-tab ${Number(id)===node?'active':''}" data-node-tab="${id}"><span class="node-swatch n${id}" aria-hidden="true"></span>${deviceLogo('node', id, {size: 18, compact: true, showBadge: false})}<span>N${id} · ${n.name}</span></button>`).join('')}</div>${hasAnySamples?`<div class="grid two-columns">${Object.entries(features).map(([name,points])=>chartCard(esc(name),`${config.name} · nilai fitur dari payload`,[{name:config.name,color:seriesStroke(node),points}],{unit:name.endsWith('_hz')?'Hz':name.endsWith('_pct')?'%':name.endsWith('_m_s2')?'m/s²':'nilai sumber'})).join('')}</div>`:`<section class="card">${empty(`Belum ada sampel telemetry untuk Node ${node} (${config.name})`,'Sesi atau rentang filter saat ini tidak memuat fitur valid untuk node ini.', 'signal', Object.values(S.filters).some(Boolean)?button('Reset filter','reset-filter','refresh','small'):'')}</section>`}`;
+  return heading('Telemetry node','Nilai fitur dan decision yang tersedia dari payload UDP UGV atau relay SiK UAV.',exportActions())+mobileMonitorTabs()+filters()+`<div class="node-tabs">${Object.entries(NODE).map(([id,n])=>`<button class="node-tab ${Number(id)===node?'active':''}" data-node-tab="${id}"><span class="node-swatch n${id}" aria-hidden="true"></span>${deviceLogo('node', id, {size: 18, compact: true, showBadge: false})}<span>N${id} · ${n.name}</span></button>`).join('')}</div>${hasAnySamples?`<div class="grid two-columns">${Object.entries(features).map(([name,points])=>chartCard(esc(name),`${config.name} · nilai fitur dari payload`,[{name:config.name,color:seriesStroke(node),points}],{unit:name.endsWith('_hz')?'Hz':name.endsWith('_pct')?'%':name.endsWith('_m_s2')?'m/s²':'nilai sumber',yLabel:name,slug:`node${node}-${name}`})).join('')}</div>`:`<section class="card">${empty(`Belum ada sampel telemetry untuk Node ${node} (${config.name})`,'Sesi atau rentang filter saat ini tidak memuat fitur valid untuk node ini.', 'signal', Object.values(S.filters).some(Boolean)?button('Reset filter','reset-filter','refresh','small'):'')}</section>`}`;
 }
 function latestView() {
   const nodes=S.summary.nodes,snapshots=S.summary.snapshots;
@@ -1456,8 +1588,9 @@ function refresh({sessions=true}={}) {
       let key;
       try{
         if(fetchSessions){
-          const [list,live]=await Promise.all([api('/api/sessions'),api('/api/live')]);
+          const [list,live,corpusCorr]=await Promise.all([api('/api/sessions'),api('/api/live'),api('/api/analytics/wifi-rssi-pdr').catch(()=>null)]);
           S.sessions=list;S.live=live;
+          if(corpusCorr)S.wifiRssiPdrCorpus=corpusCorr;
           if(!S.id||!list.some(s=>s.id===S.id))S.id=list[0]?.id||null;
         }
         key=selectionKey();
@@ -1568,7 +1701,7 @@ async function uploadFiles(files) {
     await api(`/api/imports/${job.id}/complete`,{method:'POST',body:'{}'});await watchJob(job.id);
   }catch(e){$('#job-banner').hidden=true;toast(e.message);}
 }
-function exportMenu() {if(!S.id)return toast('Pilih pengujian terlebih dahulu.');modal('Ekspor pengujian','<p>Ekspor menggunakan sesi dan filter aktif. File sumber dipertahankan. Laporan HTML dapat dicetak atau disimpan sebagai PDF melalui browser.</p><div class="import-options"><button class="import-option" data-action="csv-export">'+icon('data')+'<strong>Tabel CSV</strong><span>Seluruh record sesuai filter</span></button><button class="import-option" data-action="json-export">'+icon('file')+'<strong>Ringkasan JSON</strong><span>Metrik, metadata, dan metodologi</span></button><button class="import-option" data-action="html-export">'+icon('methodology')+'<strong>Laporan HTML / PDF</strong><span>Buka laporan lalu Cetak / Simpan PDF</span></button><button class="import-option" data-action="edit-session">'+icon('edit')+'<strong>Metadata pengujian</strong><span>Nama dan catatan pengguna</span></button></div>');}
+function exportMenu() {if(!S.id)return toast('Pilih pengujian terlebih dahulu.');modal('Ekspor pengujian','<p>Ekspor menggunakan sesi dan filter aktif. File sumber dipertahankan. Laporan HTML dapat dicetak atau disimpan sebagai PDF melalui browser.</p><div class="import-options"><button class="import-option" data-action="figures-zip-export">'+icon('qos')+'<strong>Paket Grafik Akademik (.zip)</strong><span>PDF vektor / Matplotlib + potongan kode LaTeX BAB 4</span></button><button class="import-option" data-action="csv-export">'+icon('data')+'<strong>Tabel CSV</strong><span>Seluruh record sesuai filter</span></button><button class="import-option" data-action="json-export">'+icon('file')+'<strong>Ringkasan JSON</strong><span>Metrik, metadata, dan metodologi</span></button><button class="import-option" data-action="html-export">'+icon('methodology')+'<strong>Laporan HTML / PDF</strong><span>Buka laporan lalu Cetak / Simpan PDF</span></button><button class="import-option" data-action="edit-session">'+icon('edit')+'<strong>Metadata pengujian</strong><span>Nama dan catatan pengguna</span></button></div>');}
 
 function openEditSessionModal(s) {
   if(!s)return toast('Sesi tidak ditemukan.');
@@ -1727,7 +1860,9 @@ document.addEventListener('click',async event=>{
       case 'page-next':S.offset+=50;await loadRecords();render();if($('#records-page-next')?.disabled)$('#records-page-prev')?.focus({preventScroll:true});break;
       case 'export':exportMenu();break;
       case 'csv-export':case 'json-export':case 'html-export':{if(!S.id)return toast('Pilih pengujian terlebih dahulu.');const format=target.dataset.action.split('-')[0];window.open(`/api/sessions/${S.id}/export?${params({format})}`,'_blank','noopener');$('#modal').close();break;}
-      case 'chart-export':{const svg=target.closest('.card').querySelector('svg.chart');if(!svg)return toast('Belum ada grafik valid untuk diekspor.');const copy=svg.cloneNode(true);copy.querySelector('[data-brush]')?.remove();copy.querySelector('.chart-selection')?.remove();const blob=new Blob([new XMLSerializer().serializeToString(copy)],{type:'image/svg+xml'});const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=`sanchar-${S.id?.slice(0,8)}-${Date.now()}.svg`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);break;}
+      case 'figures-zip-export':{if(!S.id)return toast('Pilih pengujian terlebih dahulu.');window.open(`/api/sessions/${S.id}/export?${params({format:'figures_zip',preset:'pens_a4',img_format:'pdf',dpi:'600',lang:'id'})}`,'_blank','noopener');$('#modal').close();toast('Mengunduh paket grafik akademik (.zip)…');break;}
+      case 'rssi-pdr-scope':{S.rssiPdrScope=target.dataset.scope==='session'?'session':'corpus';render();break;}
+      case 'chart-export':{const svg=target.closest('.card')?.querySelector('svg.chart');if(!svg)return toast('Belum ada grafik valid untuk diekspor.');await openPublicationModal(svg.dataset.chartId,{sessionId:S.id,apiFn:api,modalFn:modal,toastFn:toast});break;}
       case 'edit-session':openEditSessionModal(S.summary?.session);break;
       case 'save-session':{
         const sid=target.dataset.sessionId||S.id;
@@ -1925,8 +2060,8 @@ $('#modal').addEventListener('click',event=>{if(event.target===$('#modal')){cons
 $('#file-input').addEventListener('change',event=>{uploadFiles([...event.target.files]);event.target.value='';});
 $('#folder-input').addEventListener('change',event=>{uploadFiles([...event.target.files]);event.target.value='';});
 document.addEventListener('pointerdown',event=>{const brush=event.target.closest('[data-brush]');if(!brush)return;const svg=brush.ownerSVGElement,r=svg.getBoundingClientRect();chartDrag={svg,start:(event.clientX-r.left)/r.width*800,rect:svg.querySelector('.chart-selection')};brush.setPointerCapture(event.pointerId);});
-document.addEventListener('pointermove',event=>{if(!chartDrag)return;const r=chartDrag.svg.getBoundingClientRect(),current=Math.max(50,Math.min(780,(event.clientX-r.left)/r.width*800));chartDrag.rect.setAttribute('visibility','visible');chartDrag.rect.setAttribute('x',Math.min(chartDrag.start,current));chartDrag.rect.setAttribute('width',Math.abs(current-chartDrag.start));});
-document.addEventListener('pointerup',event=>{if(!chartDrag)return;const {svg,start,rect}=chartDrag;chartDrag=null;rect.setAttribute('visibility','hidden');const r=svg.getBoundingClientRect(),end=Math.max(50,Math.min(780,(event.clientX-r.left)/r.width*800));if(Math.abs(end-start)<10){render();return;}const min=Number(svg.dataset.xmin),max=Number(svg.dataset.xmax),convert=x=>min+(Math.max(50,Math.min(780,x))-50)/730*(max-min);S.filters.from=convert(Math.min(start,end)).toFixed(2);S.filters.to=convert(Math.max(start,end)).toFixed(2);S.filterDraft={from:S.filters.from,to:S.filters.to};S.offset=0;refresh({sessions:false});});
+document.addEventListener('pointermove',event=>{if(!chartDrag)return;const svg=chartDrag.svg,left=Number(svg.dataset.left||50),pw=Number(svg.dataset.pw||730),rightEdge=left+pw;const r=svg.getBoundingClientRect(),current=Math.max(left,Math.min(rightEdge,(event.clientX-r.left)/r.width*800));chartDrag.rect.setAttribute('visibility','visible');chartDrag.rect.setAttribute('x',Math.min(chartDrag.start,current));chartDrag.rect.setAttribute('width',Math.abs(current-chartDrag.start));});
+document.addEventListener('pointerup',event=>{if(!chartDrag)return;const {svg,start,rect}=chartDrag;chartDrag=null;rect.setAttribute('visibility','hidden');const left=Number(svg.dataset.left||50),pw=Number(svg.dataset.pw||730),rightEdge=left+pw;const r=svg.getBoundingClientRect(),end=Math.max(left,Math.min(rightEdge,(event.clientX-r.left)/r.width*800));if(Math.abs(end-start)<10){render();return;}const min=Number(svg.dataset.xmin),max=Number(svg.dataset.xmax),convert=x=>min+(Math.max(left,Math.min(rightEdge,x))-left)/pw*(max-min);S.filters.from=convert(Math.min(start,end)).toFixed(2);S.filters.to=convert(Math.max(start,end)).toFixed(2);S.filterDraft={from:S.filters.from,to:S.filters.to};S.offset=0;refresh({sessions:false});});
 document.addEventListener('pointercancel',()=>{if(chartDrag){chartDrag=null;render();}});
 installChartInteractions({
   render,

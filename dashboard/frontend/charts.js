@@ -4,8 +4,79 @@ const hidden = new Map();
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const valid = value => value !== null && value !== undefined && value !== '' && Number.isFinite(Number(value));
 
+export function computeNiceTicks(minVal, maxVal, targetCount = 5) {
+    let lo = Number(minVal), hi = Number(maxVal);
+    if (!Number.isFinite(lo) || !Number.isFinite(hi)) return {min: 0, max: 1, step: 0.25, ticks: [0, 0.25, 0.5, 0.75, 1]};
+    if (lo === hi) { lo -= 1; hi += 1; }
+    if (lo > hi) [lo, hi] = [hi, lo];
+    const span = hi - lo;
+    const rawStep = span / Math.max(2, targetCount - 1);
+    const pow10 = Math.pow(10, Math.floor(Math.log10(rawStep)));
+    const frac = rawStep / pow10;
+    const niceFrac = frac <= 1.0 ? 1.0 : frac <= 2.0 ? 2.0 : frac <= 2.5 ? 2.5 : frac <= 5.0 ? 5.0 : 10.0;
+    const step = niceFrac * pow10;
+    const niceMin = Math.floor(lo / step + 1e-9) * step;
+    const niceMax = Math.ceil(hi / step - 1e-9) * step;
+    const ticks = [];
+    for (let v = niceMin; v <= niceMax + step * 0.25; v += step) {
+        ticks.push(Number(v.toPrecision(10)));
+    }
+    return {min: niceMin, max: niceMax, step, ticks};
+}
+
+export function computeCorrelation(xs, ys) {
+    const pairs = [];
+    for (let i = 0; i < Math.min(xs.length, ys.length); i++) {
+        if (valid(xs[i]) && valid(ys[i])) pairs.push([Number(xs[i]), Number(ys[i])]);
+    }
+    const n = pairs.length;
+    if (n < 3) return {n, r: null, r_squared: null, rho: null, slope: null, intercept: null, valid: false, reason: 'n < 3'};
+    const mx = pairs.reduce((s, p) => s + p[0], 0) / n;
+    const my = pairs.reduce((s, p) => s + p[1], 0) / n;
+    let sx2 = 0, sy2 = 0, sxy = 0;
+    for (const [x, y] of pairs) {
+        const dx = x - mx, dy = y - my;
+        sx2 += dx * dx; sy2 += dy * dy; sxy += dx * dy;
+    }
+    if (sx2 <= 0 || sy2 <= 0) return {n, r: null, r_squared: null, rho: null, slope: null, intercept: null, valid: false, reason: 'varian nol'};
+    const r = Math.max(-1, Math.min(1, sxy / Math.sqrt(sx2 * sy2)));
+    const slope = sxy / sx2;
+    const intercept = my - slope * mx;
+    const avgRanks = vals => {
+        const indexed = vals.map((v, i) => ({v, i})).sort((a, b) => a.v - b.v);
+        const ranks = new Array(vals.length);
+        for (let i = 0; i < indexed.length;) {
+            let j = i + 1;
+            while (j < indexed.length && indexed[j].v === indexed[i].v) j++;
+            const avg = (i + 1 + j) / 2;
+            for (let k = i; k < j; k++) ranks[indexed[k].i] = avg;
+            i = j;
+        }
+        return ranks;
+    };
+    const rx = avgRanks(pairs.map(p => p[0]));
+    const ry = avgRanks(pairs.map(p => p[1]));
+    const mrx = (n + 1) / 2, mry = (n + 1) / 2;
+    let srx2 = 0, sry2 = 0, srxy = 0;
+    for (let i = 0; i < n; i++) {
+        const dx = rx[i] - mrx, dy = ry[i] - mry;
+        srx2 += dx * dx; sry2 += dy * dy; srxy += dx * dy;
+    }
+    const rho = (srx2 > 0 && sry2 > 0) ? Math.max(-1, Math.min(1, srxy / Math.sqrt(srx2 * sry2))) : null;
+    return {
+        n,
+        r: Number(r.toFixed(4)),
+        r_squared: Number((r * r).toFixed(4)),
+        rho: rho === null ? null : Number(rho.toFixed(4)),
+        slope,
+        intercept,
+        valid: true,
+        reason: null,
+    };
+}
+
 export function registerChart(series, unit, meta = {}) {
-    const key = [...series.map(s => s.name), unit, meta.xMode || 'time'].join('|');
+    const key = [meta.slug || meta.title || '', ...series.map(s => s.name), unit, meta.xMode || 'time', meta.kind || 'timeseries'].join('|');
     let hash = 0;
     for (const c of key) hash = ((hash << 5) - hash + c.charCodeAt(0)) | 0;
     const id = `chart-${hash >>> 0}`;
@@ -13,6 +84,8 @@ export function registerChart(series, unit, meta = {}) {
     return id;
 }
 
+export const getChartModel = id => charts.get(id) || null;
+export const getHiddenSeries = id => hidden.get(id) ? new Set(hidden.get(id)) : new Set();
 export const seriesHidden = (id, index) => hidden.get(id)?.has(index) || false;
 
 function clearCrosshair(svg) {
@@ -32,9 +105,10 @@ function drawCrosshair(svg, time, samples) {
     layer.replaceChildren();
     const xmin = Number(svg.dataset.xmin), xmax = Number(svg.dataset.xmax);
     const ymin = Number(svg.dataset.ymin), ymax = Number(svg.dataset.ymax);
+    const left = Number(svg.dataset.left || 50), pw = Number(svg.dataset.pw || 730);
     const top = Number(svg.dataset.top || 16), ph = Number(svg.dataset.ph || 190);
     if (!Number.isFinite(xmin) || !Number.isFinite(xmax) || xmax <= xmin) return;
-    const xOf = t => 50 + Math.max(0, Math.min(1, (t - xmin) / (xmax - xmin))) * 730;
+    const xOf = t => left + Math.max(0, Math.min(1, (t - xmin) / (xmax - xmin))) * pw;
     const yOf = v => top + (ymax - v) / (ymax - ymin) * ph;
 
     const cx = xOf(time);
@@ -92,7 +166,8 @@ export function installChartInteractions({render, range, details}) {
     function inspect(svg, time, clientX, clientY, fromKeyboard = false) {
         const model = charts.get(svg.dataset.chartId);
         if (!model) return;
-        const isDist = model.meta?.xMode === 'distance';
+        const isDist = model.meta?.xMode === 'distance' || model.meta?.xMode === 'rssi';
+        const isCorrRssi = model.meta?.xMode === 'rssi';
         if (activeSvg && activeSvg !== svg) clearCrosshair(activeSvg);
         activeSvg = svg;
         const samples = model.series.flatMap((series, index) => {
@@ -109,6 +184,7 @@ export function installChartInteractions({render, range, details}) {
                 run: isDist ? null : (point[2] ?? null),
                 boot: isDist ? null : (point[3] ?? null),
                 t_s: isDist ? (point[2] ?? null) : point[0],
+                meta_label: isCorrRssi ? (point[2] ?? null) : null,
             }];
         });
         selected = {svg, time, samples};
@@ -116,9 +192,11 @@ export function installChartInteractions({render, range, details}) {
 
         tooltip.replaceChildren();
         const title = document.createElement('strong');
-        title.textContent = isDist
-            ? `Jarak 2D ${time.toLocaleString('id-ID', {maximumFractionDigits: 1})} m`
-            : `Uptime UGV ${time.toLocaleString('id-ID', {maximumFractionDigits: 2})} s`;
+        title.textContent = isCorrRssi
+            ? `Wi-Fi RSSI ${time.toLocaleString('id-ID', {maximumFractionDigits: 1})} dBm`
+            : isDist
+                ? `Jarak 2D ${time.toLocaleString('id-ID', {maximumFractionDigits: 1})} m`
+                : `Uptime UGV ${time.toLocaleString('id-ID', {maximumFractionDigits: 2})} s`;
         tooltip.append(title);
         for (const sample of samples) {
             const row = document.createElement('div');
@@ -127,9 +205,11 @@ export function installChartInteractions({render, range, details}) {
             swatch.className = 'chart-tooltip-dot';
             swatch.style.background = sample.color || 'var(--muted)';
             const text = document.createElement('span');
-            const xSuffix = isDist
-                ? ` · d=${Number(sample.uptime_ugv_s).toLocaleString('id-ID', {maximumFractionDigits: 1})} m${sample.t_s != null ? ` (t=${Number(sample.t_s).toLocaleString('id-ID', {maximumFractionDigits: 0})} s)` : ''}`
-                : ` · t=${sample.uptime_ugv_s} s`;
+            const xSuffix = isCorrRssi
+                ? ` · RSSI ${Number(sample.uptime_ugv_s).toLocaleString('id-ID', {maximumFractionDigits: 1})} dBm${sample.meta_label ? ` (${sample.meta_label})` : ''}`
+                : isDist
+                    ? ` · d=${Number(sample.uptime_ugv_s).toLocaleString('id-ID', {maximumFractionDigits: 1})} m${sample.t_s != null ? ` (t=${Number(sample.t_s).toLocaleString('id-ID', {maximumFractionDigits: 0})} s)` : ''}`
+                    : ` · t=${sample.uptime_ugv_s} s`;
             text.textContent = `${sample.series}: ${sample.value === null ? 'N/A · gap' : Number(sample.value).toLocaleString('id-ID', {maximumFractionDigits: 3}) + ' ' + sample.unit}${xSuffix}`;
             row.append(swatch, text);
             tooltip.append(row);
@@ -149,7 +229,8 @@ export function installChartInteractions({render, range, details}) {
         if (!svg) { hideTooltip(); return; }
         if (event.buttons) { hideTooltip(); return; }
         const r = svg.getBoundingClientRect();
-        const ratio = Math.max(0, Math.min(1, ((event.clientX - r.left) / r.width * 800 - 50) / 730));
+        const left = Number(svg.dataset.left || 50), pw = Number(svg.dataset.pw || 730);
+        const ratio = Math.max(0, Math.min(1, ((event.clientX - r.left) / r.width * 800 - left) / pw));
         inspect(svg, Number(svg.dataset.xmin) + ratio * (Number(svg.dataset.xmax) - Number(svg.dataset.xmin)), event.clientX, event.clientY, false);
     }
 
@@ -160,7 +241,7 @@ export function installChartInteractions({render, range, details}) {
     function zoom(svg, direction) {
         if (!svg) return;
         const model = charts.get(svg.dataset.chartId);
-        if (model?.meta?.xMode === 'distance') return;
+        if (model?.meta?.xMode === 'distance' || model?.meta?.xMode === 'rssi' || model?.meta?.kind === 'bar_qos') return;
         const min = Number(svg.dataset.xmin), max = Number(svg.dataset.xmax);
         const center = (min + max) / 2, half = (max - min) * (direction === 'in' ? .25 : 1);
         hideTooltip();

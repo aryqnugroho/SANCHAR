@@ -18,10 +18,11 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from .accel import active_engine, export_csv_ndjson
-from .analysis import summarize
+from .analysis import summarize, summarize_wifi_rssi_pdr_corpus
 from .capture import CaptureService
 from .config import Settings
 from .importers import ImportService
+from .plot_export import get_export_capabilities, render_figure, render_session_figures_zip
 from .store import Store, filter_node_pins, sanitize_map_pins
 
 MAP_TILE_PROVIDERS = {
@@ -125,6 +126,8 @@ class Application:
         self.cache_lock = threading.Lock()
         self._sessions_cache = None
         self._sessions_lock = threading.Lock()
+        self._corpus_rssi_pdr_cache = None
+        self._corpus_lock = threading.Lock()
 
     def _summary_entry(self, sid, filters):
         revision = self.store.session(sid)["revision"]
@@ -184,6 +187,17 @@ class Application:
         if accept_gzip and entry["gzip"] is not None:
             return entry["gzip"], True
         return encoded, False
+
+    def wifi_rssi_pdr_corpus(self):
+        seq = self.store.change_seq()
+        with self._corpus_lock:
+            cached = self._corpus_rssi_pdr_cache
+            if cached is not None and cached[0] == seq:
+                return cached[1]
+        data = redact(summarize_wifi_rssi_pdr_corpus(self.store))
+        with self._corpus_lock:
+            self._corpus_rssi_pdr_cache = (seq, data)
+        return data
 
     def get_saved_map_pins(self):
         profiles = self.store.get_saved_map_pin_profiles()
@@ -423,9 +437,9 @@ def make_handler(application):
                 return self.respond({"error": detail, "status": code}, status=code)
             return super().send_error(code, message, explain)
 
-        def body_json(self):
+        def body_json(self, max_bytes=65536):
             size = int(self.headers.get("Content-Length", 0))
-            if size > 65536 or size < 0:
+            if size > max_bytes or size < 0:
                 raise ValueError("Request JSON terlalu besar.")
             result = json.loads(self.rfile.read(size) or b"{}")
             if not isinstance(result, dict):
@@ -445,6 +459,10 @@ def make_handler(application):
                 query = {k: v[-1] for k, v in parse_qs(url.query).items()}
                 if path == "/api/health":
                     return self.respond({"ok": True, "version": "dashboard-2", "local_only": True, "engine": active_engine()})
+                if path == "/api/export/capabilities" and self.command == "GET":
+                    return self.respond(get_export_capabilities())
+                if path == "/api/analytics/wifi-rssi-pdr" and self.command == "GET":
+                    return self.respond(app.wifi_rssi_pdr_corpus())
                 if self.command == "GET" and path == "/api/events":
                     return self.events()
                 if path == "/api/sessions" and self.command == "GET":
@@ -489,10 +507,18 @@ def make_handler(application):
                 match = re.fullmatch(r"/api/jobs/([a-f0-9]{32})", path)
                 if match and self.command == "GET":
                     return self.respond(app.imports.job(match[1]))
-                match = re.fullmatch(r"/api/sessions/([a-f0-9]{32})(?:/(analysis|records|export))?", path)
+                match = re.fullmatch(r"/api/sessions/([a-f0-9]{32})(?:/(analysis|records|export/figure|export))?", path)
                 if match:
                     sid, operation = match.groups()
                     session = app.store.session(sid)
+                    if self.command == "POST" and operation == "export/figure":
+                        spec = self.body_json(max_bytes=8_000_000)
+                        payload, mime, filename = render_figure(spec)
+                        return self.respond(
+                            payload,
+                            content_type=mime,
+                            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+                        )
                     if self.command == "PATCH" and operation is None:
                         data = self.body_json()
                         if "name" in data:
@@ -597,13 +623,24 @@ def make_handler(application):
 
         def export(self, sid, filters):
             kind = filters.get("format", "json")
+            if kind == "figures_zip":
+                payload = render_session_figures_zip(
+                    app.summary(sid, filters),
+                    filters,
+                    corpus_rssi_pdr=app.wifi_rssi_pdr_corpus(),
+                )
+                return self.respond(
+                    payload,
+                    content_type="application/zip",
+                    headers={"Content-Disposition": f'attachment; filename="sanchar-figures-{sid[:8]}.zip"'},
+                )
             if kind == "html":
                 return self.respond(report_html(app.summary(sid, filters)), content_type="text/html; charset=utf-8")
             if kind == "json":
                 payload, is_gz = app.summary_payload(sid, filters, accept_gzip=self._accepts_gzip())
                 return self.respond(payload, headers={"Content-Disposition": f'attachment; filename="ugv-{sid[:8]}.json"'}, precompressed=is_gz)
             if kind != "csv":
-                raise ValueError("Format ekspor harus CSV, JSON, atau HTML.")
+                raise ValueError("Format ekspor harus CSV, JSON, HTML, atau Paket Grafik ZIP.")
             if active_engine() == "rust":
                 ndjson = b"\n".join(app.store.iter_raw_blobs(sid, filters))
                 accept_gz = self._accepts_gzip()

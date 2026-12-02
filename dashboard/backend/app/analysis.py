@@ -803,18 +803,84 @@ def summarize_spatial(records, telemetry, states, session, time_of, sik=None, *,
     }
 
 
-def _pearson_r(xs, ys):
-    pairs = [(nx, ny) for raw_x, raw_y in zip(xs, ys) if (nx := number(raw_x)) is not None and (ny := number(raw_y)) is not None]
-    if len(pairs) < 3:
-        return None
-    mx = sum(p[0] for p in pairs) / len(pairs)
-    my = sum(p[1] for p in pairs) / len(pairs)
+def compute_correlation(xs, ys):
+    """Compute Pearson r, R-squared, Spearman rank rho, and OLS slope/intercept for paired finite values."""
+    pairs = [
+        (nx, ny)
+        for raw_x, raw_y in zip(xs, ys)
+        if (nx := number(raw_x)) is not None and (ny := number(raw_y)) is not None
+    ]
+    n = len(pairs)
+    if n < 3:
+        return {
+            "n": n,
+            "r": None,
+            "r_squared": None,
+            "rho": None,
+            "slope": None,
+            "intercept": None,
+            "valid": False,
+            "reason": "n < 3",
+        }
+    mx = sum(p[0] for p in pairs) / n
+    my = sum(p[1] for p in pairs) / n
     sx2 = sum((p[0] - mx) ** 2 for p in pairs)
     sy2 = sum((p[1] - my) ** 2 for p in pairs)
     if sx2 <= 0 or sy2 <= 0:
-        return None
+        return {
+            "n": n,
+            "r": None,
+            "r_squared": None,
+            "rho": None,
+            "slope": None,
+            "intercept": None,
+            "valid": False,
+            "reason": "varian nol",
+        }
     sxy = sum((p[0] - mx) * (p[1] - my) for p in pairs)
-    return round(max(-1.0, min(1.0, sxy / math.sqrt(sx2 * sy2))), 4)
+    r_val = max(-1.0, min(1.0, sxy / math.sqrt(sx2 * sy2)))
+    slope = sxy / sx2
+    intercept = my - slope * mx
+
+    def _avg_ranks(vals):
+        indexed = sorted(enumerate(vals), key=lambda item: item[1])
+        ranks = [0.0] * len(vals)
+        i = 0
+        while i < len(indexed):
+            j = i + 1
+            while j < len(indexed) and indexed[j][1] == indexed[i][1]:
+                j += 1
+            avg_rank = (i + 1 + j) / 2.0
+            for k in range(i, j):
+                ranks[indexed[k][0]] = avg_rank
+            i = j
+        return ranks
+
+    rx = _avg_ranks([p[0] for p in pairs])
+    ry = _avg_ranks([p[1] for p in pairs])
+    mrx = sum(rx) / n
+    mry = sum(ry) / n
+    srx2 = sum((a - mrx) ** 2 for a in rx)
+    sry2 = sum((b - mry) ** 2 for b in ry)
+    rho_val = None
+    if srx2 > 0 and sry2 > 0:
+        srxy = sum((a - mrx) * (b - mry) for a, b in zip(rx, ry))
+        rho_val = round(max(-1.0, min(1.0, srxy / math.sqrt(srx2 * sry2))), 4)
+
+    return {
+        "n": n,
+        "r": round(r_val, 4),
+        "r_squared": round(r_val * r_val, 4),
+        "rho": rho_val,
+        "slope": round(slope, 6),
+        "intercept": round(intercept, 6),
+        "valid": True,
+        "reason": None,
+    }
+
+
+def _pearson_r(xs, ys):
+    return compute_correlation(xs, ys)["r"]
 
 
 def _thin_distance_points(points, limit=300):
@@ -995,13 +1061,14 @@ def summarize_distance_analysis(records, telemetry, zones, spatial, time_of, *, 
         k: [[b["center_m"], b[f"{k}_mean"]] for b in hop2_bins if b.get(f"{k}_mean") is not None]
         for k in hop2_metrics
     }
-    hop2_corr = {
-        k: _pearson_r(
+    hop2_corr_details = {
+        k: compute_correlation(
             [r["d2d"] for r in hop2_rows if r.get(k) is not None],
             [r[k] for r in hop2_rows if r.get(k) is not None],
         )
         for k in hop2_metrics
     }
+    hop2_corr = {k: hop2_corr_details[k]["r"] for k in hop2_metrics}
     hop2_out = {
         "has_data": bool(hop2_rows),
         "count": len(hop2_rows),
@@ -1012,6 +1079,7 @@ def summarize_distance_analysis(records, telemetry, zones, spatial, time_of, *, 
         "series": hop2_series,
         "trend": hop2_trend,
         "correlations": hop2_corr,
+        "correlation_details": hop2_corr_details,
     }
 
     # Hop 1 (WSN Nodes 1/2/3 <-> UGV): pair Node manual pin (USER PROVIDED) or Node GNSS with UGV GNSS timeline.
@@ -1102,6 +1170,13 @@ def summarize_distance_analysis(records, telemetry, zones, spatial, time_of, *, 
                 hop1_all_rows.append(row)
 
         n_bins = _distance_bins(n_rows, ("rssi", "pdr", "throughput"))
+        n_corr_details = {
+            k: compute_correlation(
+                [r["d2d"] for r in n_rows if r.get(k) is not None],
+                [r[k] for r in n_rows if r.get(k) is not None],
+            )
+            for k in ("rssi", "pdr", "throughput")
+        }
         hop1_by_node[str(nid)] = {
             "node_id": nid,
             "node_name": nname,
@@ -1118,16 +1193,18 @@ def summarize_distance_analysis(records, telemetry, zones, spatial, time_of, *, 
                 k: [[b["center_m"], b[f"{k}_mean"]] for b in n_bins if b.get(f"{k}_mean") is not None]
                 for k in ("rssi", "pdr", "throughput")
             },
-            "correlations": {
-                k: _pearson_r(
-                    [r["d2d"] for r in n_rows if r.get(k) is not None],
-                    [r[k] for r in n_rows if r.get(k) is not None],
-                )
-                for k in ("rssi", "pdr", "throughput")
-            },
+            "correlations": {k: n_corr_details[k]["r"] for k in ("rssi", "pdr", "throughput")},
+            "correlation_details": n_corr_details,
         }
 
     hop1_bins = _distance_bins(hop1_all_rows, ("rssi", "pdr", "throughput"))
+    hop1_corr_details = {
+        k: compute_correlation(
+            [r["d2d"] for r in hop1_all_rows if r.get(k) is not None],
+            [r[k] for r in hop1_all_rows if r.get(k) is not None],
+        )
+        for k in ("rssi", "pdr", "throughput")
+    }
     hop1_out = {
         "has_data": bool(hop1_all_rows),
         "count": len(hop1_all_rows),
@@ -1137,13 +1214,8 @@ def summarize_distance_analysis(records, telemetry, zones, spatial, time_of, *, 
         "by_node": hop1_by_node,
         "bins": hop1_bins,
         "distance_stats": statistics([r["d2d"] for r in hop1_all_rows]),
-        "correlations": {
-            k: _pearson_r(
-                [r["d2d"] for r in hop1_all_rows if r.get(k) is not None],
-                [r[k] for r in hop1_all_rows if r.get(k) is not None],
-            )
-            for k in ("rssi", "pdr", "throughput")
-        },
+        "correlations": {k: hop1_corr_details[k]["r"] for k in ("rssi", "pdr", "throughput")},
+        "correlation_details": hop1_corr_details,
         "owd_note": "NOT MEASURED (Node WSN belum memakai GPS UTC)",
     }
     return {"hop2": hop2_out, "hop1": hop1_out}
@@ -1389,6 +1461,175 @@ def summarize_hardware(records, storage, spatial, *, gps_pre=None, storage_pre=N
     return {"microsd": microsd, "ugv_gps": ugv_gps}
 
 
+def _build_wifi_rssi_pdr_summary(points, *, min_expected_used=1, session_count=1):
+    """Aggregate Wi-Fi RSSI vs PDR scatter points, 5 dBm binned trend, and correlation stats."""
+    by_node = {str(nid): [] for nid in NODE_NAMES}
+    for pt in points:
+        nid = str(pt.get("node_id") or "")
+        if nid in by_node:
+            by_node[nid].append(pt)
+
+    xs = [pt["rssi_med_dbm"] for pt in points]
+    ys = [pt["pdr_pct"] for pt in points]
+    overall_corr = compute_correlation(xs, ys)
+    per_node_corr = {
+        str(nid): compute_correlation(
+            [pt["rssi_med_dbm"] for pt in by_node[str(nid)]],
+            [pt["pdr_pct"] for pt in by_node[str(nid)]],
+        )
+        for nid in NODE_NAMES
+    }
+
+    grouped_bins = defaultdict(list)
+    for pt in points:
+        b_idx = int(math.floor(pt["rssi_med_dbm"] / 5.0))
+        grouped_bins[b_idx].append(pt["pdr_pct"])
+    bins = []
+    trend = []
+    for b_idx in sorted(grouped_bins):
+        vals = grouped_bins[b_idx]
+        min_dbm = b_idx * 5.0
+        max_dbm = min_dbm + 5.0
+        center = round(min_dbm + 2.5, 1)
+        p_mean = round(mean(vals), 2)
+        p_sd = round(pstdev(vals), 2) if len(vals) > 1 else 0.0
+        bins.append({
+            "label": f"{int(min_dbm)} s.d. {int(max_dbm)} dBm",
+            "min_dbm": min_dbm,
+            "max_dbm": max_dbm,
+            "center_dbm": center,
+            "count": len(vals),
+            "pdr_mean": p_mean,
+            "pdr_sd": p_sd,
+        })
+        trend.append([center, p_mean])
+
+    return {
+        "has_data": bool(points),
+        "point_count": len(points),
+        "session_count": session_count,
+        "min_expected_used": min_expected_used,
+        "points": points,
+        "by_node": by_node,
+        "bins": bins,
+        "trend": trend,
+        "correlation": overall_corr,
+        "per_node_correlation": per_node_corr,
+        "thresholds": {"usable_dbm": -80.0, "cliff_dbm": -88.0},
+    }
+
+
+def _session_wifi_rssi_pdr(session, qos, rssi):
+    points = []
+    for q in qos or ():
+        nid = q.get("node_id")
+        pdr_val = number((q.get("pdr") or {}).get("value"))
+        if nid not in NODE_NAMES or pdr_val is None:
+            continue
+        r_stats = (rssi.get(nid) or {}).get("statistics") or {}
+        r_med = number(r_stats.get("median"))
+        r_mean = number(r_stats.get("mean"))
+        if r_med is None:
+            continue
+        points.append({
+            "session_id": session.get("id"),
+            "session_name": session.get("name"),
+            "node_id": nid,
+            "node_name": NODE_NAMES[nid],
+            "ugv_boot_id": q.get("run") or "UNKNOWN",
+            "boot_id": q.get("boot_id") or "UNKNOWN",
+            "unique_rx": q.get("unique") or 0,
+            "expected_tx": q.get("expected") or 0,
+            "pdr_pct": round(pdr_val, 2),
+            "rssi_med_dbm": round(r_med, 1),
+            "rssi_mean_dbm": round(r_mean, 1) if r_mean is not None else round(r_med, 1),
+            "iat_med_ms": round(number((q.get("iat") or {}).get("median")), 1) if number((q.get("iat") or {}).get("median")) is not None else None,
+        })
+    return _build_wifi_rssi_pdr_summary(points, min_expected_used=1, session_count=1)
+
+
+def summarize_wifi_rssi_pdr_corpus(store, min_expected=15):
+    """Aggregate Wi-Fi RSSI vs PDR across all indexed sessions for correlation analysis."""
+    sessions = store.sessions()
+    raw_points = []
+    sessions_with_data = set()
+
+    for sess in sessions:
+        sid = sess["id"]
+        groups = defaultdict(lambda: {"seqs": set(), "rssis": [], "iats": []})
+        wifi_run_rssis = defaultdict(list)  # (ugv_boot_id, node_id) -> [rssi]
+        wifi_node_rssis = defaultdict(list)  # node_id -> [rssi]
+
+        for r in store.iter_data(sid):
+            rt = r.get("record_type")
+            if rt == "udp_rx":
+                nid = r.get("node_id")
+                if nid not in NODE_NAMES:
+                    continue
+                ugv_boot = r.get("ugv_boot_id") or "UNKNOWN"
+                boot = r.get("boot_id") or "UNKNOWN"
+                g = groups[(ugv_boot, nid, boot)]
+                seq = number(r.get("seq"))
+                if r.get("status") in {"ACCEPTED", "OUT_OF_ORDER"} and seq is not None and seq > 0:
+                    g["seqs"].add(int(seq))
+                rv = number(r.get("rssi_dbm"))
+                if rv is not None and (r.get("rssi_valid") is True or (-120.0 <= rv <= 0.0)):
+                    g["rssis"].append(rv)
+                iv = number(r.get("logger_iat_ms"))
+                if iv is not None and iv >= 0:
+                    g["iats"].append(iv)
+            elif rt == "wifi_status" and r.get("wifi_monitor_ok") is True:
+                ugv_boot = r.get("ugv_boot_id") or "UNKNOWN"
+                for node_entry in r.get("nodes", []):
+                    nid = node_entry.get("node_id")
+                    rv = number(node_entry.get("rssi_dbm"))
+                    if nid in NODE_NAMES and node_entry.get("rssi_valid") is True and rv is not None:
+                        wifi_run_rssis[(ugv_boot, nid)].append(rv)
+                        wifi_node_rssis[nid].append(rv)
+
+        for (ugv_boot, nid, boot), g in sorted(groups.items()):
+            seqs = g["seqs"]
+            if not seqs:
+                continue
+            exp_tx = max(seqs) - min(seqs) + 1
+            if exp_tx <= 0:
+                continue
+            unique_rx = len(seqs)
+            pdr_pct = round(unique_rx * 100.0 / exp_tx, 2)
+            rssis = g["rssis"] or wifi_run_rssis.get((ugv_boot, nid)) or wifi_node_rssis.get(nid) or []
+            if not rssis:
+                continue
+            sessions_with_data.add(sid)
+            raw_points.append({
+                "session_id": sid,
+                "session_name": sess.get("name"),
+                "captured_at": sess.get("captured_at"),
+                "node_id": nid,
+                "node_name": NODE_NAMES[nid],
+                "ugv_boot_id": ugv_boot,
+                "boot_id": boot,
+                "unique_rx": unique_rx,
+                "expected_tx": exp_tx,
+                "pdr_pct": pdr_pct,
+                "rssi_med_dbm": round(median(rssis), 1),
+                "rssi_mean_dbm": round(mean(rssis), 1),
+                "iat_med_ms": round(median(g["iats"]), 1) if g["iats"] else None,
+            })
+
+    filtered = [pt for pt in raw_points if pt["expected_tx"] >= min_expected]
+    used_min = min_expected
+    if not filtered and raw_points:
+        filtered = [pt for pt in raw_points if pt["expected_tx"] >= 5]
+        used_min = 5 if filtered else 1
+        if not filtered:
+            filtered = list(raw_points)
+    return _build_wifi_rssi_pdr_summary(
+        filtered,
+        min_expected_used=used_min,
+        session_count=len({pt["session_id"] for pt in filtered}) if filtered else len(sessions_with_data),
+    )
+
+
 def _record_time(record):
     uptime = number(record.get("rx_uptime_ms"))
     if uptime is not None:
@@ -1450,6 +1691,7 @@ def _build_summary_output(
         "nodes": states, "nodes_run": states_run,
         "spatial": spatial,
         "distance_analysis": distance_analysis,
+        "wifi_rssi_pdr": _session_wifi_rssi_pdr(session, qos, rssi),
         "hardware": hardware,
         "storage": storage_block,
         "snapshots": snapshots[-100:], "issues": issues, "files": files,
