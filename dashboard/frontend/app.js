@@ -53,6 +53,7 @@ const ICONS = {
   edit:'M15 4l5 5 M4 20l4-1L21 6l-5-5L3 14l1 6z',link:'M9 15l6-6 M7 17l-2 2a4 4 0 0 1-5-5l5-5a4 4 0 0 1 5 0 M17 7l2-2a4 4 0 0 1 5 5l-5 5a4 4 0 0 1-5 0',
   trash:'M3 6h18 M8 6V4h8v2 M6 6l1 14h10l1-14 M10 11v6 M14 11v6',
   sliders:'M4 7h16 M4 17h16 M9 4v6 M15 14v6',
+  map:'M12 21s-6-5.3-6-10a6 6 0 1 1 12 0c0 4.7-6 10-6 10z M12 11a2 2 0 1 0 0-4 2 2 0 0 0 0 4z',
   bluetooth:'M7 7l10 10-5 4V3l5 4L7 17',
   sun:'M12 3v2 M12 19v2 M4.9 4.9l1.4 1.4 M17.7 17.7l1.4 1.4 M3 12h2 M19 12h2 M4.9 19.1l1.4-1.4 M17.7 6.3l1.4-1.4 M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z',
   moon:'M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z',
@@ -407,7 +408,7 @@ function hop1QosBarChart(qosRows,{height=226,title='Perbandingan PDR & Throughpu
   if(!aggBars.length)return empty('Belum ada metrik Hop 1 per node','Perlu telemetry udp_rx valid dari Node 1–3.','qos');
   const width=800,top=20,bottom=38,ph=height-top-bottom;
   const drawPanel=(ox,pw,vals,validFn,yMaxRaw,unitLbl,isPct)=>{
-    const yT=computeNiceTicks(0,yMaxRaw,5),yMax=Math.max(yMaxRaw,yT.max),yOf=v=>top+(yMax-v)/yMax*ph;
+    const yT=isPct?{min:0,max:100,ticks:[0,25,50,75,100]}:computeNiceTicks(0,yMaxRaw,5),yMax=isPct?100:Math.max(yMaxRaw,yT.max),yOf=v=>top+(yMax-Math.max(0,Math.min(yMax,v)))/yMax*ph;
     let out=`<text x="${ox}" y="12" class="chart-unit-label" fill="var(--chart-label)">${esc(unitLbl)}</text>`;
     for(const tv of yT.ticks){if(tv<0||tv>yMax+1e-9)continue;const yy=yOf(tv);out+=`<line class="chart-grid" stroke="var(--chart-grid)" stroke-dasharray="3 4" x1="${ox}" y1="${yy}" x2="${ox+pw}" y2="${yy}"/><text text-anchor="end" x="${ox-7}" y="${yy+4}" fill="var(--chart-label)">${num(tv,isPct?0:1)}</text>`;}
     out+=`<line x1="${ox}" y1="${top}" x2="${ox}" y2="${top+ph}" stroke="var(--line-strong)" stroke-width="1"/><line x1="${ox}" y1="${top+ph}" x2="${ox+pw}" y2="${top+ph}" stroke="var(--line-strong)" stroke-width="1"/>`;
@@ -436,7 +437,7 @@ function sikRssiCard() {
     <div><span>RF State</span><strong>${badge(lat.rf_state||'NOT MEASURED',linkTone(lat.rf_state),lat.rf_state==='CONNECTED')}</strong></div>
     <div><span>UGV RSSI</span><strong class="numeric">${finite(lat.ugv_rssi_dbm)?num(lat.ugv_rssi_dbm,1)+' dBm':'N/A'}</strong></div>
     <div><span>UAV RSSI</span><strong class="numeric">${finite(lat.uav_rssi_dbm)?num(lat.uav_rssi_dbm,1)+' dBm':'N/A'}</strong></div>
-    <div><span>Noise / SNR</span><strong class="numeric">${finite(lat.noise_dbm)?num(lat.noise_dbm,1)+' dBm':'N/A'} / ${finite(lat.snr_db)?num(lat.snr_db,1)+' dB':'N/A'}</strong></div>
+    <div><span>Noise / SNR</span><strong class="numeric">${finite(lat.noise_dbm)?num(lat.noise_dbm,1)+'&nbsp;dBm':'N/A'} / ${finite(lat.snr_db)?num(lat.snr_db,1)+'&nbsp;dB':'N/A'}</strong></div>
   </div>`;
   return card('SiK 433 MHz RSSI (Hop 2)','UGV & UAV RSSI, Noise Floor & SNR (ATI7 / relay)',`<div class="card-inner">${strip}${lineChart(series,{unit:'dBm',min:-125,max:10,title:'SiK 433 MHz RSSI (Hop 2)',subtitle:'UGV & UAV RSSI, Noise Floor & SNR',yLabel:'Level Sinyal SiK',slug:'hop2-sik-rssi'})}</div>`,chartExportBtn()).replace('<section class="card">','<section class="card chart-card">');
 }

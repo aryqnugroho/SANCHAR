@@ -679,8 +679,10 @@ export function openPublicationModal(chartId, {sessionId, apiFn, modalFn, toastF
       <details class="pub-latex-details">
         <summary>
           <span>Potongan Kode LaTeX (<code>\\begin{figure}</code>)</span>
-          <button type="button" class="btn small" id="pub-copy-latex">Salin LaTeX</button>
         </summary>
+        <div class="pub-latex-bar">
+          <button type="button" class="btn small" id="pub-copy-latex">Salin LaTeX</button>
+        </div>
         <pre id="pub-latex-code" class="pub-latex-code"></pre>
       </details>
     </div>

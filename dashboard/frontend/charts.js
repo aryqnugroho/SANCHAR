@@ -228,10 +228,12 @@ export function installChartInteractions({render, range, details}) {
         const svg = event.target.closest('svg[data-chart-id]');
         if (!svg) { hideTooltip(); return; }
         if (event.buttons) { hideTooltip(); return; }
+        const xmin = Number(svg.dataset.xmin), xmax = Number(svg.dataset.xmax);
+        if (!Number.isFinite(xmin) || !Number.isFinite(xmax) || xmax <= xmin) { hideTooltip(); return; }
         const r = svg.getBoundingClientRect();
         const vw = Number(svg.dataset.vw || 800), left = Number(svg.dataset.left || 50), pw = Number(svg.dataset.pw || 730);
         const ratio = Math.max(0, Math.min(1, ((event.clientX - r.left) / r.width * vw - left) / pw));
-        inspect(svg, Number(svg.dataset.xmin) + ratio * (Number(svg.dataset.xmax) - Number(svg.dataset.xmin)), event.clientX, event.clientY, false);
+        inspect(svg, xmin + ratio * (xmax - xmin), event.clientX, event.clientY, false);
     }
 
     document.addEventListener('pointermove', pointerInspect);
@@ -279,6 +281,7 @@ export function installChartInteractions({render, range, details}) {
     document.addEventListener('pointerdown', event => {
         down = event.target.closest('svg[data-chart-id]') ? {x: event.clientX, y: event.clientY} : null;
     });
+    document.addEventListener('pointercancel', () => { down = null; });
 
     document.addEventListener('keydown', event => {
         const svg = event.target.closest('svg[data-chart-id]');
@@ -289,7 +292,11 @@ export function installChartInteractions({render, range, details}) {
         if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) {
             event.preventDefault();
             const model = charts.get(svg.dataset.chartId);
-            const times = [...new Set(model.series.flatMap((s, i) => seriesHidden(svg.dataset.chartId, i) ? [] : s.points.filter(p => valid(p[0])).map(p => p[0])))].sort((a, b) => a - b);
+            const times = [...new Set(model.series.flatMap((s, i) => {
+                if (seriesHidden(svg.dataset.chartId, i)) return [];
+                const src = (s.points && s.points.length) ? s.points : (s.trend || []);
+                return src.filter(p => valid(p[0])).map(p => p[0]);
+            }))].sort((a, b) => a - b);
             if (!times.length) return;
             const time = selected?.svg === svg ? selected.time : min;
             const next = event.key === 'Home' ? times[0] : event.key === 'End' ? times.at(-1) : event.key === 'ArrowRight' ? (times.find(t => t > time) ?? times.at(-1)) : ([...times].reverse().find(t => t < time) ?? times[0]);

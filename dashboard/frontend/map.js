@@ -269,17 +269,17 @@ export function renderMapPanel(summary) {
   const measuredCount = placed.filter(d => d.pos.sourceKind === 'MEASURED').length;
   const manualCount = placed.filter(d => d.pos.sourceKind === 'USER PROVIDED').length;
   const gnssBadge = measuredCount > 0
-    ? `<span class="badge teal"><span class="dot"></span>${measuredCount} GPS Fix</span>`
+    ? `<span class="badge teal"><span class="dot"></span>${measuredCount} Fix GPS</span>`
     : manualCount > 0
-      ? `<span class="badge amber">${manualCount} Manual Pins</span>`
-      : `<span class="badge gray">No GPS Fix</span>`;
+      ? `<span class="badge amber">${manualCount} Pin Manual</span>`
+      : `<span class="badge gray">Belum Fix GPS</span>`;
   const provMeta = MAP_PROVIDERS.find(p => p.id === M.provider) || MAP_PROVIDERS[0];
 
   return `<section class="card map-card" aria-label="Peta lokasi cluster">
     <div class="card-header">
       <div>
-        <h2>Cluster Map (Node · UGV · UAV)</h2>
-        <p>Measured GPS prioritized; manual pins labeled <code>USER PROVIDED</code>.</p>
+        <h2>Peta Lokasi Cluster (Node · UGV · UAV)</h2>
+        <p>Posisi GPS terukur diprioritaskan; pin manual diberi label <code>USER PROVIDED</code>.</p>
       </div>
       <div class="map-header-actions">
         ${gnssBadge}
@@ -287,7 +287,7 @@ export function renderMapPanel(summary) {
           ${MAP_PROVIDERS.map(p => `<option value="${p.id}" ${M.provider === p.id ? 'selected' : ''}>${esc(p.label)}</option>`).join('')}
         </select>
         <button type="button" class="btn small" data-action="load-default-node-pins">Muat Pin Node</button>
-        <button type="button" class="btn small" data-action="map-pin-modal">Manage Pins</button>
+        <button type="button" class="btn small" data-action="map-pin-modal">Atur Pin</button>
       </div>
     </div>
     <div class="map-layout">
@@ -332,7 +332,7 @@ function buildInspector(device, primaryUgv) {
   }
   const feats = formatMetricSummary(device.nodeState);
   const linkToneClass = device.linkState === 'CONNECTED' || device.linkState === 'AP HOST' ? 'teal' : device.linkState === 'DISCONNECTED' ? 'red' : 'gray';
-  const sourceText = pos?.sourceKind === 'MEASURED' ? 'GPS Fix' : pos?.sourceKind === 'USER PROVIDED' ? 'Manual Pin' : 'No Fix';
+  const sourceText = pos?.sourceKind === 'MEASURED' ? 'Fix GPS' : pos?.sourceKind === 'USER PROVIDED' ? 'Pin Manual' : 'Belum Fix';
   const sourceClass = pos?.sourceKind === 'MEASURED' ? 'is-gps' : pos?.sourceKind === 'USER PROVIDED' ? 'is-pin' : '';
   const rssiVal = finite(device.rssiDbm) ? `${fmt(device.rssiDbm, 0)} dBm` : (device.kind === 'uav' && finite(device.raw?.sik_rssi_dbm) ? `${fmt(device.raw.sik_rssi_dbm, 0)} dBm` : '');
   const ugvGpsText = device.raw?.gps_source && device.raw?.gps_detected
@@ -662,6 +662,13 @@ export function mountMaps(summary, callbacks = {}) {
         paths += `<path d="${dAttr}" fill="none" stroke="${stroke}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" ${dev.kind === 'uav' ? 'stroke-dasharray="6 5"' : ''} opacity="0.9"/>`;
       }
       if (primaryUgv?.pos) {
+        const placedBoxes = activeDevices
+          .filter(d => d.pos)
+          .map(d => {
+            const pt = project(d.pos.lat, d.pos.lon, width, height);
+            return [pt.x - 56, pt.y - 34, pt.x + 56, pt.y + 38];
+          });
+        const overlaps = (box) => placedBoxes.some(b => !(box[2] < b[0] || box[0] > b[2] || box[3] < b[1] || box[1] > b[3]));
         const up = project(primaryUgv.pos.lat, primaryUgv.pos.lon, width, height);
         for (const dev of activeDevices) {
           if (!dev.pos || dev.key === primaryUgv.key) continue;
@@ -673,15 +680,26 @@ export function mountMaps(summary, callbacks = {}) {
           const dashed = dev.linkState !== 'CONNECTED' ? 'stroke-dasharray="5 4"' : '';
           paths += `<line x1="${up.x.toFixed(1)}" y1="${up.y.toFixed(1)}" x2="${dp.x.toFixed(1)}" y2="${dp.y.toFixed(1)}" stroke="${color}" stroke-width="2" ${dashed} opacity="0.88"/>`;
           const dist = haversineMeters(primaryUgv.pos.lat, primaryUgv.pos.lon, dev.pos.lat, dev.pos.lon);
-          if (finite(dist)) {
+          const edgeLen = Math.hypot(dp.x - up.x, dp.y - up.y);
+          if (finite(dist) && edgeLen >= 96) {
             const mx = (up.x + dp.x) / 2, my = (up.y + dp.y) / 2;
+            const nx = -(dp.y - up.y) / edgeLen, ny = (dp.x - up.x) / edgeLen;
             const rssiBit = finite(dev.raw?.sik_rssi_dbm) ? ` · ${fmt(dev.raw.sik_rssi_dbm, 0)} dBm` : '';
             const sikLabel = dev.kind === 'uav'
               ? ` · SiK ${dev.linkState}${finite(dev.raw?.pdr_pct) ? ` (${fmt(dev.raw.pdr_pct, 1)}%)` : ''}${rssiBit}`
               : (finite(dev.rssiDbm) ? ` · ${fmt(dev.rssiDbm, 0)} dBm` : '');
             const txt = formatDistance(dist) + sikLabel;
             const pillW = Math.max(54, Math.round(txt.length * 6.2 + 16));
-            paths += `<g transform="translate(${mx.toFixed(1)},${my.toFixed(1)})"><rect x="${(-pillW / 2).toFixed(1)}" y="-10" width="${pillW}" height="19" rx="6" fill="${pillBg}" stroke="${pillStroke}"/><text text-anchor="middle" y="3" font-size="10" font-weight="600" fill="${pillInk}">${esc(txt)}</text></g>`;
+            const candidates = [[mx, my], [mx + nx * 18, my + ny * 18], [mx - nx * 18, my - ny * 18]];
+            const chosen = candidates.find(([cx, cy]) => {
+              const box = [cx - pillW / 2, cy - 11, cx + pillW / 2, cy + 11];
+              return box[0] >= 4 && box[2] <= width - 4 && box[1] >= 4 && box[3] <= height - 4 && !overlaps(box);
+            });
+            if (chosen) {
+              const [cx, cy] = chosen;
+              placedBoxes.push([cx - pillW / 2, cy - 11, cx + pillW / 2, cy + 11]);
+              paths += `<g transform="translate(${cx.toFixed(1)},${cy.toFixed(1)})"><rect x="${(-pillW / 2).toFixed(1)}" y="-10" width="${pillW}" height="19" rx="6" fill="${pillBg}" stroke="${pillStroke}"/><text text-anchor="middle" y="3" font-size="10" font-weight="600" fill="${pillInk}">${esc(txt)}</text></g>`;
+            }
           }
         }
       }
@@ -845,9 +863,9 @@ export function buildPinModalHtml(summary, focusKey = null, savedPins = null) {
             <button type="button" class="btn small subtle pin-row-clear" data-pin-clear-row="${esc(d.key)}" aria-label="Hapus pin ${esc(d.label)}">Hapus pin</button>
           </div>
           <div class="pin-form-inputs">
-            <label>Latitude<input type="number" step="0.000001" min="-90" max="90" data-pin-lat="${esc(d.key)}" placeholder="-6.914744" value="${cur.lat ?? ''}"></label>
-            <label>Longitude<input type="number" step="0.000001" min="-180" max="180" data-pin-lon="${esc(d.key)}" placeholder="107.609810" value="${cur.lon ?? ''}"></label>
-            <label>Catatan<input type="text" maxlength="120" data-pin-note="${esc(d.key)}" placeholder="Contoh: Pos dekat gerbang" value="${esc(cur.note || '')}"></label>
+            <label for="pin-lat-${esc(d.key)}">Latitude<input id="pin-lat-${esc(d.key)}" name="pin-lat-${esc(d.key)}" type="number" step="0.000001" min="-90" max="90" data-pin-lat="${esc(d.key)}" placeholder="-6.914744" value="${cur.lat ?? ''}"></label>
+            <label for="pin-lon-${esc(d.key)}">Longitude<input id="pin-lon-${esc(d.key)}" name="pin-lon-${esc(d.key)}" type="number" step="0.000001" min="-180" max="180" data-pin-lon="${esc(d.key)}" placeholder="107.609810" value="${cur.lon ?? ''}"></label>
+            <label for="pin-note-${esc(d.key)}">Catatan<input id="pin-note-${esc(d.key)}" name="pin-note-${esc(d.key)}" type="text" maxlength="120" data-pin-note="${esc(d.key)}" placeholder="Contoh: Pos dekat gerbang" value="${esc(cur.note || '')}"></label>
           </div>
         </div>`;
       }).join('')}
