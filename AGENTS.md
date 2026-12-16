@@ -59,6 +59,19 @@ Read `graphify-out/GRAPH_REPORT.md` only for broad architecture reviews. After m
   - Before modifying files or running Git commands, inspect `rtk git status` and active processes so you never collide with another agent's in-progress work.
   - **Never** run destructive Git commands (`git reset --hard`, `git checkout -- .`, `git clean -fd`) or blind `git add -A` / `git add .`. Always stage only the exact files you modified (`git add <file1> <file2>`).
 
+## Context Scope & Ponytail × Impeccable Workflow
+
+- **Skip `docs/` by Default (Token Hygiene)**:
+  - The `docs/` directory primarily contains personal thesis manuscripts, reports, diagrams, and slide decks (`docs/laporan/`, `docs/diagrams/`, `docs/presentasi/`, `.pdf`, `.docx`, `.pptx`, `.tex`).
+  - **Do not** scan, search, or read `docs/` during routine `dashboard/` or `firmware/` tasks. Only open a specific file inside `docs/` when the user explicitly requests it or a task directly names that file (e.g., `docs/audit-performa.md` or `docs/brief-migrasi-rust.md` for performance audit work).
+  - Always scope `batch_search`, `grep`, and audit commands to the relevant code directory (`dashboard/`, `firmware/`) and skip `docs/` and `dashboard/data/`.
+- **Ponytail (Lean Engineering Discipline)**:
+  - Installed as an Antigravity plugin (`ponytail`, skills: `/ponytail`, `/ponytail-review`, `/ponytail-audit`, `/ponytail-debt`, `/ponytail-gain`, `/ponytail-help`, `/ponytail-task-to-pr`).
+  - Default to the smallest complete change: reuse existing helpers/patterns, prefer stdlib or native browser APIs over new dependencies/wrappers, avoid speculative abstractions, finish every caller/test affected, and add one focused test for non-trivial logic. Mark deliberate tradeoffs with `shortcut: <limit>, <when to upgrade>`. Never cut validation, data-loss protection, security, accessibility, or hardware/metric accuracy.
+- **Impeccable × Ponytail Collaboration (`dashboard/frontend/`)**:
+  - Pair **Ponytail** (minimal, fast, low-token JS/CSS/Python with zero dead code or over-engineering) with **Impeccable** (visual craft, `Operate` mode restraint, `DESIGN.md`/`PRODUCT.md` alignment, and anti-AI-slop inspection) on every dashboard UI task.
+  - Before finishing any frontend change, run `C:\Users\aryqn\.gemini\config\skills\impeccable\scripts\impeccable.cmd detect --json dashboard/frontend` (must return `[]`) and `npm --prefix dashboard/frontend run check`.
+
 ## Dashboard performance audit
 
 Use [the measured baseline and reproduction steps](docs/audit-performa.md) and
