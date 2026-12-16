@@ -1,9 +1,7 @@
 // Interactive Web Mercator Cluster Map (Node 1/2/3 · UGV · UAV) with local tile proxy + Offline Grid fallback.
 import {deviceLogo, deviceMeta} from './icons.js';
-import {patchHTML} from './ui.js';
+import {patchHTML, esc, finite} from './ui.js';
 
-const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const finite = v => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
 const fmt = (v, digits = 2) => finite(v) ? new Intl.NumberFormat('id-ID', {maximumFractionDigits: digits}).format(Number(v)) : 'N/A';
 
 export const MAP_PROVIDERS = [

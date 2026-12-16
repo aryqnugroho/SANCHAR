@@ -1,5 +1,6 @@
 // Academic Figure Studio: Calm Field Instrumentation split-pane workbench, WYSIWYG preview, Matplotlib export, & LaTeX snippets.
 import {computeCorrelation, computeNiceTicks, getChartModel, getHiddenSeries} from './charts.js';
+import {esc, finite} from './ui.js';
 
 const PRESETS = {
   pens_a4: {id: 'pens_a4', shortTitle: 'Buku PA PENS', meta: 'A4 · 14,5 × 8,5 cm · ID', widthIn: 5.71, heightIn: 3.35, fontsize: 9.5, font: 'serif', lang: 'id', showTitle: false, frame: 'boxed'},
@@ -38,9 +39,8 @@ const CSS_COLOR_MAP = {
 let cachedCapabilities = null;
 let capabilitiesPromise = null;
 
-const escXml = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
-const escHtml = v => escXml(v);
-const finite = v => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
+const escXml = esc;
+const escHtml = esc;
 
 export function resolvePrintColor(raw, grayscale = false, fallback = '#B91C1C') {
   if (grayscale) return '#374151';
@@ -528,7 +528,8 @@ function buildPayloadSpec(model, state) {
 export function buildLatexSnippet(state) {
   const label = sanitizeSlug(state.label || state.slug || 'sanchar-fig');
   const slug = sanitizeSlug(state.slug || label);
-  const escTex = str => String(str || '').replace(/%/g, '\\%').replace(/_/g, '\\_').replace(/&/g, '\\&');
+  const texEscapes = {'\\': '\\textbackslash{}', '{': '\\{', '}': '\\}', '%': '\\%', '_': '\\_', '&': '\\&', '#': '\\#', '$': '\\$', '~': '\\textasciitilde{}', '^': '\\textasciicircum{}'};
+  const escTex = str => String(str || '').replace(/[\\{}%_&#$~^]/g, ch => texEscapes[ch]);
   const width = state.preset === 'ieee_single' ? '0.48\\textwidth' : '0.95\\linewidth';
   const caption = escTex(state.caption || state.title || 'Hasil pengujian sistem komunikasi SANCHAR.');
   return [

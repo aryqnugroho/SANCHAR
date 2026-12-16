@@ -289,11 +289,30 @@ def render_figure(raw_spec: dict[str, Any]) -> tuple[bytes, str, str]:
     return payload, FORMAT_MIME[fmt], filename
 
 
+_LATEX_ESCAPES = {
+    "\\": r"\textbackslash{}",
+    "{": r"\{",
+    "}": r"\}",
+    "%": r"\%",
+    "_": r"\_",
+    "&": r"\&",
+    "#": r"\#",
+    "$": r"\$",
+    "~": r"\textasciitilde{}",
+    "^": r"\textasciicircum{}",
+}
+_LATEX_ESCAPE_RE = re.compile(r"([\\{}%_&#$~^])")
+
+
+def _escape_latex(text: Any) -> str:
+    return _LATEX_ESCAPE_RE.sub(lambda m: _LATEX_ESCAPES[m.group(1)], str(text or ""))
+
+
 def build_latex_snippet(spec: dict[str, Any], filename: str) -> str:
     lang = str(spec.get("lang") or "id")
     label = sanitize_slug(spec.get("label") or spec.get("slug") or "sanchar-fig").replace("_", "-")
     raw_caption = str(spec.get("caption") or spec.get("title") or "Hasil pengujian jaringan SANCHAR.").strip()
-    caption = raw_caption.replace("%", r"\%").replace("_", r"\_").replace("&", r"\&")
+    caption = _escape_latex(raw_caption)
     width_expr = r"0.48\textwidth" if str(spec.get("preset")) == "ieee_single" else r"0.95\linewidth"
     stem = Path(filename).with_suffix("").as_posix()
     heading_comment = "% Gunakan \\usepackage{graphicx} pada preamble dokumen LaTeX" if lang == "id" else "% Requires \\usepackage{graphicx}"

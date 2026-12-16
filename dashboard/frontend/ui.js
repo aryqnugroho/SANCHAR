@@ -37,3 +37,6 @@ export function continuous(previous, point, step = false) {
   return previous && previous[2] === point[2] && previous[3] === point[3] && point[0] >= previous[0] &&
     (point.length >= 5 && previous.length >= 5 ? previous[4] === point[4] : step || point[0] - previous[0] <= 5);
 }
+
+export const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+export const finite = value => value !== null && value !== undefined && value !== '' && Number.isFinite(Number(value));

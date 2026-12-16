@@ -1,5 +1,5 @@
 // Monochrome frameless engineering silhouettes for SANCHAR (WSN Nodes, UGV Rover, Quadcopter UAV) and brand lockup.
-const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+import {esc} from './ui.js';
 let logoMaskSeq = 0;
 
 export const DEVICE_CATALOG = {

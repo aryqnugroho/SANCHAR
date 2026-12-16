@@ -248,6 +248,18 @@ class PublicationExportTest(unittest.TestCase):
             server.server_close()
             thread.join(timeout=2)
 
+    def test_build_latex_snippet_escapes_special_characters(self):
+        from dashboard.backend.app.plot_export import build_latex_snippet
+
+        tex = build_latex_snippet(
+            {"caption": r"PDR 100% @ node_1 & #2 ($5) ~ ^ {ok} \end", "slug": "rssi_pdr", "lang": "id"},
+            "rssi_pdr.pdf",
+        )
+        self.assertIn(
+            r"\caption{PDR 100\% @ node\_1 \& \#2 (\$5) \textasciitilde{} \textasciicircum{} \{ok\} \textbackslash{}end}",
+            tex,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
