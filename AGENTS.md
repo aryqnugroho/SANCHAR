@@ -26,9 +26,10 @@ Node 1/2/3 (ESP32 WROOM32) --Wi-Fi UDP:5005--> UGV (ESP32-S3, SoftAP)
 - `firmware/nodes/node_{shm,stability,victim}/esp32_wroom32/`: three sensor node firmwares.
 - Each firmware project contains `src/main.cpp`, `platformio.ini`, `include/`, `lib/`, and `test/` (placeholder).
 - `dashboard/`: active local web application (replaces the removed standalone CLI logger).
-  - `backend/app/`: `server.py` (HTTP server + REST API + printable HTML report), `capture.py` (UART/BLE → raw spool → CSV/SQLite, role `UGV`/`UAV`/`MIXED`, `sik_telemetry.csv`), `archive_schema.py` (CSV schemas, flattener helpers, and logger-side QoS cross-check), `parsers.py` (`TELEMETRY_JSON:`, `SYSTEM_JSON:`, `UAV_JSON:` prefixes), `analysis.py` (`summarize`, `summarize_sik`, `summarize_spatial`, `SIK_RADIO_PROFILE`), `accel.py` (Rust `cdylib` `ctypes` bridge), `importers.py`, `store.py`, `qos.py`, `latest_state.py`, `config.py`.
+  - `backend/app/`: `server.py` (HTTP server + REST API + printable HTML report), `capture.py` (UART/BLE → raw spool → CSV/SQLite, role `UGV`/`UAV`/`MIXED`, `sik_telemetry.csv`), `archive_schema.py` (CSV schemas, flattener helpers, and logger-side QoS cross-check), `parsers.py` (`TELEMETRY_JSON:`, `SYSTEM_JSON:`, `UAV_JSON:` prefixes), `analysis.py` (`summarize`, `summarize_sik`, `summarize_spatial`, `SIK_RADIO_PROFILE`), `accel.py` (Rust `cdylib` `ctypes` bridge + stateful LRU cache control), `plot_export.py` (Matplotlib worker & escaped LaTeX snippets), `importers.py`, `store.py` (`lastrowid`-optimized `insert`), `qos.py`, `latest_state.py`, `config.py`.
+  - `rust_accel/`: native Rust `cdylib` (`sanchar_accel.dll`) accelerating session analysis (stateless + 2-slot stateful LRU cache `sanchar_analyze_cached`), payload redaction, gzip, and CSV export.
   - `backend/tests/`: Python unit tests.
-  - `frontend/`: vanilla ES modules (`app.js`, `map.js`, `charts.js`, `icons.js`, `ui.js`, `report.js`) + `styles.css`, `refinement.css`.
+  - `frontend/`: vanilla ES modules (`app.js`, `map.js`, `charts.js`, `publication.js`, `report.js`, `icons.js`, `ui.js`, lazy-loaded `methodology-docs.js`) + `styles.css`, `refinement.css`.
   - `scripts/`: browser QA scripts (`sanchar_qa.mjs`, `browser_qa.mjs`, `runtime_regression_qa.mjs`) and launchers.
   - `data/dashboard.sqlite3`: local runtime index (do not commit).
 - `docs/`: `Pedoman_Pengembangan_Sistem_WSN_UGV_UAV_Server_v1.2.md` (architecture & roadmap), `README_Update_Stage1.md` (metric semantics), `README_Update_Stage2_SiK_UAV.md` (SiK/UAV integration), `Laporan_Analisis_dan_Progress_SiK_UGV_UAV_Stage2.md` (Stage 2 diagnostics & hardware test results).
@@ -135,7 +136,7 @@ Four-space indentation. C++: `camelCase` functions/variables, `PascalCase` types
 
 ## Testing Guidelines
 
-Build every affected firmware project. Run dashboard `unittest` (currently 35 tests), `npm run check`, and `impeccable detect`. For hardware validation: capture a fresh session and verify node identity, sequence/boot transitions, corrupted packet handling, firmware vs. logger QoS agreement, and for SiK links also check `crc_errors`, `framing_errors`, `link_state`, `raw_rx_bytes`, and RSSI/Noise/SNR fields. Record hardware used, duration, commands, and actual observed numbers. Report only measurements actually observed.
+Build every affected firmware project. Run `cargo test --manifest-path dashboard/rust_accel/Cargo.toml` (6 tests), dashboard `unittest` (64 tests across Rust and Python engines), `npm --prefix dashboard/frontend run check`, and `impeccable detect` (`[]`). For hardware validation: capture a fresh session and verify node identity, sequence/boot transitions, corrupted packet handling, firmware vs. logger QoS agreement, and for SiK links also check `crc_errors`, `framing_errors`, `link_state`, `raw_rx_bytes`, and RSSI/Noise/SNR fields. Record hardware used, duration, commands, and actual observed numbers. Report only measurements actually observed.
 
 ## Git Workflow & Automatic Repository Sync
 
@@ -145,4 +146,4 @@ Build every affected firmware project. Run dashboard `unittest` (currently 35 te
 
 ## Data & Configuration
 
-Preserve original files in `results/`; write derived analysis outputs separately. Preserve CSV schemas in `dashboard/backend/app/archive_schema.py` alongside `capture.py`. Coordinate Wi-Fi credentials, node IDs, static IPs, and UDP ports across sensor nodes and the UGV. Keep the SiK radio profile identical across UGV firmware, UAV firmware, `SIK_RADIO_PROFILE` (`analysis.py`), frontend UI (`app.js`), and documentation. Keep local credentials out of version control.
+Preserve original files in `results/`; write derived analysis outputs separately. Preserve CSV schemas in `dashboard/backend/app/archive_schema.py` alongside `capture.py`. Coordinate Wi-Fi credentials, node IDs, static IPs, and UDP ports across sensor nodes and the UGV. Keep the SiK radio profile identical across UGV firmware, UAV firmware, `SIK_RADIO_PROFILE` (`analysis.py`), frontend UI (`app.js` / `methodology-docs.js`), and documentation. Keep local credentials out of version control.

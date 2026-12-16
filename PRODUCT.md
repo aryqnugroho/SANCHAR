@@ -12,7 +12,7 @@ Field engineers, researchers, and disaster-response operators monitoring a local
 
 ## Product Purpose
 
-SANCHAR (**Wireless Response Network**) monitors single-port USB UART telemetry from either the UGV (`ESP32-S3`) or UAV-01 (`ESP32 DevKit V1` RX-only via Holybro SiK Radio 433 MHz), indexes raw serial streams into local CSV/JSONL/SQLite archives, and computes honest Hop 1 (Wi-Fi UDP) and Hop 2 (SiK Radio 433 MHz) QoS, connectivity zones, sensor telemetry, latest-state buffers, spatial maps, and printable reports — all locally and offline-first.
+SANCHAR (**Wireless Response Network**) monitors single-port telemetry from the UGV (`ESP32-S3`, via USB UART or wireless BLE 5.0 NUS `SANCHAR-UGV-01`) or UAV (`ESP32 DevKit V1` RX-only or Raspberry Pi 5 `raspi5_uav` companion via Holybro SiK Radio 433 MHz), indexes raw streams into local CSV/JSONL/SQLite archives, and computes honest Hop 1 (Wi-Fi UDP) and Hop 2 (SiK Radio 433 MHz) QoS, connectivity zones, sensor telemetry, latest-state buffers, spatial maps, printable reports, and Academic Figure Studio SVG/Matplotlib/LaTeX exports — accelerated locally via a hybrid Python + Rust `cdylib` (`sanchar_accel`) engine with pure-Python fallback, all offline-first.
 
 ## Positioning
 
@@ -29,7 +29,7 @@ Unlike cloud IoT dashboards or generic admin panels, SANCHAR operates 100% local
 - Must preserve all existing SQLite database behavior, REST API endpoints, and CSV/JSONL archive schemas.
 - Always use the term **Throughput** everywhere; never use `Goodput`.
 - Metrics strictly preserve per-boot isolation (`boot_id`, `ugv_boot_id`, `uav_boot_id`) and report `NOT MEASURED` / `N/A` when unmeasured.
-- Dual-theme support: calm editorial Light default (`Mist #F6F6F3` / `Pure White #FFFFFF`) with persistent toggle to Dark Carbon (`#121312` / `Graphite #20252A` with `Signal Lime #C4F542` selection accent).
+- Dual-theme support: Dark Carbon flagship default (`#0d0e0d` / `#151614` + Signal Lime `#c4f542` accent) with persistent `T` toggle to Warm Alabaster Light (`#f6f5f0` / `#ffffff`).
 - Zero external runtime CDNs; all fonts and SVG assets are self-hosted locally.
 - Preserve all QA invariants (`Ringkasan pengujian` heading, first KPI `num(o.telemetry)`, 11 `[data-view=...]` navigation buttons, `.network-node[data-node-detail]`, and zero unintended UART opens on page load).
 
@@ -44,7 +44,7 @@ Unlike cloud IoT dashboards or generic admin panels, SANCHAR operates 100% local
 
 - Real captured WSN + SiK Radio 433 MHz test sessions in `results/` and local `dashboard/data/dashboard.sqlite3`.
 - Official logo artwork and visual identity specification in `asset/`.
-- Automated Python backend unit suite (37 tests) and Chromium headless QA scripts (`sanchar_qa.mjs`, `browser_qa.mjs`, `runtime_regression_qa.mjs`).
+- Automated Python backend unit suite (64 tests across Rust & Python engines), Rust crate unit tests (6 tests), and Chromium headless QA scripts (`sanchar_qa.mjs`, `browser_qa.mjs`, `runtime_regression_qa.mjs`).
 
 ## Product Principles
 

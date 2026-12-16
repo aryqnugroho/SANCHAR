@@ -41,20 +41,20 @@ Node 3 (VICTIM) ───┘                              │
 
 ## Akselerasi Hibrida Python + Rust (`cdylib`)
 
-Perhitungan analisis berat, rekonstruksi state terbaru, redaksi payload sensitif, dan ekspor CSV menggunakan library natif Rust ([dashboard/rust_accel](dashboard/rust_accel/)) yang dimuat otomatis via `ctypes` ABI v1 ([accel.py](dashboard/backend/app/accel.py)) dengan **fallback otomatis ke pure-Python** yang identik secara semantik (`159/159` kombinasi sesi & filter cocok, ekspor CSV byte-identik).
+Perhitungan analisis berat, rekonstruksi state terbaru, redaksi payload sensitif, dan ekspor CSV menggunakan library natif Rust ([dashboard/rust_accel](dashboard/rust_accel/)) yang dimuat otomatis via `ctypes` ABI v1 ([accel.py](dashboard/backend/app/accel.py)) dengan **stateful 2-slot LRU session cache** (`sanchar_analyze_cached` / `sanchar_cache_put_and_analyze`) serta **fallback otomatis ke pure-Python** yang identik secara semantik. Jalur `Store.insert()` juga memanfaatkan `lastrowid` untuk menghindari kueri `SELECT id` berulang saat mengindeks baris baru.
 
 - Pilih mesin eksekusi lewat variabel lingkungan `SANCHAR_ENGINE`: `auto` (bawaan: pakai Rust bila tersedia), `rust` (wajib Rust), atau `python` (paksa pure-Python).
 - Status mesin aktif dapat diperiksa melalui `GET /api/health` (`"engine": "rust"` / `"python"`).
 
-| Pengukuran (Salinan Snapshot & Sintetis) | Baseline Awal | Python Teroptimasi | Rust `cdylib` |
+| Pengukuran (Benchmark Lintas Mesin) | Pure Python | Rust `cdylib` (Stateless Lama) | Rust `cdylib` + Stateful Cache |
 | --- | ---: | ---: | ---: |
-| `large.http.cold` (sesi 7.985 rek.) median / p95 | 858,97 / 1.076,47 ms | 630,72 / 899,81 ms | 490,88 / 526,06 ms |
-| `large.summary` median / p95 | 812–907 ms | 541,41 / 680,83 ms | 406,60 / 428,36 ms |
-| `large.export.csv` (7.985 rek.) median / CPU | 2.452,8 ms | 1.767,06 / 1.734,38 ms | 429,89 / 421,88 ms |
-| `benchmark.py` 8.000 rekaman (`analysis_seconds`) | — | 0,483 s | 0,208 s |
-| `benchmark.py` 100.000 rekaman (`analysis_seconds`) | — | 5,559 s | 1,243 s |
+| Sintetis 10k (`5,44 MiB`) · cold / warm filter raw | 324,76 / 160,15 ms | — / 126,70 ms | **165,82 / 45,65 ms** |
+| Sintetis 50k (`27,30 MiB`) · cold / warm filter raw | 1.825,47 / 903,15 ms | — / 830,96 ms | **791,40 / 227,20 ms** |
+| Snapshot salinan 9.053 rek. (`18,84 MiB`) · cold / warm filter | 672,24 / 265,28 ms | 600,80 / 482,42 ms | **185,70 / 128,83 ms** |
+| Ekspor CSV+gzip 50k (`27,30 MiB`) | 3.425,96 ms | — | **467,47 ms** |
+| `Store.insert()` 5.000 rekaman baru (1 transaksi) | — | — | **131,22 ms** |
 
-Detail pengukuran, keputusan desain, dan hasil Chrome QA lengkap tersedia di [brief migrasi Rust](docs/brief-migrasi-rust.md).
+Detail pengukuran, keputusan desain, dan hasil QA lengkap tersedia di [brief migrasi Rust](docs/brief-migrasi-rust.md).
 
 ---
 
@@ -68,7 +68,7 @@ Detail pengukuran, keputusan desain, dan hasil Chrome QA lengkap tersedia di [br
 | [firmware/uav/raspi5_uav](firmware/uav/raspi5_uav/) | Daemon penerima SiK & MAVLink GPS/UTC OWD untuk Raspberry Pi 5 + unit test |
 | [dashboard/backend](dashboard/backend/) | Server HTTP Python, API REST/SSE, SQLite store, live capture UART/BLE, skema arsip CSV, dan bridge `ctypes` |
 | [dashboard/rust_accel](dashboard/rust_accel/) | Crate Rust `cdylib` (`sanchar_accel`) untuk agregasi analisis, *latest-state*, redaksi, dan ekspor CSV |
-| [dashboard/frontend](dashboard/frontend/) | Antarmuka web ES modules (`app.js`, `map.js`, `charts.js`, `icons.js`, `ui.js`, `report.js`) + CSS lokal |
+| [dashboard/frontend](dashboard/frontend/) | Antarmuka web ES modules (`app.js`, `map.js`, `charts.js`, `publication.js`, `report.js`, `icons.js`, `ui.js`, lazy-loaded `methodology-docs.js`) + CSS lokal |
 | [dashboard/scripts](dashboard/scripts/) | Launcher, skrip benchmark, audit snapshot, serta skrip QA browser Chrome |
 | [docs](docs/) | Pedoman arsitektur, profil radio SiK 433 MHz, audit performa, brief migrasi Rust, dan panduan hardware |
 
@@ -117,9 +117,10 @@ cargo test --manifest-path dashboard/rust_accel/Cargo.toml
 python -m unittest discover -s dashboard/backend/tests -v
 python -m unittest discover -s firmware/uav/raspi5_uav/tests -v
 npm --prefix dashboard/frontend run check
+C:\Users\aryqn\.gemini\config\skills\impeccable\scripts\impeccable.cmd detect --json dashboard/frontend
 ```
 
-- Uji kedua mesin backend secara terpisah menggunakan `$env:SANCHAR_ENGINE = "rust"` dan `$env:SANCHAR_ENGINE = "python"`.
+- Uji kedua mesin backend secara terpisah menggunakan `$env:SANCHAR_ENGINE = "rust"` (`64` unit test Python + `6` unit test Rust) dan `$env:SANCHAR_ENGINE = "python"` (`63+` unit test Python).
 - Tiga kasus impor/analisis pada `dashboard/backend/tests/` memakai arsip contoh di `results/raw_data/multi_node_telemetry/` (disimpan lokal).
 
 ---

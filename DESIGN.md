@@ -112,8 +112,7 @@ Don't:
 - Don't use external font/icon CDNs; keep all `.woff2` and SVG assets self-hosted under `'self'` CSP.
 - Don't open UART ports on page load or use the term `Goodput`.
 Do:
-- Do keep `#session-select` and `+ Impor data` active at all times when UART is offline.
-- Do keep `Rekaman terakhir` inside `Ringkasan` (`#recording-brief`).
+- Do keep `#session-select` and `+ Impor data` active at all times when UART is offline, keep `Rekaman terakhir` inside `Ringkasan` (`#recording-brief`), maintain >=40px mobile touch targets & collision-free map overlay pills (`map.js`), and lazy-load reference chapters (`methodology-docs.js`).
 - Do use `Inter` (`tabular-nums`) for all UI/KPI/heading text and reserve `JetBrains Mono` strictly for literal code/identifiers.
 Map: asset/SANCHAR_VISUAL_IDENTITY.md
 Map: dashboard/frontend/icons.js

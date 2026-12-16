@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-12-16T22:14:30+07:00",
+  "generatedAt": "2026-12-16T23:55:00+07:00",
   "title": "Design System: SANCHAR",
   "extensions": {
     "colorMeta": {
@@ -143,8 +143,7 @@
       { "name": "The Flat-By-Default Rule", "section": "elevation", "body": "Restrained 1 px hairline borders (--line) define structural separation with zero ambient glow or nested card shadows." }
     ],
     "dos": [
-      "Do keep #session-select and + Impor data active at all times when UART is offline.",
-      "Do keep Rekaman terakhir inside Ringkasan (#recording-brief).",
+      "Do keep #session-select and + Impor data active at all times when UART is offline, keep Rekaman terakhir inside Ringkasan (#recording-brief), maintain >=40px mobile touch targets & collision-free map overlay pills (map.js), and lazy-load reference chapters (methodology-docs.js).",
       "Do use Inter (tabular-nums) for all UI/KPI/heading text and reserve JetBrains Mono strictly for literal code/identifiers."
     ],
     "donts": [

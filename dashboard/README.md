@@ -9,10 +9,10 @@
 Dashboard menyediakan 11 tampilan utama yang terintegrasi dengan data sesi live maupun arsip historis:
 
 - **Ringkasan (`overview`)**: KPI paket, grafik RSSI, status node (`Node 1 · SHM`, `Node 2 · STABILITY`, `Node 3 · VICTIM`), konektivitas & zona, penyimpanan UGV, serta **Peta Lokasi Cluster (`Node · UGV · UAV`)** yang mendukung tile peta open-access (`CARTO Positron`, `OpenStreetMap`, `OpenTopoMap`, `Esri World Imagery`), mode `Offline Grid Lokal`, logo perangkat bernomor (`N1`, `N2`, `N3`, `U1`, `A1`), dan pin referensi manual (`USER PROVIDED`) maupun telemetri GPS/GNSS terukur.
-- **Live Monitoring**: Pembacaan serial UART UGV (baud rate `115200`) secara real-time melalui SSE, deteksi perangkat baru, serta pemantauan antrean serial/indeks.
+- **Live Monitoring**: Pembacaan serial UART (`115200` baud) maupun nirkabel BLE 5.0 NUS (`SANCHAR-UGV-01`) secara real-time melalui SSE, deteksi perangkat baru, serta pemantauan antrean serial/indeks.
 - **Riwayat Pengujian & Impor Data**: Daftar seluruh sesi tersimpan beserta fitur impor ZIP, CSV/JSONL, atau folder MicroSD.
-- **Analisis & Inspeksi**: `Konektivitas & Zona`, `Kualitas Jaringan (QoS)`, `Telemetry Node`, `Latest-State Buffer`, `Events & Storage`, `Data Explorer` (inspeksi JSON & provenance baris asal), serta `Bandingkan Sesi`.
-- **Referensi & Glosarium**: Dokumentasi teknis bergaya Mission Planner / ArduPilot berisi arsitektur sistem, rumus QoS, tabel `Zone ID 0–7`, skema field GPS/GNSS, dan glosarium.
+- **Analisis, Publikasi, & Inspeksi**: `Konektivitas & Zona`, `Kualitas Jaringan (QoS)`, `Telemetry Node`, `Latest-State Buffer`, `Events & Storage`, `Data Explorer` (inspeksi JSON & provenance baris asal), `Bandingkan Sesi`, serta **Academic Figure Studio** (`publication.js` + ekspor Matplotlib/SVG/PNG/CSV dan snippet LaTeX ter-escape).
+- **Referensi & Glosarium**: Dokumentasi teknis 13 bab yang di-*lazy-load* melalui `methodology-docs.js` berisi arsitektur sistem, rumus QoS, profil SiK 433 MHz, BLE NUS, daemon Raspi 5, wiring GPIO, dan troubleshooting.
 
 ---
 
@@ -43,8 +43,13 @@ Opsi tambahan:
 
 ### Status optimasi dan Rust
 
-Dashboard kini menjalankan jalur hibrida **Python + Rust `cdylib`** (`dashboard/rust_accel`, dikompilasi ke `dashboard/backend/app/_native/sanchar_accel.dll` dan dimuat lewat `ctypes` ABI v1). Ketika biner natif tersedia, ringkasan analisis sesi (`summarize`), agregasi telemetry/QoS/SiK, ekspor CSV, dan redaksi berjalan di Rust dengan fallback otomatis ke implementasi pure-Python yang identik secara semantik.
+Dashboard kini menjalankan jalur hibrida **Python + Rust `cdylib`** (`dashboard/rust_accel`, dikompilasi ke `dashboard/backend/app/_native/sanchar_accel.dll` dan dimuat lewat `ctypes` ABI v1). Ketika biner natif tersedia, ringkasan analisis sesi (`summarize`), agregasi telemetry/QoS/SiK, ekspor CSV, dan redaksi berjalan di Rust dengan **stateful 2-slot LRU session cache** (`sanchar_analyze_cached`, `sanchar_cache_put_and_analyze`, `sanchar_cache_clear`) serta fallback otomatis ke pure-Python yang identik secara semantik. Selain itu, `Store.insert()` melewati `SELECT id` tambahan pada baris baru dengan memanfaatkan `cursor.lastrowid`.
 
+- **Hasil terukur stateful cache & SQLite (median 3 run)**:
+  - **10k rekaman sintetis (`5,44 MiB`)**: warm raw-filter **45,65 ms** (Rust) vs **160,15 ms** (Python) — turun dari `126,70 ms`; cold **165,82 ms** vs **324,76 ms**.
+  - **50k rekaman sintetis (`27,30 MiB`)**: warm raw-filter **227,20 ms** (Rust) vs **903,15 ms** (Python) — turun dari `830,96 ms`; cold **791,40 ms** vs **1.825,47 ms**; CSV+gzip **467,47 ms** vs **3.425,96 ms**.
+  - **Snapshot salinan 9.053 rekaman (`18,84 MiB`)**: warm raw-filter **128,83 ms** (Rust) vs **265,28 ms** (Python) — turun dari `482,42 ms`; cold **185,70 ms** vs **672,24 ms**.
+  - **`Store.insert()` 5.000 baris baru dalam 1 transaksi**: **131,22 ms**.
 - **Tanpa dependensi tambahan untuk pengguna akhir**: Jika biner `_native` belum ada atau tidak cocok, dashboard otomatis menggunakan jalur Python murni tanpa error.
 - **Kontrol mesin eksekusi (`SANCHAR_ENGINE`)**: Gunakan `SANCHAR_ENGINE=auto` (bawaan: pakai Rust bila tersedia), `SANCHAR_ENGINE=rust` (wajib Rust), atau `SANCHAR_ENGINE=python` (paksa pure-Python untuk pembandingan).
 - **Kompilasi ulang akselerator Rust (khusus pengembang)**:
@@ -114,7 +119,9 @@ Backend menggunakan **SQLite** dengan `PRAGMA journal_mode=WAL` dan `PRAGMA fore
 Dari root repository:
 
 ```powershell
+cargo test --manifest-path dashboard/rust_accel/Cargo.toml
 npm --prefix dashboard/frontend run check
+C:\Users\aryqn\.gemini\config\skills\impeccable\scripts\impeccable.cmd detect --json dashboard/frontend
 python -m unittest discover -s dashboard/backend/tests -v
 ```
 

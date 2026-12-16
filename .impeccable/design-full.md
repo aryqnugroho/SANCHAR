@@ -171,7 +171,8 @@ Restrained corner radii: `6px` for controls, inputs, and buttons; `8px` for card
 
 ### Integrated Mission Planner Header & Two-Tier Top Navigation
 - Flat inline `<form id="capture-form">` in `.topbar-left` with status dot (`Offline` / `LIVE`), `#capture-port`, refresh icon, `115200` indicator, `#mp-options-popover` toggle (`#capture-name`, `#capture-duration`), and `Connect` / `Disconnect`.
-- Unified `.topnav-bar` below `.topbar-main` providing 1-click access to all 10 `[data-view=...]` destinations without sidebar duplication.
+- Unified `.topnav-bar` below `.topbar-main` providing 1-click access to all 10 `[data-view=...]` destinations without sidebar duplication; `Referensi` lazy-loads `methodology-docs.js`, while `ui.js` shares `esc`/`finite` across `app.js`, `map.js`, `icons.js`, and `publication.js`.
+- Cluster map (`map.js`) applies bounding-box collision avoidance on node/link overlay pills and `>=40px` mobile (`<=767px`) touch targets on map/header icon controls.
 
 ### Unified Hero Topology & Neutral KPI Band
 - `.hero-overview-frame` combines the 5-stage collision-free topology (`WSN -> SoftAP -> UGV -> SiK 433 MHz -> UAV`) with the 4-column hairline KPI band; all `.kpi-value` numbers render in neutral `var(--ink)` (`var(--muted)` when unmeasured).
