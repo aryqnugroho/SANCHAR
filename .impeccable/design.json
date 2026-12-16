@@ -1,23 +1,70 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-11-25T18:56:00+07:00",
+  "generatedAt": "2026-12-16T22:14:30+07:00",
   "title": "Design System: SANCHAR",
   "extensions": {
     "colorMeta": {
-      "light-canvas": { "role": "neutral", "displayName": "Warm Alabaster Canvas", "canonical": "#faf9f6", "tonalRamp": ["#141413", "#3a3935", "#5c5b56", "#8c8a83", "#ceccc4", "#e6e4dd", "#f2f1ec", "#faf9f6"] },
-      "dark-canvas": { "role": "neutral", "displayName": "Dark Carbon Canvas", "canonical": "#0f0f0e", "tonalRamp": ["#0f0f0e", "#141413", "#171716", "#1d1d1b", "#262521", "#5c5b56", "#a3a199", "#edebe5"] },
-      "signal-lime": { "role": "primary", "displayName": "Signal Lime", "canonical": "#c4f542", "tonalRamp": ["#3c5400", "#557600", "#76a206", "#9bd118", "#b3e82b", "#c4f542", "#d8fa7c", "#eef9cf"] },
-      "status-connected-light": { "role": "semantic", "displayName": "Connected Green", "canonical": "#186346", "tonalRamp": ["#0e3b29", "#186346", "#23855f", "#3ea37b", "#69bf9a", "#8fd1a9", "#bfd9cb", "#ecf5f0"] }
+      "light-canvas": {
+        "role": "neutral",
+        "displayName": "Warm Alabaster Canvas",
+        "canonical": "#faf9f6",
+        "tonalRamp": ["#141413", "#3a3935", "#5c5b56", "#8c8a83", "#ceccc4", "#e6e4dd", "#f2f1ec", "#faf9f6"]
+      },
+      "dark-canvas": {
+        "role": "neutral",
+        "displayName": "Dark Carbon Canvas",
+        "canonical": "#0f0f0e",
+        "tonalRamp": ["#0f0f0e", "#141413", "#171716", "#1d1d1b", "#262521", "#5c5b56", "#a3a199", "#edebe5"]
+      },
+      "signal-lime": {
+        "role": "primary",
+        "displayName": "Signal Lime",
+        "canonical": "#c4f542",
+        "tonalRamp": ["#3c5400", "#557600", "#76a206", "#9bd118", "#b3e82b", "#c4f542", "#d8fa7c", "#eef9cf"]
+      },
+      "light-olive": {
+        "role": "primary",
+        "displayName": "Deep Olive",
+        "canonical": "#3c5400",
+        "tonalRamp": ["#1f2c00", "#2d3f00", "#3c5400", "#557600", "#76a206", "#9bd118", "#c8dd8f", "#ecf3dc"]
+      },
+      "status-connected-light": {
+        "role": "semantic",
+        "displayName": "Connected Green",
+        "canonical": "#186346",
+        "tonalRamp": ["#0e3b29", "#186346", "#23855f", "#3ea37b", "#69bf9a", "#8fd1a9", "#bfd9cb", "#ecf5f0"]
+      },
+      "status-degraded-light": {
+        "role": "semantic",
+        "displayName": "Degraded / Stale Amber",
+        "canonical": "#8c5610",
+        "tonalRamp": ["#4c2d06", "#6c410b", "#8c5610", "#b07120", "#c9964f", "#e2c98f", "#efe0bd", "#fbf4e6"]
+      },
+      "status-offline-light": {
+        "role": "semantic",
+        "displayName": "Offline / Error Crimson",
+        "canonical": "#a43238",
+        "tonalRamp": ["#5a191c", "#7f2429", "#a43238", "#c24c52", "#d87a7f", "#e8a898", "#f3d1cc", "#fdf1f1"]
+      },
+      "status-info-light": {
+        "role": "semantic",
+        "displayName": "Informational Slate Blue",
+        "canonical": "#295880",
+        "tonalRamp": ["#16324a", "#1f4464", "#295880", "#3e739f", "#6894bd", "#9bb8e8", "#c6d7f0", "#edf3f9"]
+      }
     },
     "typographyMeta": {
       "brand": { "displayName": "SANCHAR Wordmark", "purpose": "Official lockup only (Montserrat 800/400)." },
       "display": { "displayName": "Page Headline", "purpose": "Primary workspace headings (Inter 600)." },
+      "title": { "displayName": "Card / Section Title", "purpose": "Panel and card headers (Inter 600, 15px)." },
       "body": { "displayName": "UI & Body", "purpose": "All headings, navigation, controls, KPIs, and tables (Inter 400-600 with tabular-nums)." },
+      "label": { "displayName": "Micro Labels & Status", "purpose": "Control labels, badges, and micro status text (Inter 500, 12px)." },
       "mono": { "displayName": "Code & Identifiers", "purpose": "Literal code, COM ports, baud, CRC-32 hex, coordinates, and formulas (JetBrains Mono)." }
     },
     "shadows": [
-      { "name": "surface-subtle", "value": "0 1px 3px rgba(20, 20, 19, 0.04)", "purpose": "Map controls and markers over tiles." },
-      { "name": "floating-layer", "value": "0 14px 36px rgba(20, 20, 19, 0.12)", "purpose": "Mission Planner popover, dialogs, and chart tooltips." }
+      { "name": "surface-subtle", "value": "0 1px 2px rgba(20, 20, 19, 0.05)", "purpose": "Map controls and markers over tiles." },
+      { "name": "floating-layer-light", "value": "0 14px 36px rgba(20, 20, 19, 0.12)", "purpose": "Mission Planner popover, dialogs, mobile drawer, and chart tooltips in light mode." },
+      { "name": "floating-layer-dark", "value": "0 18px 44px rgba(10, 10, 9, 0.52)", "purpose": "Floating layers, popovers, dialogs, and tooltips in Dark Carbon mode." }
     ],
     "motion": [
       { "name": "ease-standard", "value": "cubic-bezier(0.2, 0, 0, 1)", "purpose": "140-180ms state transitions for buttons, cards, and hover feedback." },
@@ -36,17 +83,25 @@
       "name": "Primary Button",
       "kind": "button",
       "refersTo": "button-primary",
-      "description": "Primary Connect / Save action in Warm Alabaster and Dark Carbon.",
+      "description": "Primary Connect / Save action in Warm Alabaster Light.",
       "html": "<button class=\"ds-btn-primary\">Connect</button>",
-      "css": ".ds-btn-primary { background: #141413; color: #faf9f6; border: 1px solid #141413; border-radius: 6px; padding: 7px 12px; font-size: 12px; font-weight: 600; cursor: pointer; transition: background 150ms cubic-bezier(0.2, 0, 0, 1); } .ds-btn-primary:hover { background: #2c2b28; }"
+      "css": ".ds-btn-primary { background: #141413; color: #faf9f6; border: 1px solid #141413; border-radius: 6px; padding: 7px 12px; font-size: 12px; font-weight: 600; cursor: pointer; transition: background 150ms cubic-bezier(0.2, 0, 0, 1); } .ds-btn-primary:hover { background: #2c2b28; } .ds-btn-primary:focus-visible { outline: 2px solid #3c5400; outline-offset: 2px; }"
+    },
+    {
+      "name": "Primary Button (Dark Carbon)",
+      "kind": "button",
+      "refersTo": "button-primary-dark",
+      "description": "Primary Connect / Save action in Dark Carbon mode using Signal Lime.",
+      "html": "<button class=\"ds-btn-primary-dark\">Connect</button>",
+      "css": ".ds-btn-primary-dark { background: #c4f542; color: #141413; border: 1px solid #c4f542; border-radius: 6px; padding: 7px 12px; font-size: 12px; font-weight: 600; cursor: pointer; transition: background 150ms cubic-bezier(0.2, 0, 0, 1); } .ds-btn-primary-dark:hover { background: #d4f96a; } .ds-btn-primary-dark:focus-visible { outline: 2px solid #c4f542; outline-offset: 2px; }"
     },
     {
       "name": "Mission Planner Serial Header",
       "kind": "custom",
       "refersTo": "card-surface",
-      "description": "Flat integrated COM connection strip in topbar-left.",
+      "description": "Flat integrated USB/BLE connection strip in topbar-left.",
       "html": "<div class=\"ds-mp-bar\"><span class=\"ds-status\">● Offline</span><span class=\"ds-sep\"></span><span class=\"ds-port\">COM31</span><span class=\"ds-sep\"></span><span class=\"ds-baud\">115200</span><button class=\"ds-conn\">Connect</button></div>",
-      "css": ".ds-mp-bar { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; } .ds-status { color: #5c5b56; font-weight: 500; } .ds-sep { width: 1px; height: 14px; background: #ceccc4; } .ds-port, .ds-baud { font-family: monospace; color: #141413; font-size: 11.5px; } .ds-conn { background: #141413; color: #faf9f6; border: 0; border-radius: 6px; padding: 5px 12px; font-weight: 600; }"
+      "css": ".ds-mp-bar { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; } .ds-status { color: #5c5b56; font-weight: 500; } .ds-sep { width: 1px; height: 14px; background: #ceccc4; } .ds-port, .ds-baud { font-family: monospace; color: #141413; font-size: 11.5px; } .ds-conn { background: #141413; color: #faf9f6; border: 0; border-radius: 6px; padding: 5px 12px; font-weight: 600; cursor: pointer; transition: background 150ms cubic-bezier(0.2, 0, 0, 1); } .ds-conn:hover { background: #2c2b28; } .ds-conn:focus-visible { outline: 2px solid #3c5400; outline-offset: 2px; }"
     },
     {
       "name": "Underline Monitor Sub-Tab",
@@ -54,33 +109,33 @@
       "refersTo": "monitor-subtab-active",
       "description": "Borderless underline switcher across Ringkasan, Konektivitas, QoS, Telemetry, and Buffer.",
       "html": "<div class=\"ds-subtabs\"><button class=\"ds-subtab active\">Ringkasan</button><button class=\"ds-subtab\">Kualitas Jaringan</button></div>",
-      "css": ".ds-subtabs { display: flex; gap: 18px; border-bottom: 1px solid #e6e4dd; } .ds-subtab { border: 0; border-bottom: 2px solid transparent; background: transparent; color: #5c5b56; padding: 8px 2px 10px; font-size: 12.5px; margin-bottom: -1px; } .ds-subtab.active { border-bottom-color: #141413; color: #141413; font-weight: 600; }"
+      "css": ".ds-subtabs { display: flex; gap: 18px; border-bottom: 1px solid #e6e4dd; } .ds-subtab { border: 0; border-bottom: 2px solid transparent; background: transparent; color: #5c5b56; padding: 8px 2px 10px; font-size: 12.5px; margin-bottom: -1px; cursor: pointer; transition: color 140ms cubic-bezier(0.2, 0, 0, 1); } .ds-subtab:hover { color: #141413; } .ds-subtab.active { border-bottom-color: #141413; color: #141413; font-weight: 600; } .ds-subtab:focus-visible { outline: 2px solid #3c5400; outline-offset: 2px; }"
     },
     {
       "name": "Hairline KPI Band",
       "kind": "card",
       "refersTo": "card-surface",
-      "description": "Unified horizontal KPI strip using Inter tabular numerals.",
-      "html": "<div class=\"ds-kpi\"><div class=\"ds-kpi-lbl\">SiK UGV → UAV PDR</div><div class=\"ds-kpi-val\">100 <span>%</span></div><div class=\"ds-kpi-note\">CONNECTED · PLR 0% · CRC err 0</div></div>",
-      "css": ".ds-kpi { background: #ffffff; border: 1px solid #e6e4dd; border-radius: 8px; padding: 16px 20px; } .ds-kpi-lbl { font-size: 12px; color: #5c5b56; } .ds-kpi-val { font-variant-numeric: tabular-nums; font-size: 27px; font-weight: 600; color: #186346; margin-top: 6px; } .ds-kpi-val span { font-size: 13px; color: #5c5b56; } .ds-kpi-note { font-size: 11px; color: #5c5b56; margin-top: 5px; }"
+      "description": "Unified horizontal KPI strip using neutral-ink Inter tabular numerals and a quiet top-right status micro-dot.",
+      "html": "<div class=\"ds-kpi\"><div class=\"ds-kpi-top\"><span class=\"ds-kpi-lbl\">SiK UGV → UAV PDR</span><span class=\"ds-kpi-dot\" aria-hidden=\"true\"></span></div><div class=\"ds-kpi-val\">100 <span>%</span></div><div class=\"ds-kpi-note\">CONNECTED · PLR 0% · CRC err 0</div></div>",
+      "css": ".ds-kpi { background: #ffffff; border: 1px solid #e6e4dd; border-radius: 8px; padding: 16px 20px; } .ds-kpi-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; } .ds-kpi-lbl { font-size: 12px; color: #5c5b56; } .ds-kpi-dot { width: 7px; height: 7px; border-radius: 999px; background: #186346; } .ds-kpi-val { font-variant-numeric: tabular-nums; font-size: 27px; font-weight: 600; color: #141413; margin-top: 6px; } .ds-kpi-val span { font-size: 13px; color: #5c5b56; } .ds-kpi-note { font-size: 11px; color: #5c5b56; margin-top: 5px; }"
     },
     {
-      "name": "Swiss Device Emblem",
+      "name": "Frameless Device Silhouette",
       "kind": "chip",
       "refersTo": "card-surface",
-      "description": "Monochrome 2px outline device markers (circle WSN, rounded-rect UGV, diamond UAV).",
-      "html": "<span class=\"ds-emblem\"><svg viewBox=\"0 0 24 24\" width=\"20\" height=\"20\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\"><circle cx=\"11\" cy=\"13\" r=\"5\"/><circle cx=\"11\" cy=\"13\" r=\"1.8\" fill=\"currentColor\" stroke=\"none\"/><path d=\"M15.5 5.5a5 5 0 0 1 3.5 3.5\"/></svg></span>",
-      "css": ".ds-emblem { display: inline-grid; place-items: center; width: 34px; height: 34px; border-radius: 50%; background: #ffffff; color: #141413; border: 1.5px solid #186346; }"
+      "description": "Frameless 24px 1.75px stroke monochrome engineering silhouette without an outer circular box.",
+      "html": "<span class=\"ds-emblem\"><svg viewBox=\"0 0 24 24\" width=\"24\" height=\"24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M3 16h2.5l2-4.5 2.4 7.5 2.3-9 2.1 6h6.7\"/><path d=\"M2 19.5h20\"/></svg></span>",
+      "css": ".ds-emblem { display: inline-grid; place-items: center; width: 24px; height: 24px; background: transparent; color: #186346; border: 0; border-radius: 0; transition: color 160ms cubic-bezier(0.2, 0, 0, 1); }"
     }
   ],
   "narrative": {
     "northStar": "Calm Field Instrumentation",
-    "overview": "SANCHAR combines Swiss-grid precision with the quiet editorial restraint of Anthropic, OpenAI, and thisisask.com (#safeguards). Surfaces remain flat, hairline-divided, and free of nested box-soup so field engineers can read live COM serial state, multi-hop wireless topology, Rekaman terakhir, and tabular telemetry at a glance.\n\nAll brand lockups and monochrome iconography follow asset/SANCHAR_VISUAL_IDENTITY.md. Warm Alabaster Light is the default field-readable workspace, paired with a persistent Dark Carbon toggle for low-light monitoring.",
+    "overview": "SANCHAR combines Swiss-grid precision with the quiet editorial restraint of Anthropic, OpenAI, and thisisask.com (#safeguards). Surfaces remain flat, hairline-divided, and free of nested box-soup so field engineers can read live COM serial state, multi-hop wireless topology, Rekaman terakhir, and tabular telemetry at a glance.\n\nAll brand lockups and monochrome iconography follow asset/SANCHAR_VISUAL_IDENTITY.md. Dark Carbon (#0d0e0d / #151614 + Signal Lime #c4f542) is the flagship default workspace applied at first paint (<html data-theme=\"dark\">), paired with a persistent Warm Alabaster Light (#f6f5f0 / #ffffff) toggle (T) for bright outdoor daylight monitoring.",
     "keyCharacteristics": [
-      "Unified Inter UI typography with tabular-nums across headings, body, KPIs, tables, and detail values; JetBrains Mono strictly confined to literal code, IDs, hex, COM ports, baud, coordinates, and formulas; Montserrat strictly for the SANCHAR wordmark.",
-      "Flat hairline-divided architecture: unified 4-column KPI band, underline monitor sub-tabs, inline dot status labels, and flat topology columns without nested dashed cards.",
-      "Dual-theme parity: Warm Alabaster (#faf9f6) for daylight clarity and Dark Carbon (#0f0f0e / #171716) with Signal Lime (#c4f542) reserved strictly for primary action and active selection in dark mode.",
-      "Integrated topbar workflow: Mission Planner #capture-form controls in top-left, offline #session-select + Impor data always active in top-right, and Rekaman terakhir inside Ringkasan."
+      "Unified Inter UI typography with tabular-nums across headings, body, bolder 30px KPIs, tables, and detail values; JetBrains Mono strictly confined to literal code, IDs, hex, COM ports, baud, coordinates, and formulas; Montserrat strictly for the SANCHAR wordmark.",
+      "Flat hairline-divided architecture: unified 4-column KPI band (neutral-ink numerals + quiet top-right status micro-dots), GPU FLIP sliding topnav active indicator, semantic directional SVG RF bridges (WSN -> UGV -> UAV with live/hover packet pulse), and interactive SVG chart crosshairs with active sample rings.",
+      "Dual-theme parity: Dark Carbon flagship default (#0d0e0d / #151614) with Signal Lime (#c4f542) reserved strictly for primary action and active selection, plus Warm Alabaster Light (#f6f5f0) one keystroke (T) away.",
+      "Integrated topbar workflow & power-user delight: Mission Planner #capture-form controls in top-left with 2-step armed Disconnect safeguard, compact #session-select + + Impor data always active in top-right, Rekaman terakhir inside Ringkasan, and keyboard shortcuts (1–5, T, R, /, ?)."
     ],
     "rules": [
       { "name": "The Restraint Accent Rule", "section": "colors", "body": "Signal Lime never appears as low-contrast text on white or across passive status badges; every state indicator pairs a small dot with clear text." },
