@@ -83,6 +83,116 @@ pub unsafe extern "C" fn sanchar_analyze_ndjson(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn sanchar_analyze_cached(
+    key_ptr: *const u8,
+    key_len: usize,
+    filter_ptr: *const u8,
+    filter_len: usize,
+    out_ptr: *mut *mut u8,
+    out_len: *mut usize,
+) -> i32 {
+    if !out_ptr.is_null() {
+        *out_ptr = ptr::null_mut();
+    }
+    if !out_len.is_null() {
+        *out_len = 0;
+    }
+    let key_bytes = if key_ptr.is_null() || key_len == 0 {
+        &[][..]
+    } else {
+        slice::from_raw_parts(key_ptr, key_len)
+    };
+    let Ok(key) = std::str::from_utf8(key_bytes) else {
+        write_out(b"Invalid cache key UTF-8".to_vec(), out_ptr, out_len);
+        return 1;
+    };
+    let filter = if filter_ptr.is_null() || filter_len == 0 {
+        &[][..]
+    } else {
+        slice::from_raw_parts(filter_ptr, filter_len)
+    };
+    match catch_unwind(AssertUnwindSafe(|| analyze::analyze_cached(key, filter))) {
+        Ok(Ok(Some(bytes))) => {
+            write_out(bytes, out_ptr, out_len);
+            0
+        }
+        Ok(Ok(None)) => 3,
+        Ok(Err(msg)) => {
+            write_out(msg.into_bytes(), out_ptr, out_len);
+            1
+        }
+        Err(_) => {
+            write_out(b"sanchar_analyze_cached panicked".to_vec(), out_ptr, out_len);
+            2
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn sanchar_cache_put_and_analyze(
+    key_ptr: *const u8,
+    key_len: usize,
+    ndjson_ptr: *const u8,
+    ndjson_len: usize,
+    filter_ptr: *const u8,
+    filter_len: usize,
+    out_ptr: *mut *mut u8,
+    out_len: *mut usize,
+) -> i32 {
+    if !out_ptr.is_null() {
+        *out_ptr = ptr::null_mut();
+    }
+    if !out_len.is_null() {
+        *out_len = 0;
+    }
+    let key_bytes = if key_ptr.is_null() || key_len == 0 {
+        &[][..]
+    } else {
+        slice::from_raw_parts(key_ptr, key_len)
+    };
+    let Ok(key) = std::str::from_utf8(key_bytes) else {
+        write_out(b"Invalid cache key UTF-8".to_vec(), out_ptr, out_len);
+        return 1;
+    };
+    let ndjson = if ndjson_ptr.is_null() || ndjson_len == 0 {
+        &[][..]
+    } else {
+        slice::from_raw_parts(ndjson_ptr, ndjson_len)
+    };
+    let filter = if filter_ptr.is_null() || filter_len == 0 {
+        &[][..]
+    } else {
+        slice::from_raw_parts(filter_ptr, filter_len)
+    };
+    match catch_unwind(AssertUnwindSafe(|| {
+        analyze::cache_put_and_analyze(key, ndjson, filter)
+    })) {
+        Ok(Ok(bytes)) => {
+            write_out(bytes, out_ptr, out_len);
+            0
+        }
+        Ok(Err(msg)) => {
+            write_out(msg.into_bytes(), out_ptr, out_len);
+            1
+        }
+        Err(_) => {
+            write_out(
+                b"sanchar_cache_put_and_analyze panicked".to_vec(),
+                out_ptr,
+                out_len,
+            );
+            2
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn sanchar_cache_clear() -> i32 {
+    analyze::clear_session_cache();
+    0
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn sanchar_export_csv(
     ndjson_ptr: *const u8,
     ndjson_len: usize,

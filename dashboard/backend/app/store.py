@@ -238,13 +238,16 @@ class Store:
 
     @staticmethod
     def insert(db, session_id, file_id, row, start, end, record, key, occurrence):
-        db.execute("""INSERT OR IGNORE INTO records(session_id,key,occurrence,record_type,node_id,node_boot,ugv_boot,
+        cur = db.execute("""INSERT OR IGNORE INTO records(session_id,key,occurrence,record_type,node_id,node_boot,ugv_boot,
             run_id,rx_ms,logger_elapsed,received_at,status,data) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                   (session_id, key, occurrence, record.get("record_type"), record.get("node_id"), record.get("boot_id"),
-                    record.get("ugv_boot_id"), record.get("run_id"), number(record.get("rx_uptime_ms")),
-                    number(record.get("logger_elapsed_s")), record.get("logger_timestamp_local"), record.get("status"),
-                    json.dumps(record, ensure_ascii=False, allow_nan=False)))
-        record_id = db.execute("SELECT id FROM records WHERE session_id=? AND key=? AND occurrence=?", (session_id, key, occurrence)).fetchone()["id"]
+                         (session_id, key, occurrence, record.get("record_type"), record.get("node_id"), record.get("boot_id"),
+                          record.get("ugv_boot_id"), record.get("run_id"), number(record.get("rx_uptime_ms")),
+                          number(record.get("logger_elapsed_s")), record.get("logger_timestamp_local"), record.get("status"),
+                          json.dumps(record, ensure_ascii=False, allow_nan=False)))
+        if cur.rowcount == 1 and cur.lastrowid:
+            record_id = cur.lastrowid
+        else:
+            record_id = db.execute("SELECT id FROM records WHERE session_id=? AND key=? AND occurrence=?", (session_id, key, occurrence)).fetchone()["id"]
         db.execute("INSERT OR IGNORE INTO provenance VALUES(?,?,?,?,?)", (record_id, file_id, row, start, end))
         return record_id
 
@@ -328,7 +331,7 @@ class Store:
             for row in db.execute("SELECT CAST(data AS BLOB) FROM records WHERE " + where + " ORDER BY id", args):
                 yield bytes(row[0])
 
-    def fetch_summary_bundle(self, session_id, base_filters=None, cached_entry=None, need_decoded=True):
+    def fetch_summary_bundle(self, session_id, base_filters=None, cached_entry=None, need_decoded=True, rust_probe=None):
         """Fetch session metadata, runs, files, issues, and records/blobs in one readonly SQLite connection."""
         where, args = self.query(session_id, base_filters)
         cacheable = where == "session_id=?"
@@ -337,6 +340,8 @@ class Store:
         ndjson = None
         cnt = 0
         max_id = 0
+        rust_cache_key = None
+        rust_result = None
         with self.connect(readonly=True) as db:
             row = db.execute("SELECT * FROM sessions WHERE id=?", (session_id,)).fetchone()
             if row is None:
@@ -354,6 +359,28 @@ class Store:
                     (session_id,),
                 ).fetchone()
                 cnt, max_id = int(cnt_row[0]), int(cnt_row[1])
+                if not need_decoded:
+                    rust_cache_key = f"{self.path}:{session_id}:{cnt}:{max_id}"
+                    if rust_probe is not None:
+                        rust_result = rust_probe(rust_cache_key, session)
+                        if rust_result is not None:
+                            same_entry = (
+                                cached_entry
+                                if (cached_entry is not None and cached_entry["count"] == cnt and cached_entry["max_id"] == max_id)
+                                else None
+                            )
+                            return {
+                                "session": session,
+                                "all_runs": all_runs,
+                                "files": files,
+                                "issues": issues,
+                                "blobs": None,
+                                "ndjson": None,
+                                "records": None,
+                                "cache_entry": same_entry,
+                                "rust_cache_key": rust_cache_key,
+                                "rust_result": rust_result,
+                            }
                 if cached_entry is not None and cached_entry["count"] == cnt and cached_entry["max_id"] == max_id:
                     blobs = cached_entry["blobs"]
                     decoded = cached_entry.get("decoded")
@@ -401,6 +428,8 @@ class Store:
             "ndjson": ndjson,
             "records": decoded,
             "cache_entry": new_cache,
+            "rust_cache_key": rust_cache_key,
+            "rust_result": None,
         }
 
     def recover(self):

@@ -378,6 +378,67 @@ class PerformanceAndAccelTest(unittest.TestCase):
             # Must not raise RuntimeError: Event loop is closed
             captured_cb["fn"](None)
 
+    def test_rust_stateful_cache_matches_python_across_filters(self):
+        records = [
+            {"record_type": "udp_rx", "node_id": 1, "boot_id": "N1-A", "ugv_boot_id": "U1", "status": "ACCEPTED", "seq": 1, "packet_bytes": 100, "rx_uptime_ms": 1000, "rssi_dbm": -55, "features": {"vibration_rms": 0.12}},
+            {"record_type": "udp_rx", "node_id": 1, "boot_id": "N1-A", "ugv_boot_id": "U1", "status": "CRC_FAIL", "seq": 2, "packet_bytes": 100, "rx_uptime_ms": 1500, "rssi_dbm": -58},
+            {"record_type": "udp_rx", "node_id": 2, "boot_id": "N2-B", "ugv_boot_id": "U1", "status": "ACCEPTED", "seq": 1, "packet_bytes": 120, "rx_uptime_ms": 2000, "rssi_dbm": -62, "features": {"tilt_deg": 1.5}},
+            {"record_type": "wifi_status", "ugv_boot_id": "U1", "rx_uptime_ms": 2100, "wifi_monitor_ok": True, "zone_id": 2, "connected_mask": 3, "usable_mask": 3},
+            {"record_type": "sd_status", "ugv_boot_id": "U1", "rx_uptime_ms": 2200, "sd_ready": True, "storage_mode": "FULL_LOG"},
+            {"record_type": "sik_rx", "uav_boot_id": "UAV-1", "ugv_boot_id": "U1", "frame_type": "sik_node", "node_id": 1, "boot_id": "N1-A", "status": "ACCEPTED", "seq": 1, "packet_bytes": 100, "rx_uptime_ms": 2300, "rssi_dbm": -70},
+        ]
+        sid = self._import_records(records, "stateful_parity")
+        with self.store.connect(readonly=True) as db:
+            cnt, max_id = db.execute(
+                "SELECT COUNT(*), COALESCE(MAX(id), 0) FROM records WHERE session_id=?",
+                (sid,),
+            ).fetchone()
+        expected_key = f"{self.store.path}:{sid}:{cnt}:{max_id}"
+        accel.clear_cache()
+
+        filter_cases = [{}, {"node": "1"}, {"boot": "N1-A"}, {"status": "ACCEPTED"}]
+        with patch.dict(os.environ, {"SANCHAR_ENGINE": "rust"}):
+            self.assertEqual(accel.active_engine(), "rust")
+            self.assertTrue(accel.has_stateful_cache())
+            rust_before = [summarize(self.store, sid, f) for f in filter_cases]
+            self.assertIsNotNone(accel.analyze_cached(expected_key, {}))
+
+        with patch.dict(os.environ, {"SANCHAR_ENGINE": "python"}):
+            self.assertEqual(accel.active_engine(), "python")
+            py_before = [summarize(self.store, sid, f) for f in filter_cases]
+
+        self.store.update_session_metadata(
+            sid,
+            {"map_pins": {"node_1": {"lat": -7.27, "lon": 112.79, "note": "N1", "source": "USER PROVIDED"}}},
+        )
+        with patch.dict(os.environ, {"SANCHAR_ENGINE": "rust"}):
+            rust_with_pin = summarize(self.store, sid, {})
+        with patch.dict(os.environ, {"SANCHAR_ENGINE": "python"}):
+            py_with_pin = summarize(self.store, sid, {})
+
+        for flt, rs, py in zip(filter_cases, rust_before, py_before):
+            with self.subTest(filters=flt):
+                self.assertEqual(_strip_float_noise(rs), _strip_float_noise(py))
+        self.assertEqual(_strip_float_noise(rust_with_pin), _strip_float_noise(py_with_pin))
+
+        accel.clear_cache()
+        self.assertIsNone(accel.analyze_cached(expected_key, {}))
+
+    def test_store_insert_returns_id_on_insert_and_conflict(self):
+        folder = self.root / "insert_conflict"
+        folder.mkdir(parents=True, exist_ok=True)
+        sid = self.store.create_session("Insert Test", folder, mode="archive", status="importing")
+        fid = self.store.add_file(sid, folder / "telemetry.jsonl", "telemetry.jsonl", sha256="abc", size=64)
+        rec = {"record_type": "udp_rx", "node_id": 1, "boot_id": "N1-A", "ugv_boot_id": "U1", "status": "ACCEPTED", "seq": 1, "rx_uptime_ms": 1000}
+        with self.store.connect() as db:
+            id1 = self.store.insert(db, sid, fid, 1, 1, 1, rec, "dup_key_1", 0)
+            id2 = self.store.insert(db, sid, fid, 1, 1, 1, rec, "dup_key_1", 0)
+            count = db.execute("SELECT COUNT(*) FROM records WHERE session_id=?", (sid,)).fetchone()[0]
+        self.assertIsInstance(id1, int)
+        self.assertGreater(id1, 0)
+        self.assertEqual(id1, id2)
+        self.assertEqual(count, 1)
+
 
 
 if __name__ == "__main__":

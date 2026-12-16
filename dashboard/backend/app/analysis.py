@@ -1708,8 +1708,7 @@ def _build_summary_output(
     }
 
 
-def _summarize_with_rust(bundle, filters):
-    session = bundle["session"]
+def _rust_tel_filters(session, filters):
     tel_filters = {
         k: str(filters[k])
         for k in ("node", "boot", "status")
@@ -1717,7 +1716,20 @@ def _summarize_with_rust(bundle, filters):
     }
     pins = (session.get("metadata") or {}).get("map_pins") or {}
     tel_filters["need_hop1_samples"] = any(str(k).startswith("node_") for k in pins)
-    res = accel.analyze_ndjson(bundle["ndjson"], tel_filters)
+    return tel_filters
+
+
+def _summarize_with_rust(bundle, filters, tel_filters=None):
+    session = bundle["session"]
+    if tel_filters is None:
+        tel_filters = _rust_tel_filters(session, filters)
+    res = bundle.get("rust_result")
+    if res is None:
+        cache_key = bundle.get("rust_cache_key")
+        if cache_key and accel.has_stateful_cache():
+            res = accel.cache_put_and_analyze(cache_key, bundle["ndjson"], tel_filters)
+        else:
+            res = accel.analyze_ndjson(bundle["ndjson"], tel_filters)
     sik_records = res["sik_records"]
     sik = summarize_sik(sik_records, _record_time)
     states = res["nodes"]
@@ -1815,7 +1827,17 @@ def summarize(store, sid, filters=None, *, _cache=None, _cache_lock=None):
             cached = _cache.get(sid)
     else:
         cached = _cache.get(sid) if _cache is not None else None
-    bundle = store.fetch_summary_bundle(sid, base_filters, cached_entry=cached, need_decoded=not use_rust)
+    rust_probe = None
+    if use_rust and accel.has_stateful_cache():
+        def rust_probe(cache_key, session):
+            return accel.analyze_cached(cache_key, _rust_tel_filters(session, filters))
+    bundle = store.fetch_summary_bundle(
+        sid,
+        base_filters,
+        cached_entry=cached,
+        need_decoded=not use_rust,
+        rust_probe=rust_probe,
+    )
     if _cache is not None and bundle["cache_entry"] is not None:
         if _cache_lock is not None:
             with _cache_lock:

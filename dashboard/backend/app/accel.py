@@ -72,6 +72,32 @@ def _load_lib():
             ]
             lib.sanchar_gzip_bytes.restype = ctypes.c_int32
 
+            if hasattr(lib, "sanchar_analyze_cached") and hasattr(lib, "sanchar_cache_put_and_analyze") and hasattr(lib, "sanchar_cache_clear"):
+                lib.sanchar_analyze_cached.argtypes = [
+                    ctypes.POINTER(ctypes.c_uint8),
+                    ctypes.c_size_t,
+                    ctypes.POINTER(ctypes.c_uint8),
+                    ctypes.c_size_t,
+                    ctypes.POINTER(ctypes.POINTER(ctypes.c_uint8)),
+                    ctypes.POINTER(ctypes.c_size_t),
+                ]
+                lib.sanchar_analyze_cached.restype = ctypes.c_int32
+
+                lib.sanchar_cache_put_and_analyze.argtypes = [
+                    ctypes.POINTER(ctypes.c_uint8),
+                    ctypes.c_size_t,
+                    ctypes.POINTER(ctypes.c_uint8),
+                    ctypes.c_size_t,
+                    ctypes.POINTER(ctypes.c_uint8),
+                    ctypes.c_size_t,
+                    ctypes.POINTER(ctypes.POINTER(ctypes.c_uint8)),
+                    ctypes.POINTER(ctypes.c_size_t),
+                ]
+                lib.sanchar_cache_put_and_analyze.restype = ctypes.c_int32
+
+                lib.sanchar_cache_clear.argtypes = []
+                lib.sanchar_cache_clear.restype = ctypes.c_int32
+
             abi = int(lib.sanchar_abi_version())
             if abi != EXPECTED_ABI:
                 _LOAD_ERROR = f"ABI mismatch: expected {EXPECTED_ABI}, got {abi}"
@@ -106,19 +132,31 @@ def _take_bytes(lib, ptr, length):
             lib.sanchar_free(ptr, length)
 
 
+def _u8_ptr(buf):
+    return ctypes.cast(ctypes.c_char_p(buf), ctypes.POINTER(ctypes.c_uint8)) if buf else ctypes.POINTER(ctypes.c_uint8)()
+
+
+def has_stateful_cache():
+    lib = _load_lib()
+    return bool(
+        lib is not None
+        and hasattr(lib, "sanchar_analyze_cached")
+        and hasattr(lib, "sanchar_cache_put_and_analyze")
+        and hasattr(lib, "sanchar_cache_clear")
+    )
+
+
 def analyze_ndjson(ndjson_bytes, filters=None):
     lib = _load_lib()
     if lib is None:
         raise RuntimeError("Native sanchar_accel library not loaded.")
     filter_bytes = json.dumps(filters or {}, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     in_buf = ndjson_bytes if isinstance(ndjson_bytes, bytes) else bytes(ndjson_bytes)
-    in_ptr = ctypes.cast(ctypes.c_char_p(in_buf), ctypes.POINTER(ctypes.c_uint8)) if in_buf else ctypes.POINTER(ctypes.c_uint8)()
-    flt_ptr = ctypes.cast(ctypes.c_char_p(filter_bytes), ctypes.POINTER(ctypes.c_uint8))
     out_ptr = ctypes.POINTER(ctypes.c_uint8)()
     out_len = ctypes.c_size_t(0)
     rc = lib.sanchar_analyze_ndjson(
-        in_ptr, len(in_buf),
-        flt_ptr, len(filter_bytes),
+        _u8_ptr(in_buf), len(in_buf),
+        _u8_ptr(filter_bytes), len(filter_bytes),
         ctypes.byref(out_ptr), ctypes.byref(out_len),
     )
     payload = _take_bytes(lib, out_ptr, out_len.value)
@@ -127,16 +165,64 @@ def analyze_ndjson(ndjson_bytes, filters=None):
     return json.loads(payload)
 
 
+def analyze_cached(cache_key, filters=None):
+    lib = _load_lib()
+    if lib is None or not hasattr(lib, "sanchar_analyze_cached"):
+        return None
+    key_bytes = str(cache_key).encode("utf-8")
+    filter_bytes = json.dumps(filters or {}, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    out_ptr = ctypes.POINTER(ctypes.c_uint8)()
+    out_len = ctypes.c_size_t(0)
+    rc = lib.sanchar_analyze_cached(
+        _u8_ptr(key_bytes), len(key_bytes),
+        _u8_ptr(filter_bytes), len(filter_bytes),
+        ctypes.byref(out_ptr), ctypes.byref(out_len),
+    )
+    payload = _take_bytes(lib, out_ptr, out_len.value)
+    if rc == 3:
+        return None
+    if rc != 0:
+        raise RuntimeError(payload.decode("utf-8", errors="replace") or f"sanchar_analyze_cached failed ({rc})")
+    return json.loads(payload)
+
+
+def cache_put_and_analyze(cache_key, ndjson_bytes, filters=None):
+    lib = _load_lib()
+    if lib is None:
+        raise RuntimeError("Native sanchar_accel library not loaded.")
+    if not hasattr(lib, "sanchar_cache_put_and_analyze"):
+        return analyze_ndjson(ndjson_bytes, filters)
+    key_bytes = str(cache_key).encode("utf-8")
+    in_buf = ndjson_bytes if isinstance(ndjson_bytes, bytes) else bytes(ndjson_bytes)
+    filter_bytes = json.dumps(filters or {}, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    out_ptr = ctypes.POINTER(ctypes.c_uint8)()
+    out_len = ctypes.c_size_t(0)
+    rc = lib.sanchar_cache_put_and_analyze(
+        _u8_ptr(key_bytes), len(key_bytes),
+        _u8_ptr(in_buf), len(in_buf),
+        _u8_ptr(filter_bytes), len(filter_bytes),
+        ctypes.byref(out_ptr), ctypes.byref(out_len),
+    )
+    payload = _take_bytes(lib, out_ptr, out_len.value)
+    if rc != 0:
+        raise RuntimeError(payload.decode("utf-8", errors="replace") or f"sanchar_cache_put_and_analyze failed ({rc})")
+    return json.loads(payload)
+
+
+def clear_cache():
+    if _LIB is not None and hasattr(_LIB, "sanchar_cache_clear"):
+        _LIB.sanchar_cache_clear()
+
+
 def export_csv_ndjson(ndjson_bytes, compress_gzip=False):
     lib = _load_lib()
     if lib is None:
         raise RuntimeError("Native sanchar_accel library not loaded.")
     in_buf = ndjson_bytes if isinstance(ndjson_bytes, bytes) else bytes(ndjson_bytes)
-    in_ptr = ctypes.cast(ctypes.c_char_p(in_buf), ctypes.POINTER(ctypes.c_uint8)) if in_buf else ctypes.POINTER(ctypes.c_uint8)()
     out_ptr = ctypes.POINTER(ctypes.c_uint8)()
     out_len = ctypes.c_size_t(0)
     rc = lib.sanchar_export_csv(
-        in_ptr, len(in_buf),
+        _u8_ptr(in_buf), len(in_buf),
         1 if compress_gzip else 0,
         ctypes.byref(out_ptr), ctypes.byref(out_len),
     )
@@ -151,11 +237,10 @@ def gzip_bytes(data):
     if lib is None:
         raise RuntimeError("Native sanchar_accel library not loaded.")
     in_buf = data if isinstance(data, bytes) else bytes(data)
-    in_ptr = ctypes.cast(ctypes.c_char_p(in_buf), ctypes.POINTER(ctypes.c_uint8)) if in_buf else ctypes.POINTER(ctypes.c_uint8)()
     out_ptr = ctypes.POINTER(ctypes.c_uint8)()
     out_len = ctypes.c_size_t(0)
     rc = lib.sanchar_gzip_bytes(
-        in_ptr, len(in_buf),
+        _u8_ptr(in_buf), len(in_buf),
         ctypes.byref(out_ptr), ctypes.byref(out_len),
     )
     payload = _take_bytes(lib, out_ptr, out_len.value)

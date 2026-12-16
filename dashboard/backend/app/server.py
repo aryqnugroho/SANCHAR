@@ -17,7 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from .accel import active_engine, export_csv_ndjson
+from .accel import active_engine, clear_cache as clear_accel_cache, export_csv_ndjson
 from .analysis import summarize, summarize_wifi_rssi_pdr_corpus
 from .capture import CaptureService
 from .config import Settings
@@ -109,6 +109,7 @@ class _SummaryCache(OrderedDict):
         super().clear()
         with self._raw_lock:
             self._raw_cache.clear()
+        clear_accel_cache()
 
 
 class Application:
@@ -239,6 +240,7 @@ class Application:
                 del self.cache[key]
         with self._raw_cache_lock:
             self._raw_session_cache.pop(sid, None)
+        clear_accel_cache()
         with self._sessions_lock:
             self._sessions_cache = None
         files_deleted = False

@@ -1,7 +1,8 @@
 use std::borrow::Cow;
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fmt;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use serde::de::{self, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -354,7 +355,7 @@ impl<'de> Deserialize<'de> for Presence {
     }
 }
 
-#[derive(Deserialize, Default)]
+#[derive(Deserialize, Default, Clone, Copy)]
 #[serde(default)]
 struct FastFeatures {
     strain_ue: OptNum,
@@ -543,8 +544,8 @@ struct CompactSikTxStatus<'a> {
     sik_rf_temp_c: Option<Value>,
 }
 
-fn opt_node_id(v: OptNum) -> Option<i64> {
-    let f = v.0?;
+fn opt_node_id_val(v: Option<f64>) -> Option<i64> {
+    let f = v?;
     if f.is_finite() && f.fract() == 0.0 {
         let i = f as i64;
         if (1..=3).contains(&i) {
@@ -554,6 +555,10 @@ fn opt_node_id(v: OptNum) -> Option<i64> {
     None
 }
 
+fn opt_node_id(v: OptNum) -> Option<i64> {
+    opt_node_id_val(v.0)
+}
+
 fn time_of_fast(r: &FastRecord<'_>) -> Option<f64> {
     if let Some(u) = r.rx_uptime_ms.0 {
         return Some(u / 1000.0);
@@ -561,11 +566,19 @@ fn time_of_fast(r: &FastRecord<'_>) -> Option<f64> {
     r.logger_elapsed_s.0
 }
 
-fn str_or<'a>(v: &'a OptStr<'a>, default: &'a str) -> String {
-    match v.0.as_deref() {
+fn opt_owned_str(v: &OptStr<'_>) -> Option<String> {
+    v.0.as_deref().map(str::to_owned)
+}
+
+fn opt_str_or(v: Option<&str>, default: &str) -> String {
+    match v {
         Some(s) if !s.is_empty() => s.to_owned(),
         _ => default.to_owned(),
     }
+}
+
+fn str_or<'a>(v: &'a OptStr<'a>, default: &'a str) -> String {
+    opt_str_or(v.0.as_deref(), default)
 }
 
 fn value_matches_str(v: Option<f64>, target: &str) -> bool {
@@ -664,8 +677,60 @@ fn metric(
     Value::Object(m)
 }
 
-fn compare_window_fast(
-    record: &FastRecord<'_>,
+struct CachedUdpRow {
+    node_id_raw: Option<f64>,
+    node_id: Option<i64>,
+    boot_id: Option<String>,
+    ugv_boot_id: Option<String>,
+    session_index: Option<String>,
+    status: Option<String>,
+    seq: Option<f64>,
+    rx_uptime_ms: Option<f64>,
+    time_s: Option<f64>,
+    packet_bytes: Option<f64>,
+    rssi_valid: Option<bool>,
+    rssi_dbm: OptScalarNum,
+    pdr_est_pct: Option<f64>,
+    plr_est_pct: Option<f64>,
+    throughput_bps: Option<f64>,
+    first_seq: OptScalarNum,
+    highest_seq: OptScalarNum,
+    expected_rx_window: OptScalarNum,
+    unique_rx: OptScalarNum,
+    logger_pdr_pct: Option<f64>,
+    qos_validation_status: Option<String>,
+    tx_counter_consistent: Option<bool>,
+    features: Option<FastFeatures>,
+    gnss_present: bool,
+    gnss_pos: Option<Value>,
+}
+
+pub struct CachedSession {
+    logical_records: usize,
+    has_zones: bool,
+    has_ugv: bool,
+    total_duration: Option<f64>,
+    zone_transitions: usize,
+    connectivity: Value,
+    nodes: Vec<Value>,
+    nodes_run: Value,
+    storage_summary: Value,
+    gps_summary: Value,
+    snapshots_tail: Vec<Value>,
+    sik_records: Vec<Value>,
+    ugv_list_out: Vec<Value>,
+    uav_list_out: Vec<Value>,
+    ugv_tl_json: Vec<Value>,
+    sik_rf_json: Vec<Value>,
+    ack_recs: Vec<Value>,
+    uav_rx_recs: Vec<Value>,
+    wifi_samples: [Vec<Value>; 3],
+    zone_rssi: Option<Map<String, Value>>,
+    udp_rows: Vec<CachedUdpRow>,
+}
+
+fn compare_window_cached(
+    record: &CachedUdpRow,
     first: Option<f64>,
     last: Option<f64>,
     unique: usize,
@@ -701,13 +766,12 @@ fn compare_window_fast(
         "source_logger_status".into(),
         record
             .qos_validation_status
-            .0
             .as_deref()
             .map(|s| Value::String(s.to_owned()))
             .unwrap_or(Value::Null),
     );
 
-    if record.tx_counter_consistent.0 == Some(false) {
+    if record.tx_counter_consistent == Some(false) {
         result.insert("status".into(), Value::String("TX_COUNTER_INCONSISTENT".into()));
         result.insert(
             "reason".into(),
@@ -735,8 +799,8 @@ fn compare_window_fast(
             ),
         );
     } else if expected > 0 {
-        let pdr = record.pdr_est_pct.0;
-        let plr = record.plr_est_pct.0;
+        let pdr = record.pdr_est_pct;
+        let plr = record.plr_est_pct;
         if pdr.is_none() || plr.is_none() {
             result.insert(
                 "reason".into(),
@@ -945,32 +1009,7 @@ fn feature_names(nid: i64) -> &'static [&'static str] {
     }
 }
 
-pub fn analyze_ndjson(ndjson: &[u8], filter_json: &[u8]) -> Result<Vec<u8>, String> {
-    let filters: Map<String, Value> = if filter_json.is_empty() {
-        Map::new()
-    } else {
-        serde_json::from_slice(filter_json).map_err(|e| format!("Invalid filter JSON: {e}"))?
-    };
-    let node_filter = filters
-        .get("node")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
-    let boot_filter = filters
-        .get("boot")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
-    let status_filter = filters
-        .get("status")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
-    let need_hop1_samples = filters
-        .get("need_hop1_samples")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(true);
-
+pub fn parse_session(ndjson: &[u8]) -> Result<CachedSession, String> {
     let mut lines: Vec<&[u8]> = Vec::new();
     for line in ndjson.split(|&b| b == b'\n') {
         let line = if line.ends_with(b"\r") {
@@ -983,11 +1022,10 @@ pub fn analyze_ndjson(ndjson: &[u8], filter_json: &[u8]) -> Result<Vec<u8>, Stri
         }
     }
 
-    let mut records: Vec<FastRecord<'_>> = Vec::with_capacity(lines.len());
+    let mut udp_rows: Vec<CachedUdpRow> = Vec::new();
     let mut hints: Vec<LatestHint<'_>> = Vec::with_capacity(lines.len());
 
-    let mut telemetry_idx: Vec<usize> = Vec::new();
-    let mut zone_idx: Vec<usize> = Vec::new();
+    let mut zone_recs: Vec<(Option<f64>, String, OptScalarNum, OptBool, OptScalarNum, OptScalarNum, OptScalarNum, Option<Vec<FastWifiNode>>, usize)> = Vec::new();
     let mut snapshot_indices: Vec<usize> = Vec::new();
     let mut storage_indices: Vec<usize> = Vec::new();
     let mut storage_samples: Vec<Value> = Vec::new();
@@ -1010,8 +1048,6 @@ pub fn analyze_ndjson(ndjson: &[u8], filter_json: &[u8]) -> Result<Vec<u8>, Stri
     let mut run_min: HashMap<String, f64> = HashMap::new();
     let mut run_max: HashMap<String, f64> = HashMap::new();
 
-    let mut node_latest: HashMap<i64, Value> = HashMap::new();
-    let mut node_seen_gnss: [bool; 3] = [false, false, false];
     struct UgvEntry {
         id: String,
         label: String,
@@ -1039,7 +1075,6 @@ pub fn analyze_ndjson(ndjson: &[u8], filter_json: &[u8]) -> Result<Vec<u8>, Stri
     let mut ack_recs: Vec<Value> = Vec::new();
     let mut uav_rx_recs: Vec<Value> = Vec::new();
     let mut wifi_samples: [Vec<Value>; 3] = [Vec::new(), Vec::new(), Vec::new()];
-    let mut udp_samples: [Vec<Value>; 3] = [Vec::new(), Vec::new(), Vec::new()];
 
     for (idx, &line) in lines.iter().enumerate() {
         let r: FastRecord<'_> =
@@ -1106,47 +1141,49 @@ pub fn analyze_ndjson(ndjson: &[u8], filter_json: &[u8]) -> Result<Vec<u8>, Stri
         }
 
         if rt == "udp_rx" {
-            let match_node = node_filter
-                .as_deref()
-                .is_none_or(|nf| value_matches_str(r.node_id.0, nf));
-            let match_boot = boot_filter
-                .as_deref()
-                .is_none_or(|bf| r.boot_id.0.as_deref() == Some(bf));
-            let match_status = status_filter
-                .as_deref()
-                .is_none_or(|sf| r.status.0.as_deref() == Some(sf));
-            if match_node && match_boot && match_status {
-                telemetry_idx.push(idx);
-                if let Some(nid) = opt_node_id(r.node_id) {
-                    let slot = (nid - 1) as usize;
-                    if let Some(ref g) = r.gnss {
-                        node_seen_gnss[slot] = true;
-                        if g.is_valid() {
-                            if let Some(pos) = extract_raw_gnss_pos(line, "gnss", t, &run) {
-                                node_latest.insert(nid, pos);
-                            }
-                        }
-                    }
-                    let st = r.status.0.as_deref().unwrap_or("");
-                    if let Some(tv) = t {
-                        if matches!(st, "ACCEPTED" | "OUT_OF_ORDER") {
-                            let rssi_fb = if r.rssi_valid.0 == Some(true) {
-                                r.rssi_dbm.as_f64()
-                            } else {
-                                None
-                            };
-                            udp_samples[slot].push(json!([
-                                tv,
-                                r.pdr_est_pct.0,
-                                r.throughput_bps.0,
-                                rssi_fb,
-                            ]));
-                        }
-                    }
+            let nid = opt_node_id(r.node_id);
+            let (gnss_present, gnss_pos) = if nid.is_some() {
+                if let Some(ref g) = r.gnss {
+                    let pos = if g.is_valid() {
+                        extract_raw_gnss_pos(line, "gnss", t, &run)
+                    } else {
+                        None
+                    };
+                    (true, pos)
+                } else {
+                    (false, None)
                 }
-            }
+            } else {
+                (false, None)
+            };
+            udp_rows.push(CachedUdpRow {
+                node_id_raw: r.node_id.0,
+                node_id: nid,
+                boot_id: opt_owned_str(&r.boot_id),
+                ugv_boot_id: opt_owned_str(&r.ugv_boot_id),
+                session_index: r.session_index.0.as_deref().map(str::to_owned),
+                status: opt_owned_str(&r.status),
+                seq: r.seq.0,
+                rx_uptime_ms: r.rx_uptime_ms.0,
+                time_s: t,
+                packet_bytes: r.packet_bytes.0,
+                rssi_valid: r.rssi_valid.0,
+                rssi_dbm: r.rssi_dbm,
+                pdr_est_pct: r.pdr_est_pct.0,
+                plr_est_pct: r.plr_est_pct.0,
+                throughput_bps: r.throughput_bps.0,
+                first_seq: r.first_seq,
+                highest_seq: r.highest_seq,
+                expected_rx_window: r.expected_rx_window,
+                unique_rx: r.unique_rx,
+                logger_pdr_pct: r.logger_pdr_pct.0,
+                qos_validation_status: opt_owned_str(&r.qos_validation_status),
+                tx_counter_consistent: r.tx_counter_consistent.0,
+                features: r.features,
+                gnss_present,
+                gnss_pos,
+            });
         } else if rt == "wifi_status" {
-            zone_idx.push(idx);
             if let Some(tv) = t {
                 if r.wifi_monitor_ok.0 == Some(true) {
                     if let Some(ref nodes) = r.nodes {
@@ -1162,6 +1199,17 @@ pub fn analyze_ndjson(ndjson: &[u8], filter_json: &[u8]) -> Result<Vec<u8>, Stri
                     }
                 }
             }
+            zone_recs.push((
+                t,
+                run.clone(),
+                r.zone_id,
+                r.wifi_monitor_ok,
+                r.connected_mask,
+                r.usable_mask,
+                r.station_count,
+                r.nodes,
+                idx,
+            ));
         } else if rt == "cluster_snapshot" {
             snapshot_indices.push(idx);
         }
@@ -1201,7 +1249,6 @@ pub fn analyze_ndjson(ndjson: &[u8], filter_json: &[u8]) -> Result<Vec<u8>, Stri
             });
         }
 
-        // Spatial aggregation
         let raw_ugv_id = r.ugv_id.0.as_deref().or(r.cluster_id.0.as_deref());
         let ugv_key = raw_ugv_id
             .map(str::trim)
@@ -1373,11 +1420,8 @@ pub fn analyze_ndjson(ndjson: &[u8], filter_json: &[u8]) -> Result<Vec<u8>, Stri
                 .map_err(|e| format!("Invalid uav_rx JSON: {e}"))?;
             uav_rx_recs.push(v);
         }
-
-        records.push(r);
     }
 
-    // Reconstruct latest using zero-copy hints + raw line slices
     let (states, states_run) = reconstruct_latest_hints(&lines, &hints)?;
 
     if ugv_map.is_empty() {
@@ -1410,300 +1454,32 @@ pub fn analyze_ndjson(ndjson: &[u8], filter_json: &[u8]) -> Result<Vec<u8>, Stri
         );
     }
 
-    #[derive(Clone, PartialEq, Eq, Hash)]
-    struct GroupKey {
-        run: String,
-        node: i64,
-        boot: String,
-        part: usize,
-    }
-    let mut group_order: Vec<GroupKey> = Vec::new();
-    let mut groups: HashMap<GroupKey, Vec<usize>> = HashMap::new();
-    let mut previous: HashMap<(String, i64), (String, Option<String>)> = HashMap::new();
-    let mut previous_rx: HashMap<(String, i64), f64> = HashMap::new();
-    let mut previous_seq: HashMap<(String, i64), f64> = HashMap::new();
-    let mut occurrence: HashMap<(String, i64), usize> = HashMap::new();
-
-    for &idx in &telemetry_idx {
-        let r = &records[idx];
-        let Some(node) = opt_node_id(r.node_id) else {
-            continue;
-        };
-        let run = str_or(&r.ugv_boot_id, "UNKNOWN");
-        let boot = str_or(&r.boot_id, "UNKNOWN");
-        let pkey = (run.clone(), node);
-        let marker = (boot.clone(), r.session_index.0.as_deref().map(str::to_owned));
-        let receiver_time = r.rx_uptime_ms.0;
-        let sequence = r.seq.0;
-        let st = r.status.0.as_deref().unwrap_or("");
-        let clock_backwards = receiver_time.is_some()
-            && previous_rx
-                .get(&pkey)
-                .is_some_and(|&prx| receiver_time.unwrap() < prx);
-        let unknown_restart = boot == "UNKNOWN"
-            && st == "ACCEPTED"
-            && sequence.is_some()
-            && previous_seq
-                .get(&pkey)
-                .is_some_and(|&pseq| sequence.unwrap() < pseq);
-        if let Some(prev_m) = previous.get(&pkey) {
-            if *prev_m != marker || clock_backwards || unknown_restart {
-                *occurrence.entry(pkey.clone()).or_insert(0) += 1;
-            }
-        }
-        previous.insert(pkey.clone(), marker);
-        if let Some(rt_v) = receiver_time {
-            previous_rx.insert(pkey.clone(), rt_v);
-        }
-        if let Some(sq_v) = sequence {
-            previous_seq.insert(pkey.clone(), sq_v);
-        }
-        let part = *occurrence.get(&pkey).unwrap_or(&0);
-        let gkey = GroupKey {
-            run,
-            node,
-            boot,
-            part,
-        };
-        groups
-            .entry(gkey.clone())
-            .or_insert_with(|| {
-                group_order.push(gkey);
-                Vec::new()
-            })
-            .push(idx);
-    }
-
-    let mut qos_out: Vec<Value> = Vec::with_capacity(group_order.len());
-    let mut rssi_raw: [Vec<(f64, Option<f64>, String, Option<String>)>; 3] =
-        [Vec::new(), Vec::new(), Vec::new()];
-    let mut rssi_ema: [Vec<(f64, Option<f64>, String, Option<String>)>; 3] =
-        [Vec::new(), Vec::new(), Vec::new()];
-    let mut rssi_vals: [Vec<f64>; 3] = [Vec::new(), Vec::new(), Vec::new()];
-
-    let mut feat_raw: [Vec<Vec<(f64, Option<f64>, String, Option<String>)>>; 3] = [
-        vec![Vec::new(); 5],
-        vec![Vec::new(); 3],
-        vec![Vec::new(); 4],
-    ];
-
-    let mut total_payload_bytes = 0.0f64;
-    let mut payload_bytes_complete = true;
-    let mut run_unique_min: HashMap<String, f64> = HashMap::new();
-    let mut run_unique_max: HashMap<String, f64> = HashMap::new();
-    let mut run_unique_cnt: HashMap<String, usize> = HashMap::new();
-
-    for gkey in &group_order {
-        let group = &groups[gkey];
-        let mut seen: HashSet<u64> = HashSet::new();
-        let mut min_seq: Option<f64> = None;
-        let mut max_seq: Option<f64> = None;
-        let mut unique_indices: Vec<usize> = Vec::new();
-        let mut status_counts: BTreeMap<String, usize> = BTreeMap::new();
-        let part_tag = format!("{}/{}", gkey.boot, gkey.part);
-        let slot = (gkey.node - 1) as usize;
-
-        for &idx in group {
-            let r = &records[idx];
-            let st = str_or(&r.status, "UNKNOWN");
-            *status_counts.entry(st.clone()).or_insert(0) += 1;
-            if matches!(st.as_str(), "ACCEPTED" | "OUT_OF_ORDER") {
-                if let Some(seq) = r.seq.0 {
-                    if seq > 0.0 {
-                        let norm = if seq == 0.0 { 0.0 } else { seq };
-                        if seen.insert(norm.to_bits()) {
-                            unique_indices.push(idx);
-                            if min_seq.is_none_or(|m| seq < m) {
-                                min_seq = Some(seq);
-                            }
-                            if max_seq.is_none_or(|m| seq > m) {
-                                max_seq = Some(seq);
-                            }
-                        }
-                    }
-                }
-            }
-            if let Some(tv) = time_of_fast(r) {
-                if let Some(ref fobj) = r.features {
-                    push_features_fast(
-                        gkey.node,
-                        fobj,
-                        tv,
-                        &gkey.run,
-                        &part_tag,
-                        &mut feat_raw[slot],
-                    );
-                }
-            }
-        }
-
-        let unique_len = seen.len();
-        let expected: i64 = if let (Some(f), Some(l)) = (min_seq, max_seq) {
-            (l - f + 1.0) as i64
-        } else {
-            0
-        };
-        let ratio = if expected > 0 {
-            Some(unique_len as f64 / expected as f64 * 100.0)
-        } else {
-            None
-        };
-
-        let mut clocks: Vec<f64> = Vec::with_capacity(unique_indices.len());
-        let mut pbytes_sum = 0.0f64;
-        let mut pbytes_ok = !unique_indices.is_empty();
-        let mut all_rx_uptime = true;
-
-        for &idx in &unique_indices {
-            let r = &records[idx];
-            if let Some(tv) = time_of_fast(r) {
-                clocks.push(tv);
-                *run_unique_cnt.entry(gkey.run.clone()).or_insert(0) += 1;
-                if let Some(m) = run_unique_min.get_mut(&gkey.run) {
-                    if tv < *m {
-                        *m = tv;
-                    }
-                } else {
-                    run_unique_min.insert(gkey.run.clone(), tv);
-                }
-                if let Some(m) = run_unique_max.get_mut(&gkey.run) {
-                    if tv > *m {
-                        *m = tv;
-                    }
-                } else {
-                    run_unique_max.insert(gkey.run.clone(), tv);
-                }
-            }
-            if r.rx_uptime_ms.0.is_none() {
-                all_rx_uptime = false;
-            }
-            if pbytes_ok {
-                if let Some(pb) = r.packet_bytes.0.filter(|&b| b >= 0.0) {
-                    pbytes_sum += pb;
-                } else {
-                    pbytes_ok = false;
-                }
-            }
-        }
-        let mut deltas: Vec<f64> = Vec::new();
-        for w in clocks.windows(2) {
-            if w[1] >= w[0] {
-                deltas.push(1000.0 * (w[1] - w[0]));
-            }
-        }
-        let mut variations: Vec<f64> = Vec::new();
-        for w in deltas.windows(2) {
-            variations.push((w[1] - w[0]).abs());
-        }
-        let duration = if clocks.len() > 1 && clocks.last().unwrap() > &clocks[0] {
-            Some(clocks.last().unwrap() - clocks[0])
-        } else {
-            None
-        };
-        if pbytes_ok {
-            total_payload_bytes += pbytes_sum;
-        } else if !unique_indices.is_empty() {
-            payload_bytes_complete = false;
-        }
-
-        let last_report = group
-            .iter()
-            .rev()
-            .map(|&i| &records[i])
-            .find(|r| is_valid_status(r.status.0.as_deref().unwrap_or("")))
-            .unwrap_or_else(|| &records[*group.last().unwrap()]);
-
-        let thr_val = match (pbytes_ok, duration) {
-            (true, Some(d)) if d > 0.0 => Some(8.0 * pbytes_sum / d),
-            _ => None,
-        };
-        let node_name = NODE_NAMES
-            .iter()
-            .find(|&&(id, _)| id == gkey.node)
-            .map(|&(_, nm)| nm)
-            .unwrap_or("UNKNOWN");
-        qos_out.push(json!({
-            "run": gkey.run,
-            "node_id": gkey.node,
-            "node_name": node_name,
-            "boot_id": if gkey.boot == "UNKNOWN" { Value::Null } else { Value::String(gkey.boot.clone()) },
-            "occurrence": gkey.part,
-            "records": group.len(),
-            "unique": unique_len,
-            "expected": expected,
-            "first_seq": min_seq,
-            "last_seq": max_seq,
-            "statuses": status_counts,
-            "pdr": metric(ratio, "%", if ratio.is_none() { Some("Belum ada paket unik valid.") } else { None }, Some(unique_len), Some(expected)),
-            "plr": metric(ratio.map(|r| 100.0 - r), "%", None, None, None),
-            "throughput": metric(thr_val, "bit/s", Some("Perlu byte payload unik dan durasi positif."), None, None),
-            "iat": statistics_from_vals(&deltas),
-            "iat_variation": statistics_from_vals(&variations),
-            "firmware_pdr": last_report.pdr_est_pct.0,
-            "firmware_plr": last_report.plr_est_pct.0,
-            "firmware_first_seq": last_report.first_seq.to_json(),
-            "firmware_expected": last_report.expected_rx_window.to_json(),
-            "logger_pdr": last_report.logger_pdr_pct.0,
-            "logger_status": last_report.qos_validation_status.0.as_deref().map(|s| Value::String(s.to_owned())).unwrap_or(Value::Null),
-            "comparison": compare_window_fast(last_report, min_seq, max_seq, unique_len, expected),
-            "clock_basis": if all_rx_uptime { "UGV EMISSION UPTIME" } else { "LOGGER MONOTONIC" },
-            "basis": "IMPORTED OBSERVED SEQUENCE WINDOW",
-            "owd": metric(None, "ms", Some("UTC node/receiver belum tervalidasi."), None, None),
-            "window_note": "Window impor/filter dapat berbeda dari counter kumulatif firmware.",
-        }));
-    }
-
-    if zone_idx.is_empty() {
-        for &idx in &telemetry_idx {
-            let r = &records[idx];
-            let Some(nid) = opt_node_id(r.node_id) else {
-                continue;
-            };
-            let Some(tv) = time_of_fast(r) else {
-                continue;
-            };
-            let val = if r.rssi_valid.0 == Some(true) {
-                r.rssi_dbm.as_f64()
-            } else {
-                None
-            };
-            let run = str_or(&r.ugv_boot_id, "UNKNOWN");
-            let slot = (nid - 1) as usize;
-            rssi_raw[slot].push((tv, val, run, None));
-            if let Some(v) = val {
-                rssi_vals[slot].push(v);
-            }
-        }
-    }
-
-    let mut zone_series: Vec<Value> = Vec::with_capacity(zone_idx.len());
+    let has_zones = !zone_recs.is_empty();
+    let mut zone_series: Vec<Value> = Vec::with_capacity(zone_recs.len());
     let mut transitions: Vec<Value> = Vec::new();
     let mut occupancy: BTreeMap<String, f64> = BTreeMap::new();
     let mut unknown_duration = 0.0f64;
     let mut last_zone: Option<(Option<f64>, Option<i64>, String)> = None;
+    let mut zone_rssi_raw: [Vec<(f64, Option<f64>, String, Option<String>)>; 3] =
+        [Vec::new(), Vec::new(), Vec::new()];
+    let mut zone_rssi_ema: [Vec<(f64, Option<f64>, String, Option<String>)>; 3] =
+        [Vec::new(), Vec::new(), Vec::new()];
+    let mut zone_rssi_vals: [Vec<f64>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+    let mut last_zone_idx: Option<usize> = None;
 
-    for &idx in &zone_idx {
-        let r = &records[idx];
-        let tv = time_of_fast(r);
-        let run = str_or(&r.ugv_boot_id, "UNKNOWN");
-        let zid_num = r
-            .zone_id
-            .as_i64_exact()
-            .filter(|z| (0..=7).contains(z));
-        let valid = r.wifi_monitor_ok.0 == Some(true) && zid_num.is_some();
+    for (tv, run, zone_id, wifi_monitor_ok, connected_mask, usable_mask, station_count, nodes_opt, idx) in zone_recs {
+        last_zone_idx = Some(idx);
+        let zid_num = zone_id.as_i64_exact().filter(|z| (0..=7).contains(z));
+        let valid = wifi_monitor_ok.0 == Some(true) && zid_num.is_some();
         let zone = if valid { zid_num } else { None };
-        let zone_val = if valid {
-            r.zone_id.to_json()
-        } else {
-            Value::Null
-        };
+        let zone_val = if valid { zone_id.to_json() } else { Value::Null };
         zone_series.push(json!([
             tv,
             zone_val,
             run,
-            r.connected_mask.to_json(),
-            r.usable_mask.to_json(),
-            r.station_count.to_json(),
+            connected_mask.to_json(),
+            usable_mask.to_json(),
+            station_count.to_json(),
         ]));
         if let Some((Some(lz_t), lz_z, ref lz_run)) = last_zone {
             if lz_run == &run {
@@ -1719,7 +1495,7 @@ pub fn analyze_ndjson(ndjson: &[u8], filter_json: &[u8]) -> Result<Vec<u8>, Stri
                         transitions.push(json!({
                             "time": cur_t,
                             "old": lz_z,
-                            "new": r.zone_id.to_json(),
+                            "new": zone_id.to_json(),
                             "run": run,
                             "derived": true,
                         }));
@@ -1729,8 +1505,8 @@ pub fn analyze_ndjson(ndjson: &[u8], filter_json: &[u8]) -> Result<Vec<u8>, Stri
         }
         last_zone = Some((tv, zone, run.clone()));
 
-        let wifi_ok = r.wifi_monitor_ok.0 == Some(true);
-        if let Some(ref nodes) = r.nodes {
+        let wifi_ok = wifi_monitor_ok.0 == Some(true);
+        if let Some(ref nodes) = nodes_opt {
             for n in nodes {
                 let Some(nid) = opt_node_id(n.node_id) else {
                     continue;
@@ -1749,75 +1525,28 @@ pub fn analyze_ndjson(ndjson: &[u8], filter_json: &[u8]) -> Result<Vec<u8>, Stri
                     None
                 };
                 let slot = (nid - 1) as usize;
-                rssi_raw[slot].push((cur_t, raw, run.clone(), None));
-                rssi_ema[slot].push((cur_t, ema, run.clone(), None));
+                zone_rssi_raw[slot].push((cur_t, raw, run.clone(), None));
+                zone_rssi_ema[slot].push((cur_t, ema, run.clone(), None));
                 if let Some(rv) = raw {
-                    rssi_vals[slot].push(rv);
+                    zone_rssi_vals[slot].push(rv);
                 }
             }
         }
     }
 
-    let mut rssi_out = Map::new();
-    let mut features_out = Map::new();
-    for (slot, (nid, _)) in NODE_NAMES.iter().enumerate() {
-        let raw_thinned = thin_segmented(segment_series(&rssi_raw[slot], 5.0), 600);
-        let ema_thinned = thin_segmented(segment_series(&rssi_ema[slot], 5.0), 600);
-        let stats = statistics_from_vals(&rssi_vals[slot]);
-        rssi_out.insert(
-            nid.to_string(),
-            json!({
-                "raw": raw_thinned,
-                "ema": ema_thinned,
-                "statistics": stats,
-            }),
-        );
-        let mut fmap = Map::new();
-        for (fslot, &fname) in feature_names(*nid).iter().enumerate() {
-            fmap.insert(
-                fname.into(),
-                Value::Array(thin_segmented(
-                    segment_series(&feat_raw[slot][fslot], 5.0),
-                    600,
-                )),
+    let zone_rssi = if has_zones {
+        let mut rssi_out = Map::new();
+        for (slot, (nid, _)) in NODE_NAMES.iter().enumerate() {
+            rssi_out.insert(
+                nid.to_string(),
+                json!({
+                    "raw": thin_segmented(segment_series(&zone_rssi_raw[slot], 5.0), 600),
+                    "ema": thin_segmented(segment_series(&zone_rssi_ema[slot], 5.0), 600),
+                    "statistics": statistics_from_vals(&zone_rssi_vals[slot]),
+                }),
             );
         }
-        features_out.insert(nid.to_string(), Value::Object(fmap));
-    }
-
-    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-    let mut observed_nodes_set: HashSet<i64> = HashSet::new();
-    for &idx in &telemetry_idx {
-        let r = &records[idx];
-        let st = str_or(&r.status, "UNKNOWN");
-        *counts.entry(st.clone()).or_insert(0) += 1;
-        if matches!(st.as_str(), "ACCEPTED" | "OUT_OF_ORDER") {
-            if let Some(nid) = opt_node_id(r.node_id) {
-                observed_nodes_set.insert(nid);
-            }
-        }
-    }
-    let total_expected: i64 = qos_out
-        .iter()
-        .map(|q| q["expected"].as_i64().unwrap_or(0))
-        .sum();
-    let unique_total: usize = qos_out
-        .iter()
-        .map(|q| q["unique"].as_u64().unwrap_or(0) as usize)
-        .sum();
-
-    let mut wsn_span = 0.0f64;
-    for (rk, cnt) in &run_unique_cnt {
-        if *cnt > 1 {
-            let mn = run_unique_min[rk];
-            let mx = run_unique_max[rk];
-            if mx > mn {
-                wsn_span += mx - mn;
-            }
-        }
-    }
-    let wsn_thr = if unique_total > 0 && payload_bytes_complete && wsn_span > 0.0 {
-        Some(8.0 * total_payload_bytes / wsn_span)
+        Some(rssi_out)
     } else {
         None
     };
@@ -1833,8 +1562,8 @@ pub fn analyze_ndjson(ndjson: &[u8], filter_json: &[u8]) -> Result<Vec<u8>, Stri
         )
     };
 
-    let current_zone = match zone_idx.last() {
-        Some(&idx) => serde_json::from_slice(lines[idx])
+    let current_zone = match last_zone_idx {
+        Some(idx) => serde_json::from_slice(lines[idx])
             .map_err(|e| format!("Invalid zone JSON: {e}"))?,
         None => Value::Null,
     };
@@ -1867,7 +1596,6 @@ pub fn analyze_ndjson(ndjson: &[u8], filter_json: &[u8]) -> Result<Vec<u8>, Stri
         "samples": storage_samples,
     });
 
-    // GPS summary matching summarize_hardware()
     let gps_summary = if let Some(last_entry) = gps_entries.last() {
         let latest_boot = last_entry.ugv_boot.as_deref();
         let boot_recs: Vec<&GpsEntry> = if let Some(lb) = latest_boot {
@@ -1914,7 +1642,6 @@ pub fn analyze_ndjson(ndjson: &[u8], filter_json: &[u8]) -> Result<Vec<u8>, Stri
         Value::Null
     };
 
-    // Project compact SiK records for sik_tx/sik_status, full JSON for sik_rx/uav_*
     let mut sik_records: Vec<Value> = Vec::with_capacity(sik_entries.len());
     for &(idx, is_tx_status) in &sik_entries {
         if is_tx_status {
@@ -1962,23 +1689,13 @@ pub fn analyze_ndjson(ndjson: &[u8], filter_json: &[u8]) -> Result<Vec<u8>, Stri
         }));
     }
 
-    let mut node_latest_out = Map::new();
-    for (nid, v) in node_latest {
-        node_latest_out.insert(nid.to_string(), v);
-    }
-
-    let include_hop1 = need_hop1_samples || node_seen_gnss.iter().any(|&b| b);
-    let (wifi_samples_out, udp_samples_out) = if include_hop1 {
-        let [w1, w2, w3] = wifi_samples;
-        let [u1, u2, u3] = udp_samples;
-        (
-            json!({"1": w1, "2": w2, "3": w3}),
-            json!({"1": u1, "2": u2, "3": u3}),
-        )
-    } else {
-        (json!({}), json!({}))
-    };
-
+    let connectivity = json!({
+        "series": zone_series,
+        "occupancy_seconds": occupancy,
+        "unknown_seconds": unknown_duration,
+        "transitions": transitions_tail,
+        "latest": current_zone,
+    });
     let ugv_tl_json: Vec<Value> = ugv_timeline
         .into_iter()
         .map(|(t, lat, lon, alt)| json!([t, lat, lon, alt]))
@@ -1988,34 +1705,469 @@ pub fn analyze_ndjson(ndjson: &[u8], filter_json: &[u8]) -> Result<Vec<u8>, Stri
         .map(|(t, ugv_r, uav_r, snr)| json!([t, ugv_r, uav_r, snr]))
         .collect();
 
+    Ok(CachedSession {
+        logical_records: lines.len(),
+        has_zones,
+        has_ugv,
+        total_duration,
+        zone_transitions: transitions_count,
+        connectivity,
+        nodes: states,
+        nodes_run: states_run,
+        storage_summary,
+        gps_summary,
+        snapshots_tail,
+        sik_records,
+        ugv_list_out,
+        uav_list_out,
+        ugv_tl_json,
+        sik_rf_json,
+        ack_recs,
+        uav_rx_recs,
+        wifi_samples,
+        zone_rssi,
+        udp_rows,
+    })
+}
+
+pub fn evaluate_session(session: &CachedSession, filter_json: &[u8]) -> Result<Vec<u8>, String> {
+    let filters: Map<String, Value> = if filter_json.is_empty() {
+        Map::new()
+    } else {
+        serde_json::from_slice(filter_json).map_err(|e| format!("Invalid filter JSON: {e}"))?
+    };
+    let node_filter = filters
+        .get("node")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let boot_filter = filters
+        .get("boot")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let status_filter = filters
+        .get("status")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let need_hop1_samples = filters
+        .get("need_hop1_samples")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+
+    let mut telemetry_idx: Vec<usize> = Vec::new();
+    let mut node_latest: HashMap<i64, Value> = HashMap::new();
+    let mut node_seen_gnss: [bool; 3] = [false, false, false];
+    let mut udp_samples: [Vec<Value>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+
+    for (idx, r) in session.udp_rows.iter().enumerate() {
+        let match_node = node_filter
+            .as_deref()
+            .is_none_or(|nf| value_matches_str(r.node_id_raw, nf));
+        let match_boot = boot_filter
+            .as_deref()
+            .is_none_or(|bf| r.boot_id.as_deref() == Some(bf));
+        let match_status = status_filter
+            .as_deref()
+            .is_none_or(|sf| r.status.as_deref() == Some(sf));
+        if !(match_node && match_boot && match_status) {
+            continue;
+        }
+        telemetry_idx.push(idx);
+        if let Some(nid) = r.node_id {
+            let slot = (nid - 1) as usize;
+            if r.gnss_present {
+                node_seen_gnss[slot] = true;
+                if let Some(ref pos) = r.gnss_pos {
+                    node_latest.insert(nid, pos.clone());
+                }
+            }
+            let st = r.status.as_deref().unwrap_or("");
+            if let Some(tv) = r.time_s {
+                if matches!(st, "ACCEPTED" | "OUT_OF_ORDER") {
+                    let rssi_fb = if r.rssi_valid == Some(true) {
+                        r.rssi_dbm.as_f64()
+                    } else {
+                        None
+                    };
+                    udp_samples[slot].push(json!([
+                        tv,
+                        r.pdr_est_pct,
+                        r.throughput_bps,
+                        rssi_fb,
+                    ]));
+                }
+            }
+        }
+    }
+
+    #[derive(Clone, PartialEq, Eq, Hash)]
+    struct GroupKey {
+        run: String,
+        node: i64,
+        boot: String,
+        part: usize,
+    }
+    let mut group_order: Vec<GroupKey> = Vec::new();
+    let mut groups: HashMap<GroupKey, Vec<usize>> = HashMap::new();
+    let mut previous: HashMap<(String, i64), (String, Option<String>)> = HashMap::new();
+    let mut previous_rx: HashMap<(String, i64), f64> = HashMap::new();
+    let mut previous_seq: HashMap<(String, i64), f64> = HashMap::new();
+    let mut occurrence: HashMap<(String, i64), usize> = HashMap::new();
+
+    for &idx in &telemetry_idx {
+        let r = &session.udp_rows[idx];
+        let Some(node) = r.node_id else {
+            continue;
+        };
+        let run = opt_str_or(r.ugv_boot_id.as_deref(), "UNKNOWN");
+        let boot = opt_str_or(r.boot_id.as_deref(), "UNKNOWN");
+        let pkey = (run.clone(), node);
+        let marker = (boot.clone(), r.session_index.clone());
+        let receiver_time = r.rx_uptime_ms;
+        let sequence = r.seq;
+        let st = r.status.as_deref().unwrap_or("");
+        let clock_backwards = receiver_time.is_some()
+            && previous_rx
+                .get(&pkey)
+                .is_some_and(|&prx| receiver_time.unwrap() < prx);
+        let unknown_restart = boot == "UNKNOWN"
+            && st == "ACCEPTED"
+            && sequence.is_some()
+            && previous_seq
+                .get(&pkey)
+                .is_some_and(|&pseq| sequence.unwrap() < pseq);
+        if let Some(prev_m) = previous.get(&pkey) {
+            if *prev_m != marker || clock_backwards || unknown_restart {
+                *occurrence.entry(pkey.clone()).or_insert(0) += 1;
+            }
+        }
+        previous.insert(pkey.clone(), marker);
+        if let Some(rt_v) = receiver_time {
+            previous_rx.insert(pkey.clone(), rt_v);
+        }
+        if let Some(sq_v) = sequence {
+            previous_seq.insert(pkey.clone(), sq_v);
+        }
+        let part = *occurrence.get(&pkey).unwrap_or(&0);
+        let gkey = GroupKey {
+            run,
+            node,
+            boot,
+            part,
+        };
+        groups
+            .entry(gkey.clone())
+            .or_insert_with(|| {
+                group_order.push(gkey);
+                Vec::new()
+            })
+            .push(idx);
+    }
+
+    let mut qos_out: Vec<Value> = Vec::with_capacity(group_order.len());
+    let mut feat_raw: [Vec<Vec<(f64, Option<f64>, String, Option<String>)>>; 3] = [
+        vec![Vec::new(); 5],
+        vec![Vec::new(); 3],
+        vec![Vec::new(); 4],
+    ];
+
+    let mut total_payload_bytes = 0.0f64;
+    let mut payload_bytes_complete = true;
+    let mut run_unique_min: HashMap<String, f64> = HashMap::new();
+    let mut run_unique_max: HashMap<String, f64> = HashMap::new();
+    let mut run_unique_cnt: HashMap<String, usize> = HashMap::new();
+
+    for gkey in &group_order {
+        let group = &groups[gkey];
+        let mut seen: HashSet<u64> = HashSet::new();
+        let mut min_seq: Option<f64> = None;
+        let mut max_seq: Option<f64> = None;
+        let mut unique_indices: Vec<usize> = Vec::new();
+        let mut status_counts: BTreeMap<String, usize> = BTreeMap::new();
+        let part_tag = format!("{}/{}", gkey.boot, gkey.part);
+        let slot = (gkey.node - 1) as usize;
+
+        for &idx in group {
+            let r = &session.udp_rows[idx];
+            let st = opt_str_or(r.status.as_deref(), "UNKNOWN");
+            *status_counts.entry(st.clone()).or_insert(0) += 1;
+            if matches!(st.as_str(), "ACCEPTED" | "OUT_OF_ORDER") {
+                if let Some(seq) = r.seq {
+                    if seq > 0.0 {
+                        let norm = if seq == 0.0 { 0.0 } else { seq };
+                        if seen.insert(norm.to_bits()) {
+                            unique_indices.push(idx);
+                            if min_seq.is_none_or(|m| seq < m) {
+                                min_seq = Some(seq);
+                            }
+                            if max_seq.is_none_or(|m| seq > m) {
+                                max_seq = Some(seq);
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(tv) = r.time_s {
+                if let Some(ref fobj) = r.features {
+                    push_features_fast(
+                        gkey.node,
+                        fobj,
+                        tv,
+                        &gkey.run,
+                        &part_tag,
+                        &mut feat_raw[slot],
+                    );
+                }
+            }
+        }
+
+        let unique_len = seen.len();
+        let expected: i64 = if let (Some(f), Some(l)) = (min_seq, max_seq) {
+            (l - f + 1.0) as i64
+        } else {
+            0
+        };
+        let ratio = if expected > 0 {
+            Some(unique_len as f64 / expected as f64 * 100.0)
+        } else {
+            None
+        };
+
+        let mut clocks: Vec<f64> = Vec::with_capacity(unique_indices.len());
+        let mut pbytes_sum = 0.0f64;
+        let mut pbytes_ok = !unique_indices.is_empty();
+        let mut all_rx_uptime = true;
+
+        for &idx in &unique_indices {
+            let r = &session.udp_rows[idx];
+            if let Some(tv) = r.time_s {
+                clocks.push(tv);
+                *run_unique_cnt.entry(gkey.run.clone()).or_insert(0) += 1;
+                if let Some(m) = run_unique_min.get_mut(&gkey.run) {
+                    if tv < *m {
+                        *m = tv;
+                    }
+                } else {
+                    run_unique_min.insert(gkey.run.clone(), tv);
+                }
+                if let Some(m) = run_unique_max.get_mut(&gkey.run) {
+                    if tv > *m {
+                        *m = tv;
+                    }
+                } else {
+                    run_unique_max.insert(gkey.run.clone(), tv);
+                }
+            }
+            if r.rx_uptime_ms.is_none() {
+                all_rx_uptime = false;
+            }
+            if pbytes_ok {
+                if let Some(pb) = r.packet_bytes.filter(|&b| b >= 0.0) {
+                    pbytes_sum += pb;
+                } else {
+                    pbytes_ok = false;
+                }
+            }
+        }
+        let mut deltas: Vec<f64> = Vec::new();
+        for w in clocks.windows(2) {
+            if w[1] >= w[0] {
+                deltas.push(1000.0 * (w[1] - w[0]));
+            }
+        }
+        let mut variations: Vec<f64> = Vec::new();
+        for w in deltas.windows(2) {
+            variations.push((w[1] - w[0]).abs());
+        }
+        let duration = if clocks.len() > 1 && clocks.last().unwrap() > &clocks[0] {
+            Some(clocks.last().unwrap() - clocks[0])
+        } else {
+            None
+        };
+        if pbytes_ok {
+            total_payload_bytes += pbytes_sum;
+        } else if !unique_indices.is_empty() {
+            payload_bytes_complete = false;
+        }
+
+        let last_report = group
+            .iter()
+            .rev()
+            .map(|&i| &session.udp_rows[i])
+            .find(|r| is_valid_status(r.status.as_deref().unwrap_or("")))
+            .unwrap_or_else(|| &session.udp_rows[*group.last().unwrap()]);
+
+        let thr_val = match (pbytes_ok, duration) {
+            (true, Some(d)) if d > 0.0 => Some(8.0 * pbytes_sum / d),
+            _ => None,
+        };
+        let node_name = NODE_NAMES
+            .iter()
+            .find(|&&(id, _)| id == gkey.node)
+            .map(|&(_, nm)| nm)
+            .unwrap_or("UNKNOWN");
+        qos_out.push(json!({
+            "run": gkey.run,
+            "node_id": gkey.node,
+            "node_name": node_name,
+            "boot_id": if gkey.boot == "UNKNOWN" { Value::Null } else { Value::String(gkey.boot.clone()) },
+            "occurrence": gkey.part,
+            "records": group.len(),
+            "unique": unique_len,
+            "expected": expected,
+            "first_seq": min_seq,
+            "last_seq": max_seq,
+            "statuses": status_counts,
+            "pdr": metric(ratio, "%", if ratio.is_none() { Some("Belum ada paket unik valid.") } else { None }, Some(unique_len), Some(expected)),
+            "plr": metric(ratio.map(|r| 100.0 - r), "%", None, None, None),
+            "throughput": metric(thr_val, "bit/s", Some("Perlu byte payload unik dan durasi positif."), None, None),
+            "iat": statistics_from_vals(&deltas),
+            "iat_variation": statistics_from_vals(&variations),
+            "firmware_pdr": last_report.pdr_est_pct,
+            "firmware_plr": last_report.plr_est_pct,
+            "firmware_first_seq": last_report.first_seq.to_json(),
+            "firmware_expected": last_report.expected_rx_window.to_json(),
+            "logger_pdr": last_report.logger_pdr_pct,
+            "logger_status": last_report.qos_validation_status.as_deref().map(|s| Value::String(s.to_owned())).unwrap_or(Value::Null),
+            "comparison": compare_window_cached(last_report, min_seq, max_seq, unique_len, expected),
+            "clock_basis": if all_rx_uptime { "UGV EMISSION UPTIME" } else { "LOGGER MONOTONIC" },
+            "basis": "IMPORTED OBSERVED SEQUENCE WINDOW",
+            "owd": metric(None, "ms", Some("UTC node/receiver belum tervalidasi."), None, None),
+            "window_note": "Window impor/filter dapat berbeda dari counter kumulatif firmware.",
+        }));
+    }
+
+    let rssi_out = if let Some(ref z_rssi) = session.zone_rssi {
+        z_rssi.clone()
+    } else {
+        let mut rssi_raw: [Vec<(f64, Option<f64>, String, Option<String>)>; 3] =
+            [Vec::new(), Vec::new(), Vec::new()];
+        let mut rssi_vals: [Vec<f64>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+        for &idx in &telemetry_idx {
+            let r = &session.udp_rows[idx];
+            let Some(nid) = r.node_id else {
+                continue;
+            };
+            let Some(tv) = r.time_s else {
+                continue;
+            };
+            let val = if r.rssi_valid == Some(true) {
+                r.rssi_dbm.as_f64()
+            } else {
+                None
+            };
+            let run = opt_str_or(r.ugv_boot_id.as_deref(), "UNKNOWN");
+            let slot = (nid - 1) as usize;
+            rssi_raw[slot].push((tv, val, run, None));
+            if let Some(v) = val {
+                rssi_vals[slot].push(v);
+            }
+        }
+        let mut out_map = Map::new();
+        for (slot, (nid, _)) in NODE_NAMES.iter().enumerate() {
+            out_map.insert(
+                nid.to_string(),
+                json!({
+                    "raw": thin_segmented(segment_series(&rssi_raw[slot], 5.0), 600),
+                    "ema": [],
+                    "statistics": statistics_from_vals(&rssi_vals[slot]),
+                }),
+            );
+        }
+        out_map
+    };
+
+    let mut features_out = Map::new();
+    for (slot, (nid, _)) in NODE_NAMES.iter().enumerate() {
+        let mut fmap = Map::new();
+        for (fslot, &fname) in feature_names(*nid).iter().enumerate() {
+            fmap.insert(
+                fname.into(),
+                Value::Array(thin_segmented(
+                    segment_series(&feat_raw[slot][fslot], 5.0),
+                    600,
+                )),
+            );
+        }
+        features_out.insert(nid.to_string(), Value::Object(fmap));
+    }
+
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    let mut observed_nodes_set: HashSet<i64> = HashSet::new();
+    for &idx in &telemetry_idx {
+        let r = &session.udp_rows[idx];
+        let st = opt_str_or(r.status.as_deref(), "UNKNOWN");
+        *counts.entry(st.clone()).or_insert(0) += 1;
+        if matches!(st.as_str(), "ACCEPTED" | "OUT_OF_ORDER") {
+            if let Some(nid) = r.node_id {
+                observed_nodes_set.insert(nid);
+            }
+        }
+    }
+    let total_expected: i64 = qos_out
+        .iter()
+        .map(|q| q["expected"].as_i64().unwrap_or(0))
+        .sum();
+    let unique_total: usize = qos_out
+        .iter()
+        .map(|q| q["unique"].as_u64().unwrap_or(0) as usize)
+        .sum();
+
+    let mut wsn_span = 0.0f64;
+    for (rk, cnt) in &run_unique_cnt {
+        if *cnt > 1 {
+            let mn = run_unique_min[rk];
+            let mx = run_unique_max[rk];
+            if mx > mn {
+                wsn_span += mx - mn;
+            }
+        }
+    }
+    let wsn_thr = if unique_total > 0 && payload_bytes_complete && wsn_span > 0.0 {
+        Some(8.0 * total_payload_bytes / wsn_span)
+    } else {
+        None
+    };
+
+    let mut node_latest_out = Map::new();
+    for (nid, v) in node_latest {
+        node_latest_out.insert(nid.to_string(), v);
+    }
+
+    let include_hop1 = need_hop1_samples || node_seen_gnss.iter().any(|&b| b);
+    let (wifi_samples_out, udp_samples_out) = if include_hop1 {
+        (
+            json!({"1": session.wifi_samples[0], "2": session.wifi_samples[1], "3": session.wifi_samples[2]}),
+            json!({"1": udp_samples[0], "2": udp_samples[1], "3": udp_samples[2]}),
+        )
+    } else {
+        (json!({}), json!({}))
+    };
+
     let out = json!({
-        "logical_records": records.len(),
+        "logical_records": session.logical_records,
         "udp_telemetry": telemetry_idx.len(),
-        "has_zones": !zone_idx.is_empty(),
-        "has_ugv": has_ugv,
+        "has_zones": session.has_zones,
+        "has_ugv": session.has_ugv,
         "observed_nodes": observed_nodes_set.len(),
         "statuses": counts,
-        "total_duration": total_duration,
+        "total_duration": session.total_duration,
         "wsn_thr": wsn_thr,
         "unique": unique_total,
         "expected": total_expected,
-        "zone_transitions": transitions_count,
+        "zone_transitions": session.zone_transitions,
         "qos": qos_out,
         "rssi": Value::Object(rssi_out),
         "features": Value::Object(features_out),
-        "connectivity": {
-            "series": zone_series,
-            "occupancy_seconds": occupancy,
-            "unknown_seconds": unknown_duration,
-            "transitions": transitions_tail,
-            "latest": current_zone,
-        },
-        "nodes": states,
-        "nodes_run": states_run,
-        "storage_summary": storage_summary,
-        "gps_summary": gps_summary,
-        "snapshots": snapshots_tail,
-        "sik_records": sik_records,
+        "connectivity": session.connectivity,
+        "nodes": session.nodes,
+        "nodes_run": session.nodes_run,
+        "storage_summary": session.storage_summary,
+        "gps_summary": session.gps_summary,
+        "snapshots": session.snapshots_tail,
+        "sik_records": session.sik_records,
         "spatial_pre": {
             "node_latest": Value::Object(node_latest_out),
             "node_seen_gnss": {
@@ -2023,19 +2175,72 @@ pub fn analyze_ndjson(ndjson: &[u8], filter_json: &[u8]) -> Result<Vec<u8>, Stri
                 "2": node_seen_gnss[1],
                 "3": node_seen_gnss[2],
             },
-            "ugvs": ugv_list_out,
-            "uavs": uav_list_out,
+            "ugvs": session.ugv_list_out,
+            "uavs": session.uav_list_out,
         },
         "distance_pre": {
-            "ugv_timeline": ugv_tl_json,
-            "sik_rf_timeline": sik_rf_json,
-            "ack_recs": ack_recs,
-            "uav_rx_recs": uav_rx_recs,
+            "ugv_timeline": session.ugv_tl_json,
+            "sik_rf_timeline": session.sik_rf_json,
+            "ack_recs": session.ack_recs,
+            "uav_rx_recs": session.uav_rx_recs,
             "wifi_samples": wifi_samples_out,
             "udp_samples": udp_samples_out,
         },
     });
     serde_json::to_vec(&out).map_err(|e| format!("Failed to serialize analysis output: {e}"))
+}
+
+static SESSION_CACHE: OnceLock<Mutex<VecDeque<(String, Arc<CachedSession>)>>> = OnceLock::new();
+
+fn session_cache() -> &'static Mutex<VecDeque<(String, Arc<CachedSession>)>> {
+    SESSION_CACHE.get_or_init(|| Mutex::new(VecDeque::with_capacity(2)))
+}
+
+pub fn analyze_ndjson(ndjson: &[u8], filter_json: &[u8]) -> Result<Vec<u8>, String> {
+    let parsed = parse_session(ndjson)?;
+    evaluate_session(&parsed, filter_json)
+}
+
+pub fn analyze_cached(key: &str, filter_json: &[u8]) -> Result<Option<Vec<u8>>, String> {
+    let hit = {
+        let mut cache = session_cache().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(pos) = cache.iter().position(|(k, _)| k == key) {
+            let entry = cache.remove(pos).unwrap();
+            let arc = Arc::clone(&entry.1);
+            cache.push_back(entry);
+            Some(arc)
+        } else {
+            None
+        }
+    };
+    match hit {
+        Some(arc) => Ok(Some(evaluate_session(&arc, filter_json)?)),
+        None => Ok(None),
+    }
+}
+
+pub fn cache_put_and_analyze(
+    key: &str,
+    ndjson: &[u8],
+    filter_json: &[u8],
+) -> Result<Vec<u8>, String> {
+    let parsed = Arc::new(parse_session(ndjson)?);
+    {
+        let mut cache = session_cache().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(pos) = cache.iter().position(|(k, _)| k == key) {
+            cache.remove(pos);
+        }
+        cache.push_back((key.to_owned(), Arc::clone(&parsed)));
+        while cache.len() > 2 {
+            cache.pop_front();
+        }
+    }
+    evaluate_session(&parsed, filter_json)
+}
+
+pub fn clear_session_cache() {
+    let mut cache = session_cache().lock().unwrap_or_else(|e| e.into_inner());
+    cache.clear();
 }
 
 #[cfg(test)]
@@ -2057,5 +2262,35 @@ mod tests {
         assert_eq!(val["qos"][0]["unique"], 2);
         assert_eq!(val["qos"][0]["expected"], 3);
         assert_eq!(val["nodes"][0]["latest_seq"], 3);
+    }
+
+    #[test]
+    fn test_stateful_cache_matches_stateless_across_filters() {
+        clear_session_cache();
+        let ndjson = concat!(
+            r#"{"record_type":"wifi_status","ugv_boot_id":"U1","rx_uptime_ms":500,"wifi_monitor_ok":true,"zone_id":3,"connected_mask":3,"usable_mask":3,"station_count":2,"nodes":[{"node_id":1,"rssi_valid":true,"rssi_dbm":-61},{"node_id":2,"rssi_valid":true,"rssi_dbm":-70}]}"#,
+            "\n",
+            r#"{"record_type":"udp_rx","node_id":1,"boot_id":"B1","ugv_boot_id":"U1","status":"ACCEPTED","seq":1,"packet_bytes":100,"rx_uptime_ms":1000,"rssi_valid":true,"rssi_dbm":-60}"#,
+            "\n",
+            r#"{"record_type":"udp_rx","node_id":2,"boot_id":"B2","ugv_boot_id":"U1","status":"ACCEPTED","seq":1,"packet_bytes":100,"rx_uptime_ms":1500,"rssi_valid":true,"rssi_dbm":-70}"#,
+            "\n",
+            r#"{"record_type":"udp_rx","node_id":1,"boot_id":"B1","ugv_boot_id":"U1","status":"OUT_OF_ORDER","seq":2,"packet_bytes":100,"rx_uptime_ms":2000,"rssi_valid":true,"rssi_dbm":-62}"#,
+            "\n"
+        );
+        let key = "test-session:4:4";
+        let miss = analyze_cached(key, b"{}").unwrap();
+        assert!(miss.is_none());
+
+        for flt in [&b"{}"[..], &b"{\"node\":\"1\"}"[..], &b"{\"boot\":\"B2\"}"[..], &b"{\"need_hop1_samples\":false}"[..]] {
+            let direct: Value = serde_json::from_slice(&analyze_ndjson(ndjson.as_bytes(), flt).unwrap()).unwrap();
+            let put_or_hit: Value = if flt == b"{}" {
+                serde_json::from_slice(&cache_put_and_analyze(key, ndjson.as_bytes(), flt).unwrap()).unwrap()
+            } else {
+                serde_json::from_slice(&analyze_cached(key, flt).unwrap().unwrap()).unwrap()
+            };
+            assert_eq!(put_or_hit, direct);
+        }
+        clear_session_cache();
+        assert!(analyze_cached(key, b"{}").unwrap().is_none());
     }
 }
