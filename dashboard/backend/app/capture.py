@@ -251,7 +251,7 @@ class CaptureService:
                 valid = False
         if not valid:
             raise ValueError(
-                "Perintah tidak dikenali. Gunakan GPS_DIAG, GPS_SCAN, GPS_BAUD AUTO, atau GPS_BAUD <4800|9600|19200|38400|57600|115200|230400>."
+                "Perintah tidak dikenali. Gunakan GPS_DIAG, GPS_SCAN, GPS_PINSCAN, GPS_SWAP, GPS_RAW, GPS_INIT_UBX, GPS_BAUD AUTO, GPS_BAUD <4800|9600|19200|38400|57600|115200|230400>, SIK_DIAG, SIK_PAUSE, atau BLE_STATUS."
             )
         with self.lock:
             if not (self.thread and self.thread.is_alive()) or self._active_connection is None:
@@ -289,13 +289,14 @@ class CaptureService:
             self.current["progress_updated_at"] = local_timestamp()
             snapshot = dict(self.current)
         metadata = {k: v for k, v in snapshot.items() if k not in {"session_id", "folder"}}
-        existing = db.execute("SELECT metadata FROM sessions WHERE id=?", (snapshot["session_id"],)).fetchone()
-        metadata = {**(json.loads(existing[0]) if existing else {}), **metadata}
-        db.execute("""UPDATE sessions SET status=?,metadata=?,captured_at=COALESCE(captured_at,?),
-                   last_data_at=COALESCE(?,last_data_at),ended_at=?,revision=revision+1 WHERE id=?""",
-                   (snapshot["status"], json.dumps(metadata, ensure_ascii=False), snapshot.get("first_record_at"),
-                    snapshot.get("last_record_at"), snapshot.get("ended_at"), snapshot["session_id"]))
-        db.commit()
+        with self.store._metadata_lock:
+            existing = db.execute("SELECT metadata FROM sessions WHERE id=?", (snapshot["session_id"],)).fetchone()
+            metadata = {**(json.loads(existing[0]) if existing else {}), **metadata}
+            db.execute("""UPDATE sessions SET status=?,metadata=?,captured_at=COALESCE(captured_at,?),
+                       last_data_at=COALESCE(?,last_data_at),ended_at=?,revision=revision+1 WHERE id=?""",
+                       (snapshot["status"], json.dumps(metadata, ensure_ascii=False), snapshot.get("first_record_at"),
+                        snapshot.get("last_record_at"), snapshot.get("ended_at"), snapshot["session_id"]))
+            db.commit()
         self.store.notify_change()
         self._manifest(snapshot)
 
@@ -378,7 +379,8 @@ class CaptureService:
         return self.status()
 
     def _index_spool(self, writer, file_id):
-        sid = self.current["session_id"]
+        with self.lock:
+            sid = self.current["session_id"]
         seen = Counter()
         processed, row_index = 0, 0
         last_committed_processed = 0
@@ -486,9 +488,12 @@ class CaptureService:
                     self.current["records_received"] += 1
                     self.current["last_record_at"] = timestamp
                     self.current["index_pending_records"] = self.current["records_received"] - self.current["records"]
-                if self.current["status"] in {"waiting", "reconnecting"}:
-                    role_label = "UAV · SiK RX" if self.current.get("device_role") == "UAV" else "UGV"
-                    mode_label = "BLE" if self.current.get("transport") == "ble" else "UART"
+                    cur_status = self.current["status"]
+                    cur_role = self.current.get("device_role")
+                    cur_transport = self.current.get("transport")
+                if cur_status in {"waiting", "reconnecting"}:
+                    role_label = "UAV · SiK RX" if cur_role == "UAV" else "UGV"
+                    mode_label = "BLE" if cur_transport == "ble" else "UART"
                     self.set_status("recording", f"Merekam {mode_label} ({role_label}); raw disimpan sebelum pengolahan indeks.")
                 rx, run = record.get("rx_uptime_ms"), record.get("ugv_boot_id") or record.get("uav_boot_id")
                 if isinstance(rx, (int, float)) and not isinstance(rx, bool):
@@ -514,12 +519,18 @@ class CaptureService:
             worker = threading.Thread(target=self._index_spool, args=(writer, file_id), name="ugv-index", daemon=True)
             worker.start()
             while not self.stop_event.is_set():
-                if first_monotonic is not None and self.current["duration"] and time.monotonic() - first_monotonic >= self.current["duration"]:
+                with self.lock:
+                    cur_duration = self.current["duration"]
+                    cur_transport = self.current.get("transport", "serial")
+                    cur_port = self.current["port"]
+                    cur_disconnections = self.current.get("disconnections")
+                    cur_serial_number = self.current.get("serial_number")
+                if first_monotonic is not None and cur_duration and time.monotonic() - first_monotonic >= cur_duration:
                     break
                 if connection is None:
-                    transport = self.current.get("transport", "serial")
+                    transport = cur_transport
                     if transport == "ble":
-                        target = self.current["port"]
+                        target = cur_port
                         try:
                             factory = self.ble_factory or BleLineStream
                             connection = factory(target)
@@ -532,14 +543,14 @@ class CaptureService:
                             )
                             writer.event("port_opened", f"BLE NUS {target}")
                         except (OSError, ValueError) as error:
-                            if first_monotonic is None and not self.current.get("disconnections"):
+                            if first_monotonic is None and not cur_disconnections:
                                 raise ValueError(f"Koneksi BLE {target} tidak dapat dibuka. {error}") from error
                             self.set_status("reconnecting", f"Menghubungkan ulang BLE ke {target}...", port=target)
                             self.stop_event.wait(0.5)
                             continue
                     else:
                         candidates = self.ports()
-                        target, serial_number = self.current["port"], self.current.get("serial_number")
+                        target, serial_number = cur_port, cur_serial_number
                         if serial_number:
                             match = next((p for p in candidates if p.get("serial_number") == serial_number), None)
                             target = match["device"] if match else target
@@ -587,10 +598,11 @@ class CaptureService:
                             self.current["raw_lines"] = writer.raw_count
                     with self.lock:
                         self._active_connection = None
+                        next_disconnections = self.current["disconnections"] + 1
                     connection.close()
                     connection = None
                     self.set_status("reconnecting", "Koneksi terputus; raw tersimpan. Menunggu UGV kembali.",
-                                    disconnections=self.current["disconnections"] + 1)
+                                    disconnections=next_disconnections)
                     writer.event("disconnected", str(error))
                     continue
                 if chunk:

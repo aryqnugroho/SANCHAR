@@ -1,7 +1,7 @@
 import {patchHTML, continuous} from './ui.js';
 import {registerChart, installChartInteractions, seriesHidden, computeNiceTicks, computeCorrelation} from './charts.js';
 import {openPublicationModal, prefetchExportCapabilities, formatCorrSummary} from './publication.js';
-import {deviceLogo, deviceMeta, sancharLogoSvg} from './icons.js';
+import {deviceLogo, sancharLogoSvg} from './icons.js';
 import {renderMapPanel, mountMaps, setMapProvider, focusMapDevice, fitMapToSession, startPickOnMap, cancelPickOnMap, buildPinModalHtml} from './map.js';
 const $ = (query, root = document) => root.querySelector(query);
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -1670,6 +1670,7 @@ async function scanBleDevices({silent=false}={}) {
 }
 function modal(title,body,actions='') {$('#modal').innerHTML=`<div class="modal-header"><h2 id="modal-title">${title}</h2><button class="icon-button" data-action="modal-close" aria-label="Tutup dialog">${icon('close')}</button></div><div class="modal-body">${body}</div>${actions?`<div class="modal-actions">${actions}</div>`:''}`;if(!$('#modal').open)$('#modal').showModal();}
 function rawModal(title,record,actions='') {
+  if(!record)return;
   const sources=record._sources||[];
   const clean={...record};delete clean._sources;
   modal(title,`${sources.length?`<div class="record-sources"><strong>Provenance sumber</strong>${sources.map(s=>`${esc(s.name)} · record ${s.row_index} · baris ${s.line_start}–${s.line_end}<br>`).join('')}</div>`:''}<pre id="raw-detail"></pre>`,actions);

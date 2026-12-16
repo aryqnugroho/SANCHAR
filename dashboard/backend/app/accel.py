@@ -96,16 +96,6 @@ def active_engine():
     return "python"
 
 
-def _as_u8_ptr(buf):
-    if not buf:
-        return ctypes.POINTER(ctypes.c_uint8)(), 0
-    arr = (ctypes.c_uint8 * len(buf)).from_buffer_copy(buf) if not isinstance(buf, (bytes, bytearray)) else None
-    if arr is not None:
-        return ctypes.cast(arr, ctypes.POINTER(ctypes.c_uint8)), len(buf)
-    c_buf = ctypes.cast(ctypes.c_char_p(buf if isinstance(buf, bytes) else bytes(buf)), ctypes.POINTER(ctypes.c_uint8))
-    return c_buf, len(buf)
-
-
 def _take_bytes(lib, ptr, length):
     try:
         if not ptr or not length:

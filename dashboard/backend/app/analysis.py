@@ -1806,17 +1806,28 @@ def _summarize_with_rust(bundle, filters):
     )
 
 
-def summarize(store, sid, filters=None, *, _cache=None):
+def summarize(store, sid, filters=None, *, _cache=None, _cache_lock=None):
     filters = filters or {}
     base_filters = {k: v for k, v in filters.items() if k not in {"node", "boot", "type", "q", "status"}}
     use_rust = accel.active_engine() == "rust" and reconstruct_latest is _DEFAULT_RECONSTRUCT_LATEST
-    cached = _cache.get(sid) if _cache is not None else None
+    if _cache is not None and _cache_lock is not None:
+        with _cache_lock:
+            cached = _cache.get(sid)
+    else:
+        cached = _cache.get(sid) if _cache is not None else None
     bundle = store.fetch_summary_bundle(sid, base_filters, cached_entry=cached, need_decoded=not use_rust)
     if _cache is not None and bundle["cache_entry"] is not None:
-        _cache[sid] = bundle["cache_entry"]
-        _cache.move_to_end(sid)
-        while len(_cache) > 2:
-            _cache.popitem(last=False)
+        if _cache_lock is not None:
+            with _cache_lock:
+                _cache[sid] = bundle["cache_entry"]
+                _cache.move_to_end(sid)
+                while len(_cache) > 2:
+                    _cache.popitem(last=False)
+        else:
+            _cache[sid] = bundle["cache_entry"]
+            _cache.move_to_end(sid)
+            while len(_cache) > 2:
+                _cache.popitem(last=False)
     if use_rust:
         return _summarize_with_rust(bundle, filters)
 

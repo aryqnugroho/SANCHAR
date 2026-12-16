@@ -55,6 +55,7 @@ class Store:
         self.path = settings.data / "dashboard.sqlite3"
         self._change_lock = threading.Lock()
         self._change_cond = threading.Condition(self._change_lock)
+        self._metadata_lock = threading.Lock()
         self._change_seq = 0
         with self.connect() as db:
             db.executescript("""
@@ -162,6 +163,23 @@ class Store:
             values["metadata"] = json.dumps(values["metadata"], ensure_ascii=False)
         with self.connect() as db:
             db.execute(f"UPDATE sessions SET {','.join(k+'=?' for k in values)},revision=revision+1 WHERE id=?", (*values.values(), identifier))
+        self.notify_change()
+
+    def update_session_metadata(self, identifier, metadata_patch, **values):
+        """Atomically merge keys into sessions.metadata without clobbering concurrent capture updates."""
+        allowed = {"name", "status", "captured_at", "last_data_at", "ended_at", "fingerprint"}
+        if not set(values) <= allowed:
+            raise ValueError("Field sesi tidak dikenal.")
+        with self._metadata_lock, self.connect() as db:
+            row = db.execute("SELECT metadata FROM sessions WHERE id=?", (identifier,)).fetchone()
+            if row is None:
+                raise KeyError("Sesi tidak ditemukan.")
+            merged = {**json.loads(row["metadata"]), **(metadata_patch or {})}
+            updates = {**values, "metadata": json.dumps(merged, ensure_ascii=False)}
+            db.execute(
+                f"UPDATE sessions SET {','.join(k+'=?' for k in updates)},revision=revision+1 WHERE id=?",
+                (*updates.values(), identifier),
+            )
         self.notify_change()
 
     def session(self, identifier):

@@ -136,9 +136,7 @@ class Application:
             if key in self.cache:
                 self.cache.move_to_end(key)
                 return self.cache[key]
-        with self._raw_cache_lock:
-            raw_snapshot = self._raw_session_cache
-        result = summarize(self.store, sid, filters, _cache=raw_snapshot)
+        result = summarize(self.store, sid, filters, _cache=self._raw_session_cache, _cache_lock=self._raw_cache_lock)
         encoded = json.dumps(redact(result), ensure_ascii=False, allow_nan=False).encode()
         entry = {"summary": result, "json": encoded, "gzip": None}
         with self.cache_lock:
@@ -521,23 +519,22 @@ def make_handler(application):
                         )
                     if self.command == "PATCH" and operation is None:
                         data = self.body_json()
+                        patch_values = {}
                         if "name" in data:
                             raw_name = str(data.get("name") or "").strip()
                             if not raw_name:
                                 raise ValueError("Nama pengujian tidak boleh kosong.")
-                            name = raw_name[:120]
-                        else:
-                            name = session["name"]
-                        metadata = dict(session["metadata"])
+                            patch_values["name"] = raw_name[:120]
+                        metadata_patch = {}
                         if "notes" in data:
-                            metadata["user_notes"] = str(data.get("notes") or "")[:5000]
-                            metadata["notes_origin"] = "USER PROVIDED"
+                            metadata_patch["user_notes"] = str(data.get("notes") or "")[:5000]
+                            metadata_patch["notes_origin"] = "USER PROVIDED"
                         if "map_pins" in data:
                             sanitized_pins = sanitize_map_pins(data.get("map_pins"))
-                            metadata["map_pins"] = sanitized_pins
+                            metadata_patch["map_pins"] = sanitized_pins
                             if filter_node_pins(sanitized_pins):
                                 app.store.sync_default_node_pins(sanitized_pins)
-                        app.store.update_session(sid, name=name, metadata=metadata)
+                        app.store.update_session_metadata(sid, metadata_patch, **patch_values)
                         return self.respond(app.store.session(sid))
                     if self.command == "DELETE" and operation is None:
                         delete_files = query.get("delete_files", "").lower() in {"1", "true", "yes"}

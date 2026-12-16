@@ -167,7 +167,10 @@ class BleLineStream:
                 self._disconnected = True
                 self._cond.notify_all()
             if not loop.is_closed():
-                loop.call_soon_threadsafe(stop_event.set)
+                try:
+                    loop.call_soon_threadsafe(stop_event.set)
+                except RuntimeError:
+                    pass
 
         def on_notify(_sender, data):
             if not data:

@@ -235,6 +235,150 @@ class PerformanceAndAccelTest(unittest.TestCase):
         finally:
             app.close()
 
+    def test_concurrent_summary_and_cache_clear_is_thread_safe(self):
+        records = [
+            {
+                "record_type": "udp_rx",
+                "node_id": (i % 3) + 1,
+                "boot_id": f"B{(i % 3) + 1}",
+                "ugv_boot_id": "U1",
+                "status": "ACCEPTED",
+                "seq": (i // 3) + 1,
+                "packet_bytes": 100,
+                "rx_uptime_ms": 1000 + i * 250,
+            }
+            for i in range(180)
+        ]
+        sid = self._import_records(records, "concurrent_cache")
+        app = Application(self.settings)
+        errors = []
+        try:
+            def worker(idx):
+                try:
+                    for j in range(15):
+                        res = app.summary(sid, {"node": str((idx + j) % 3 + 1)})
+                        self.assertGreater(res["overview"]["telemetry"], 0)
+                except Exception as exc:  # pragma: no cover
+                    errors.append(exc)
+
+            def clearer():
+                try:
+                    for _ in range(25):
+                        app.cache.clear()
+                        app.summary(sid, {})
+                except Exception as exc:  # pragma: no cover
+                    errors.append(exc)
+
+            threads = [threading.Thread(target=worker, args=(i,)) for i in range(4)] + [threading.Thread(target=clearer)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=15)
+            self.assertEqual(errors, [])
+        finally:
+            app.close()
+
+    def test_metadata_patch_and_progress_preserve_each_other(self):
+        from dashboard.backend.app.capture import CaptureService
+
+        folder = self.root / "live_meta"
+        folder.mkdir(parents=True, exist_ok=True)
+        sid = self.store.create_session(
+            "Live",
+            folder,
+            mode="live",
+            status="recording",
+            metadata={"map_pins": {"node_1": {"lat": -7.27, "lon": 112.79, "note": "N1", "source": "USER PROVIDED"}}},
+        )
+        capture = CaptureService(self.store)
+        capture.current = {"session_id": sid, "folder": str(folder), "status": "recording", "records": 5}
+        with self.store.connect() as db:
+            capture._progress(db)
+        self.store.update_session_metadata(sid, {"user_notes": "uji lapangan", "notes_origin": "USER PROVIDED"}, name="Live Renamed")
+        capture.current["records"] = 12
+        with self.store.connect() as db:
+            capture._progress(db)
+
+        updated = self.store.session(sid)
+        self.assertEqual(updated["name"], "Live Renamed")
+        self.assertEqual(updated["metadata"]["user_notes"], "uji lapangan")
+        self.assertEqual(updated["metadata"]["notes_origin"], "USER PROVIDED")
+        self.assertEqual(updated["metadata"]["map_pins"]["node_1"]["note"], "N1")
+        self.assertEqual(updated["metadata"]["records"], 12)
+
+    def test_extract_zip_enforces_actual_decompressed_limit_and_cleans_failed_upload(self):
+        import types
+        import zipfile
+
+        small_settings = Settings(self.root, self.root / "dashboard" / "data", max_extract_bytes=512)
+        small_store = Store(small_settings)
+        small_imports = ImportService(small_store)
+        try:
+            job = small_imports.create_upload("trunc")
+            with self.assertRaises(ValueError):
+                small_imports.save_upload(job["id"], "part.jsonl", io.BytesIO(b"abc"), 100)
+            self.assertFalse((Path(job["folder"]) / "part.jsonl").exists())
+
+            archive = self.root / "bomb.zip"
+            with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr("telemetry.jsonl", b"x" * 2048)
+
+            real_open = zipfile.ZipFile
+            class SpoofedZip(real_open):
+                def infolist(self):
+                    infos = super().infolist()
+                    self._real_sizes = {info.filename: info.file_size for info in infos}
+                    for info in infos:
+                        info.file_size = 10
+                    return infos
+
+                def open(self, name, mode="r", pwd=None, *, force_zip64=False):
+                    if hasattr(self, "_real_sizes") and getattr(name, "filename", None) in self._real_sizes:
+                        name.file_size = self._real_sizes[name.filename]
+                    return super().open(name, mode=mode, pwd=pwd, force_zip64=force_zip64)
+
+            with patch("dashboard.backend.app.importers.zipfile.ZipFile", SpoofedZip):
+                with self.assertRaises(ValueError):
+                    small_imports.extract_zip(archive, self.root / "out")
+            self.assertFalse((self.root / "out" / "telemetry.jsonl").exists())
+        finally:
+            small_imports.close()
+
+    def test_ble_disconnect_callback_handles_closed_loop(self):
+        import asyncio
+        import sys
+        import types
+
+        captured_cb = {}
+
+        class FakeBleakClient:
+            def __init__(self, address, timeout=12.0, disconnected_callback=None):
+                captured_cb["fn"] = disconnected_callback
+                self.is_connected = False
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def start_notify(self, uuid, cb):
+                return None
+
+            async def stop_notify(self, uuid):
+                return None
+
+        fake_bleak = types.ModuleType("bleak")
+        fake_bleak.BleakClient = FakeBleakClient
+        with patch.dict(sys.modules, {"bleak": fake_bleak}):
+            stream = BleLineStream("AA:BB:CC:DD:EE:FF", timeout_s=2.0)
+            loop = stream._loop
+            stream.close()
+            self.assertTrue(loop.is_closed())
+            # Must not raise RuntimeError: Event loop is closed
+            captured_cb["fn"](None)
+
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -31,11 +31,22 @@ class ImportService:
         with self.lock:
             self.jobs[identifier].update(values)
 
+    def _prune_jobs(self):
+        """Bound in-memory job history by dropping oldest finished entries."""
+        if len(self.jobs) <= 64:
+            return
+        for key in list(self.jobs):
+            if len(self.jobs) <= 64:
+                break
+            if self.jobs[key].get("status") in {"completed", "failed"}:
+                del self.jobs[key]
+
     def create_upload(self, name):
         identifier = uuid.uuid4().hex
         folder = self.settings.data / "imports" / identifier
         folder.mkdir(parents=True)
         with self.lock:
+            self._prune_jobs()
             self.jobs[identifier] = {"id": identifier, "name": name[:120], "status": "uploading", "files": 0, "records": 0, "bytes": 0, "folder": str(folder)}
         return self.job(identifier)
 
@@ -52,14 +63,18 @@ class ImportService:
             raise ValueError("Gunakan CSV, JSONL, JSON manifest, atau ZIP.")
         target = Path(job["folder"]) / relative
         target.parent.mkdir(parents=True, exist_ok=True)
-        with target.open("xb") as handle:
-            remaining = size
-            while remaining:
-                chunk = stream.read(min(1024 * 1024, remaining))
-                if not chunk:
-                    raise ValueError("Upload terputus sebelum file lengkap.")
-                handle.write(chunk)
-                remaining -= len(chunk)
+        try:
+            with target.open("xb") as handle:
+                remaining = size
+                while remaining:
+                    chunk = stream.read(min(1024 * 1024, remaining))
+                    if not chunk:
+                        raise ValueError("Upload terputus sebelum file lengkap.")
+                    handle.write(chunk)
+                    remaining -= len(chunk)
+        except Exception:
+            target.unlink(missing_ok=True)
+            raise
         self.set_job(identifier, files=job["files"] + 1, bytes=job["bytes"] + size)
 
     def extract_zip(self, archive, destination):
@@ -72,6 +87,7 @@ class ImportService:
             if total > self.settings.max_extract_bytes:
                 raise ValueError("Ukuran hasil ekstraksi ZIP terlalu besar.")
             targets = set()
+            extracted_bytes = 0
             for entry in entries:
                 relative = safe_relative(entry.filename.rstrip("/"))
                 key = str(relative).casefold()
@@ -89,8 +105,19 @@ class ImportService:
                 if target.suffix.lower() not in {".csv", ".jsonl", ".json"}:
                     continue
                 target.parent.mkdir(parents=True, exist_ok=True)
-                with zipped.open(entry) as source, target.open("xb") as output:
-                    shutil.copyfileobj(source, output, 1024 * 1024)
+                try:
+                    with zipped.open(entry) as source, target.open("xb") as output:
+                        while True:
+                            chunk = source.read(1024 * 1024)
+                            if not chunk:
+                                break
+                            extracted_bytes += len(chunk)
+                            if extracted_bytes > self.settings.max_extract_bytes:
+                                raise ValueError("Ukuran hasil ekstraksi ZIP terlalu besar.")
+                            output.write(chunk)
+                except Exception:
+                    target.unlink(missing_ok=True)
+                    raise
 
     def finish_upload(self, identifier):
         job = self.job(identifier)
@@ -111,6 +138,7 @@ class ImportService:
             session_id = self.index_directory(folder, job["name"], progress=lambda count: self.set_job(identifier, records=count))
             self.set_job(identifier, status="completed", session_id=session_id)
         except Exception as error:
+            shutil.rmtree(Path(job["folder"]), ignore_errors=True)
             self.set_job(identifier, status="failed", error=str(error))
 
     def index_directory(self, folder, name=None, paths=None, progress=None, allow_dismissed=True):
@@ -176,6 +204,7 @@ class ImportService:
     def scan(self):
         identifier = uuid.uuid4().hex
         with self.lock:
+            self._prune_jobs()
             self.jobs[identifier] = {"id": identifier, "status": "queued", "files": 0, "records": 0}
         self.executor.submit(self._scan, identifier)
         return self.job(identifier)
