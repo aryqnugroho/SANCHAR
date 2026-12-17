@@ -16,3 +16,8 @@ Append-only handoff log. Every agent (Claude, Codex, Antigravity) must read the 
 - **NOT verified:** anything on real hardware (SD staging, HTTP stream to a node, rollback). Browser QA scripts (`sanchar_qa.mjs`) not rerun; a 12th nav entry (`ota`) was added, so update any nav-count assertion there if it fails.
 - **Next:** bench-test on hardware per checklist in `OTA_PLAN.md`; then Phase 2 (SiK).
 - **Note for all agents:** on Windows, Python `read_text/write_text` silently converts LF files to CRLF. Use `read_bytes/write_bytes` when scripting edits (this caused a whole-file diff that was fixed in the next commit).
+
+## 2026-12-17 | Claude | OTA tab UI critique and layout fix (/impeccable critique)
+- Critique (inline, degraded single-context, no sub-agents): OTA tab content bypassed card padding (no `.card-inner`), native file input, 120px version field, misaligned dots, side-by-side cards leaving a void, "Kunci OTA tersedia" shown beside a red dot while status was unloaded, disabled button gave no reason.
+- Fix in `dashboard/frontend/ota-view.js`, `refinement.css`, `app.js`: stacked cards with `.card-inner`, single aligned form row (Target, Versi, custom file picker, Kirim), warning notice moved above the form, state-true prerequisite labels, "Belum bisa dikirim: <alasan>" line, status fetched on entry. `impeccable detect` returns `[]`, `npm run check` OK; verified by screenshots at 1440 and 390 px (temporary server on port 8799, stopped).
+- Reminder: new views must wrap card content in `.card-inner`.

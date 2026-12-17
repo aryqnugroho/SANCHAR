@@ -1082,7 +1082,7 @@ function render() {
   let content='';
   if(S.view==='sessions')content=sessionsView();
   else if(S.view==='methodology')content=methodologyView();
-  else if(S.view==='ota')content=otaViewHtml({heading,card,notice,button,badge},Boolean(S.live?.active));
+  else if(S.view==='ota')content=otaViewHtml({heading,card,notice,button,badge,icon},Boolean(S.live?.active));
   else if(S.view==='compare')content=compareView();
   else if(S.loading&&!S.summary)content=heading(titles[S.view],'Memuat data pengujian…')+'<div class="grid kpi-grid">'+Array(4).fill('<div class="skeleton"></div>').join('')+'</div><div class="skeleton" style="height:320px"></div>';
   else if(S.error)content=heading('Data belum dapat dibuka','Periksa pesan berikut, lalu coba kembali.')+notice(esc(S.error),'error')+button('Coba lagi','reload','refresh');
@@ -1256,6 +1256,7 @@ function navigate(view) {
   if(S.view==='events'&&S.recordType&&!eventTypes.includes(S.recordType))S.recordType='';
   if(S.view==='data'&&S.recordType&&!dataTypes.includes(S.recordType))S.recordType='';
   $('#sidebar').classList.remove('open');$('#sidebar-scrim').hidden=true;$('[data-action=menu]')?.setAttribute('aria-expanded','false');updateNavigation();syncUrl();render();
+  if(S.view==='ota')loadOtaStatus().then(render).catch(()=>{});
   if(changed && !prefersReducedMotion()){
     const mainEl = $('#main');
     mainEl.classList.remove('view-enter');
@@ -1781,6 +1782,7 @@ events.onerror=()=>{
 };
 window.addEventListener('beforeunload',()=>events.close());
 
+if(S.view==='ota')loadOtaStatus().then(render).catch(()=>{});
 // OTA tab: poll status only while it is visible and the page is foreground.
 setInterval(async()=>{
   if(S.view!=='ota'||document.hidden)return;
