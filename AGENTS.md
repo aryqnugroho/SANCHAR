@@ -4,6 +4,7 @@
 
 - **Agent working language**: **English** (for fast reading, reasoning, and code navigation).
 - **User interaction language**: **Bahasa Indonesia** (all user-facing responses, explanations, and questions must be written in Bahasa Indonesia unless the user explicitly asks otherwise).
+- **Handoff log**: read the latest entries of `AGENT_LOG.md` before starting and append an entry after every task (date, agent, changes, files, commands/results, next step). OTA firmware update work is planned and tracked in `OTA_PLAN.md`; update its checklist with every OTA change.
 
 ## System Overview
 
