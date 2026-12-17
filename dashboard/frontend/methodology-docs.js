@@ -400,4 +400,98 @@ python3 ~/sanchar_uav/sanchar_uav_daemon.py</pre>
       </tbody>
     </table></div>`
   },
+  {
+    id:'doc-ota', tag:'Update Firmware OTA',
+    title:'Update Firmware OTA: Cara Kerja, Prosedur, Penulisan Kode & Debugging',
+    keywords:'ota update firmware node ugv hmac rollback fw_version ota_arm ota_put http 8080 min_spiffs partisi ota_key keygen sha256 sanchar_ota ugv_ota debugging brick',
+    body:`<p>Fitur OTA (<em>Over-The-Air</em>) memungkinkan firmware <strong>Node 1/2/3</strong> diganti dari dashboard tanpa mencabut node dari lokasi. <strong>Fase 1</strong> (aktif sekarang) mencakup jalur <code>Dashboard → USB → UGV → Wi-Fi → Node</code>. Fase 2 (SiK ke UGV dan UAV) dan Fase 3 (LoRa) belum dikerjakan; status terkini ada di <code>OTA_PLAN.md</code> dan riwayat perubahan di <code>AGENT_LOG.md</code>.</p>
+
+    <h3>1. Prinsip kerja</h3>
+    <div class="docs-pipeline">
+      <div class="docs-pipe-step"><strong>1. Dashboard</strong><span>Menghitung SHA-256 image, menandatangani manifest <code>target|versi|ukuran|sha256</code> dengan HMAC-SHA256, lalu mengirim image per 768 byte (CRC-32 per potongan, stop-and-wait).</span></div>
+      <div class="docs-pipe-step"><strong>2. UGV (kurir)</strong><span>Menyimpan image ke MicroSD <code>/ota/nodeN.bin</code>, menghitung ulang SHA-256, lalu mengirim perintah UDP <code>OTA_CMD</code> ke node. UGV tidak memegang kunci.</span></div>
+      <div class="docs-pipe-step"><strong>3. Node</strong><span>Memverifikasi tanda tangan, mengunduh image lewat HTTP <code>192.168.11.1:8080</code>, menulis ke slot cadangan, memeriksa SHA-256, lalu reboot.</span></div>
+      <div class="docs-pipe-step"><strong>4. Konfirmasi</strong><span>Firmware baru wajib membuktikan sehat (Wi-Fi tersambung dan 5 paket terkirim). Jika tidak, node otomatis kembali ke firmware lama.</span></div>
+    </div>
+    <p>Flash ESP32 memiliki dua slot aplikasi (<code>app0</code> dan <code>app1</code>) dan area <code>otadata</code> yang mencatat slot aktif. Firmware baru selalu ditulis ke slot yang <strong>tidak</strong> sedang berjalan, sehingga gangguan listrik atau kegagalan unduh di tengah jalan tidak merusak node: pointer boot belum berubah, node tetap menjalankan firmware lama.</p>
+
+    <h3>2. Persiapan satu kali</h3>
+    <ol>
+      <li><strong>Buat kunci:</strong> <code>python dashboard/scripts/ota_keygen.py</code>. Perintah ini menulis kunci yang sama ke <code>firmware/common/ota/ota_key.h</code> (masuk ke firmware) dan <code>dashboard/data/ota_key.txt</code> (dipakai dashboard menandatangani). Keduanya ada di <code>.gitignore</code>; <strong>jangan pernah di-commit</strong>. Tanpa <code>ota_key.h</code>, kode OTA otomatis tidak ikut dikompilasi.</li>
+      <li><strong>Flash USB sekali</strong> untuk UGV dan ketiga node dengan firmware yang berisi OTA. Node memakai tabel partisi <code>min_spiffs.csv</code> (dua slot 1,9 MB), berbeda dari sebelumnya (<code>default.csv</code>, dua slot 1,3 MB, image sudah 94% penuh). Mengubah tabel partisi hanya bisa lewat USB, jadi langkah ini tidak dapat dilakukan lewat OTA.</li>
+      <li>Setelah itu semua pembaruan node dapat dilakukan lewat tab <strong>Update FW</strong>.</li>
+    </ol>
+    <p>Jika kunci diganti (<code>--rotate</code>), semua perangkat harus di-flash ulang lewat USB karena kunci lama tidak cocok lagi.</p>
+
+    <h3>3. Prosedur update (operator)</h3>
+    <ol>
+      <li>Ubah kode node, <strong>naikkan <code>Config::FW_VERSION</code></strong> (lihat bagian 4), lalu build: <code>pio run -d firmware/nodes/node_shm/esp32_wroom32</code>.</li>
+      <li>Ambil file <code>.pio/build/node_shm_esp32dev/firmware.bin</code> (nama folder mengikuti node).</li>
+      <li>Pasang MicroSD pada UGV, hidupkan UGV dan node, pastikan node tersambung ke <code>UGV_CLUSTER_01</code>.</li>
+      <li>Sambungkan USB UGV, lalu mulai <strong>live capture</strong> dari header dashboard.</li>
+      <li>Buka tab <strong>Update FW</strong>, pilih target, isi versi (harus lebih besar dari <code>FW_VERSION</code> node saat ini), pilih file <code>.bin</code>, tekan <strong>Kirim &amp; pasang firmware</strong>.</li>
+      <li>Tunggu hingga status <strong>Selesai</strong> (sekitar 2 sampai 6 menit). Pastikan node muncul kembali dengan <code>boot_id</code> baru pada telemetri, dan serial node menampilkan <code>[OTA] New image confirmed healthy</code>.</li>
+    </ol>
+    <p>Selama jendela OTA, UGV memprioritaskan transfer sehingga telemetri dan SiK tertunda. Jangan memakai data periode itu untuk analisis QoS (catatan <code>[OTA] ARMED</code> dan <code>[OTA] DISARMED</code> tersimpan di raw capture sebagai penanda).</p>
+
+    <h3>4. Cara menulis kode agar kompatibel OTA</h3>
+    <div class="docs-table-wrap"><table class="docs-table">
+      <thead><tr><th>Aturan</th><th>Penjelasan dan lokasi</th></tr></thead>
+      <tbody>
+        <tr><td><strong>Naikkan <code>FW_VERSION</code></strong></td><td>Di <code>namespace Config</code> setiap <code>main.cpp</code> node: <code>constexpr uint32_t FW_VERSION = 1;</code>. Node hanya menerima versi yang <strong>lebih besar</strong>. Lupa menaikkan angka menghasilkan penolakan <code>not_newer</code>. Versi yang sudah pernah dirilis tidak boleh dipakai ulang; untuk membatalkan rilis buruk, rilis ulang kode lama dengan versi lebih tinggi.</td></tr>
+        <tr><td><strong>Jangan hapus panggilan OTA</strong></td><td>Firmware baru harus tetap memuat <code>SanchOta::bootCheck()</code> (awal <code>setup()</code>), <code>pollOtaCommand()</code> dan <code>SanchOta::tick(...)</code> (di <code>loop()</code>). Jika terhapus, node tidak bisa di-OTA lagi dan harus didatangi dengan USB.</td></tr>
+        <tr><td><strong>Jaga syarat sehat</strong></td><td><code>SanchOta::tick(WiFi.status()==WL_CONNECTED &amp;&amp; sequence&gt;=5)</code>. Jika kondisi ini tidak pernah tercapai pada firmware baru (misalnya Wi-Fi diubah), node akan rollback otomatis setelah 120 detik atau 4 kali boot.</td></tr>
+        <tr><td><strong>Jangan blokir <code>loop()</code></strong></td><td>Hindari <code>delay()</code> panjang agar <code>pollOtaCommand()</code> sempat membaca paket UDP.</td></tr>
+        <tr><td><strong>Ukuran image</strong></td><td>Slot node 1.966.080 byte; image saat ini sekitar 1,23 MB (63%). UGV memakai slot 6,25 MB. Jaga di bawah 90%.</td></tr>
+        <tr><td><strong>Port dan IP</strong></td><td>Perintah OTA dikirim UGV ke <code>192.168.11.1x</code> port <code>4210/4211/4212</code>; node mengunduh dari port HTTP <code>8080</code> UGV (<code>Config::UGV_OTA_PORT</code>). Ubah keduanya di UGV (<code>ugv_ota.h</code>) dan node sekaligus.</td></tr>
+      </tbody>
+    </table></div>
+
+    <h3>5. Peta file</h3>
+    <div class="docs-table-wrap"><table class="docs-table">
+      <thead><tr><th>File</th><th>Peran</th></tr></thead>
+      <tbody>
+        <tr><td><code>firmware/common/ota/sanchar_ota.h</code></td><td>Kode bersama di node: HMAC, verifikasi manifest, unduh + SHA-256 + <code>Update.h</code>, rollback perangkat lunak (NVS namespace <code>otafw</code>, kunci <code>pend</code>/<code>boots</code>).</td></tr>
+        <tr><td><code>firmware/common/ota/ota_key.h</code></td><td>Kunci HMAC (dibuat <code>ota_keygen.py</code>, tidak di-commit). Contoh format ada di <code>ota_key.example.h</code>.</td></tr>
+        <tr><td><code>firmware/nodes/node_*/…/src/main.cpp</code></td><td><code>pollOtaCommand()</code>: terima <code>OTA_CMD</code>, validasi (pengirim UGV, target, versi, tanda tangan), unduh, restart.</td></tr>
+        <tr><td><code>firmware/ugv/esp32s3_ugv/include/ugv_ota.h</code></td><td>Perintah USB <code>OTA_*</code>, staging MicroSD, server HTTP port 8080 (aktif hanya saat <em>armed</em>), relay <code>OTA_CMD</code>.</td></tr>
+        <tr><td><code>dashboard/backend/app/ota.py</code></td><td>Penandatanganan dan transfer stop-and-wait; endpoint <code>/api/ota/status</code>, <code>/api/ota/release</code>, <code>/api/ota/cancel</code>.</td></tr>
+        <tr><td><code>dashboard/frontend/ota-view.js</code></td><td>Tampilan tab Update FW.</td></tr>
+        <tr><td><code>OTA_PLAN.md</code>, <code>AGENT_LOG.md</code></td><td>Rencana, status per fase, dan riwayat perubahan untuk semua agent.</td></tr>
+      </tbody>
+    </table></div>
+
+    <h3>6. Protokol (untuk debugging dengan serial monitor)</h3>
+    <p>Perintah USB ke UGV (satu baris, diakhiri newline; hanya lewat USB, tidak lewat BLE):</p>
+    <code class="formula">OTA_ARM [menit] | OTA_PUT_BEGIN nodeN ukuran | OTA_PUT offset crc32hex base64 | OTA_PUT_END | OTA_SEND nodeN versi mac64hex | OTA_STATUS | OTA_DISARM</code>
+    <code class="formula">manifest = "nodeN|versi|ukuran|sha256hex"   mac = HMAC-SHA256(kunci, manifest) dalam hex huruf kecil</code>
+    <p>UGV membalas dengan baris berawalan <code>[OTA]</code>. Anda dapat menguji manual lewat serial monitor 115200 baud (matikan live capture dahulu, karena hanya satu program yang boleh membuka port).</p>
+
+    <h3>7. Tabel debugging</h3>
+    <div class="docs-table-wrap"><table class="docs-table">
+      <thead><tr><th>Gejala / pesan</th><th>Penyebab dan tindakan</th></tr></thead>
+      <tbody>
+        <tr><td>Dashboard: <em>UGV tidak merespons</em></td><td>Live capture belum tersambung ke UGV (bukan UAV), atau firmware UGV belum berisi OTA. Flash UGV dengan build terbaru, mulai live capture, ulangi.</td></tr>
+        <tr><td><code>[OTA] ERR sd_not_ready</code></td><td>MicroSD tidak terpasang atau gagal mount. Periksa log <code>[SD]</code> saat boot UGV.</td></tr>
+        <tr><td><code>[OTA] NACK n</code> berulang</td><td>CRC potongan salah atau offset tidak berurutan (kabel USB buruk). Dashboard otomatis mengulang hingga 4 kali.</td></tr>
+        <tr><td>Dashboard: <em>SHA-256 di SD UGV berbeda</em></td><td>Penulisan MicroSD rusak. Ganti kartu atau ulangi; node belum dikontak sama sekali pada tahap ini.</td></tr>
+        <tr><td>Node: <code>[OTA] Rejected: bad_signature</code></td><td>Kunci di firmware node berbeda dengan <code>dashboard/data/ota_key.txt</code> (kunci dirotasi atau node di-flash dengan build lama). Flash ulang node lewat USB dengan build terbaru.</td></tr>
+        <tr><td>Node: <code>not_newer</code></td><td><code>FW_VERSION</code> pada image belum dinaikkan, atau versi yang diisi di dashboard tidak lebih besar dari versi node.</td></tr>
+        <tr><td>Node: <code>wrong_target</code></td><td>Image node 2 dikirim ke node 1. Pilih target yang benar; setiap build node berbeda (<code>NODE_ID</code>).</td></tr>
+        <tr><td>Node: <code>http_-1</code> / <code>incomplete_N</code></td><td>Unduhan gagal atau berhenti: sinyal Wi-Fi lemah atau UGV tidak <em>armed</em>. Dekatkan node, periksa RSSI pada tab Konektivitas, ulangi. Firmware lama tetap aktif.</td></tr>
+        <tr><td>Node: <code>sha256_mismatch</code></td><td>File yang diunduh tidak sama dengan manifest. Ulangi; jika terus terjadi, periksa MicroSD UGV.</td></tr>
+        <tr><td>Node: <code>no_space</code> / <code>update_end</code></td><td>Image melebihi slot atau bukan image ESP32 valid. Pastikan memakai <code>firmware.bin</code> (bukan <code>bootloader.bin</code> atau <code>partitions.bin</code>) dan tabel partisi sudah <code>min_spiffs.csv</code>.</td></tr>
+        <tr><td>Node reboot lalu <code>[OTA][ROLLBACK] too many unconfirmed boots</code> atau <code>image not confirmed in time</code></td><td>Mekanisme pengaman bekerja: firmware baru crash atau tidak pernah sehat, node kembali ke firmware lama. Periksa log boot firmware baru, perbaiki, rilis dengan versi lebih tinggi.</td></tr>
+        <tr><td>Node tidak pernah kembali setelah update</td><td>Crash sangat awal (sebelum <code>bootCheck()</code> berjalan) tidak bisa di-rollback otomatis. Satu-satunya jalan adalah flash USB. Karena itu uji firmware baru di meja dulu sebelum dirilis ke lapangan.</td></tr>
+      </tbody>
+    </table></div>
+
+    <h3>8. Batasan dan keamanan</h3>
+    <ul>
+      <li>Tanda tangan memakai kunci bersama (HMAC). Jika satu perangkat dibongkar, kunci seluruh sistem dianggap bocor. Rotasi kunci memerlukan flash USB ulang. Tanda tangan kunci publik (Ed25519) adalah pengembangan lanjutan.</li>
+      <li>Server HTTP port 8080 di UGV hanya hidup saat mode OTA <em>armed</em> (otomatis mati setelah 20 menit atau saat <code>OTA_DISARM</code>). Isinya image bertanda tangan, bukan rahasia; node tetap memverifikasi sendiri.</li>
+      <li>Fase 1 hanya untuk node. OTA UGV dan UAV serta jalur SiK adalah Fase 2; LoRa (payload kecil, duty cycle) hanya realistis untuk selisih kecil di Fase 3.</li>
+      <li>Versi firmware belum ada di payload telemetri (menghindari perubahan skema CSV). Versi dapat dibaca pada boot serial node: <code>[BOOT] OTA fw_version=N</code>.</li>
+    </ul>`
+  },
 ];

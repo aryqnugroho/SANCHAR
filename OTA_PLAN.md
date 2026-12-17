@@ -12,7 +12,7 @@ Update firmware of Node 1/2/3, UGV, and UAV-01 without physical USB access, over
 
 ## Feasibility findings
 - No OTA code existed before this work (no `Update.h`, `esp_ota`, `ArduinoOTA`).
-- Partitions already OTA-capable: nodes/UAV `default.csv` (2 x ~1.31 MB app slots), UGV `default_16MB.csv` (2 x ~6.25 MB). No partition change; first OTA-enabled build still needs one USB flash.
+- Partitions: UGV `default_16MB.csv` (2 x ~6.25 MB) already OTA-capable. **Correction (found while building):** the OTA-enabled node image is ~1.23 MB, which is 94% of the `default.csv` slot (1.31 MB), so nodes were switched to `min_spiffs.csv` (2 x 1.9 MB, image 63%). Changing the table needs one USB flash, which the first OTA-enabled build needs anyway. UAV (0.44 MB) can keep `default.csv` until Phase 2.
 - Image sizes at planning time: node ~1.01 MB (77% of slot, tight), UAV ~0.44 MB, UGV ~1.63 MB. Keep node image < 90% of slot.
 - SiK TX pacing 120 B / 65 ms (~1.8 KB/s): node image ~9.5 min, UGV ~15 min before retransmissions. Link is half-duplex, telemetry is interrupted during transfer.
 - arduino-esp32 prebuilt bootloader has no app rollback: use software rollback (NVS pending flag + boot counter + `esp_ota_set_boot_partition()` to previous slot).
@@ -26,7 +26,16 @@ Update firmware of Node 1/2/3, UGV, and UAV-01 without physical USB access, over
 
 ## Phases and checklist
 - [x] Plan approved, handoff docs created (`OTA_PLAN.md`, `AGENT_LOG.md`)
-- [ ] Phase 1: Wi-Fi OTA UGV -> Node 1/2/3 (verify, software rollback, `OTA_ARM`, dashboard panel)
+- [x] Phase 1 code complete 2026-12-17, **hardware validation pending** (builds and unit tests pass only):
+  - [x] Shared node module `firmware/common/ota/sanchar_ota.h` (HMAC, SHA-256, HTTP pull, software rollback)
+  - [x] Node 1/2/3: `pollOtaCommand()`, `Config::FW_VERSION`, `min_spiffs.csv`
+  - [x] UGV: `include/ugv_ota.h` (USB `OTA_*` commands, SD staging, HTTP :8080, UDP relay), SD bus mutex
+  - [x] Dashboard: `backend/app/ota.py`, `/api/ota/*`, tab "Update FW" (`frontend/ota-view.js`), Referensi chapter `doc-ota`, `scripts/ota_keygen.py`
+  - [ ] Bench test: normal update of one node
+  - [ ] Bench test: corrupted image rejected, old firmware kept
+  - [ ] Bench test: forced bad boot rolls back
+  - [ ] Bench test: power cut mid-download keeps old firmware
+  - [ ] Measure real transfer time (USB staging + Wi-Fi pull) and record it here
 - [ ] Phase 2: SiK OTA (UAV gated TX with ACK/NACK, UGV self-update, UAV self-update via USB)
 - [ ] Phase 3: LoRa (only after hardware/spec is settled)
 
@@ -36,5 +45,5 @@ Update firmware of Node 1/2/3, UGV, and UAV-01 without physical USB access, over
 - Hardware: corrupted image rejected with old firmware kept; forced bad boot rolls back; power cut mid-transfer keeps old firmware. Record observed numbers only.
 
 ## Open questions
-- Where the signing key lives and how it is provisioned.
-- Whether UGV needs a physical OTA-enable jumper for field safety.
+- Resolved 2026-12-17: HMAC key in untracked `ota_key.h` / `dashboard/data/ota_key.txt`, provisioned at first USB flash (`ota_keygen.py`). No physical jumper in Phase 1 (arm window + signature instead).
+- Known limits: UGV logging and SiK are starved while the node downloads (SD mutex held, HTTP blocking); firmware version is not in telemetry; a crash before `bootCheck()` cannot be rolled back.

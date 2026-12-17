@@ -2,6 +2,7 @@ import {patchHTML, continuous, esc, finite} from './ui.js';
 import {registerChart, installChartInteractions, seriesHidden, computeNiceTicks, computeCorrelation} from './charts.js';
 import {openPublicationModal, prefetchExportCapabilities, formatCorrSummary} from './publication.js';
 import {deviceLogo, sancharLogoSvg} from './icons.js';
+import {OTA, loadOtaStatus, startOta, cancelOta, otaViewHtml} from './ota-view.js';
 import {renderMapPanel, mountMaps, setMapProvider, focusMapDevice, fitMapToSession, startPickOnMap, cancelPickOnMap, buildPinModalHtml} from './map.js';
 const $ = (query, root = document) => root.querySelector(query);
 const num = (value, precision = 0) => finite(value) ? new Intl.NumberFormat('id-ID', {maximumFractionDigits:precision}).format(value) : 'N/A';
@@ -73,7 +74,7 @@ function sessionBadge(session) { return badge(stateLabels[session.status] || ses
 const views = [
   ['Pantau',[['overview','Ringkasan'],['connectivity','Konektivitas & Zona'],['qos','Kualitas Jaringan'],['telemetry','Telemetry Node'],['latest','Latest-State Buffer']]],
   ['Sesi',[['sessions','Riwayat Pengujian'],['compare','Bandingkan Sesi']]],
-  ['Inspeksi',[['events','Events & Storage'],['data','Data Explorer']]],
+  ['Inspeksi',[['events','Events & Storage'],['data','Data Explorer'],['ota','Update Firmware (OTA)']]],
   ['Referensi',[['methodology','Referensi & Glosarium']]],
 ];
 const PRIMARY_NAV = [
@@ -88,6 +89,7 @@ const SECONDARY_NAV = [
   ['compare', 'Bandingkan'],
   ['events', 'Events & SD'],
   ['data', 'Data Explorer'],
+  ['ota', 'Update FW'],
   ['methodology', 'Referensi'],
 ];
 const titles = Object.fromEntries(views.flatMap(([,items])=>items));
@@ -1080,6 +1082,7 @@ function render() {
   let content='';
   if(S.view==='sessions')content=sessionsView();
   else if(S.view==='methodology')content=methodologyView();
+  else if(S.view==='ota')content=otaViewHtml({heading,card,notice,button,badge},Boolean(S.live?.active));
   else if(S.view==='compare')content=compareView();
   else if(S.loading&&!S.summary)content=heading(titles[S.view],'Memuat data pengujian…')+'<div class="grid kpi-grid">'+Array(4).fill('<div class="skeleton"></div>').join('')+'</div><div class="skeleton" style="height:320px"></div>';
   else if(S.error)content=heading('Data belum dapat dibuka','Periksa pesan berikut, lalu coba kembali.')+notice(esc(S.error),'error')+button('Coba lagi','reload','refresh');
@@ -1584,6 +1587,19 @@ document.addEventListener('click',async event=>{
         await refresh({sessions:false});
         break;
       }
+      case 'ota-start':{
+        target.disabled=true;
+        await startOta();
+        toast('Pembaruan firmware dimulai. Jangan cabut USB UGV.');
+        render();
+        break;
+      }
+      case 'ota-cancel':{
+        await cancelOta();
+        toast('Pembatalan diminta. Mode OTA UGV dinonaktifkan.');
+        render();
+        break;
+      }
       case 'gps-scan-now':{
         target.disabled=true;
         await api('/api/live/command',{method:'POST',body:JSON.stringify({command:'GPS_SCAN'})});
@@ -1627,6 +1643,9 @@ document.addEventListener('click',async event=>{
 document.addEventListener('change',async event=>{
   const {id,value}=event.target;
   try{
+    if(id==='ota-target'){OTA.target=value;return;}
+    if(id==='ota-version'){OTA.version=value;render();return;}
+    if(id==='ota-file'){OTA.file=event.target.files[0]||null;render();return;}
     if(id==='session-select'){if(!value)return;S.id=value;resetFilters();S.recordType='';S.search='';S.offset=0;S.summary=null;S.loading=true;render();await refresh({sessions:!S.sessions.some(s=>s.id===S.id)});}
     else if(id==='capture-port'){if(S.transport==='ble')S.form.blePort=value;else S.form.port=value;renderHeader();}
     else if(id==='node-filter'||id==='run-filter'){S.filters[id==='node-filter'?'node':'run']=value;S.offset=0;await refresh({sessions:false});}
@@ -1761,3 +1780,9 @@ events.onerror=()=>{
   }
 };
 window.addEventListener('beforeunload',()=>events.close());
+
+// OTA tab: poll status only while it is visible and the page is foreground.
+setInterval(async()=>{
+  if(S.view!=='ota'||document.hidden)return;
+  try{if(await loadOtaStatus())render();}catch{}
+},1500);

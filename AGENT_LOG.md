@@ -7,3 +7,11 @@ Append-only handoff log. Every agent (Claude, Codex, Antigravity) must read the 
 - Evaluated OTA feasibility from code and wrote the plan in `OTA_PLAN.md` (feasible; no partition change needed; UAV TX only inside OTA window; phased: Wi-Fi, SiK, LoRa).
 - No firmware or dashboard code changed yet. No builds/tests run (docs only).
 - Next: Phase 1 (Wi-Fi OTA UGV -> nodes).
+
+## 2026-12-17 | Claude | OTA Phase 1 implementation (Wi-Fi, UGV to nodes)
+- **Firmware:** new `firmware/common/ota/sanchar_ota.h` (HMAC-SHA256 manifest check, HTTP pull with SHA-256, software rollback via NVS `otafw` pend/boots). Nodes 1/2/3 `main.cpp`: `pollOtaCommand()`, `Config::FW_VERSION = 1`, `SanchOta::bootCheck()/tick()`; `platformio.ini` adds `-I$PROJECT_DIR/../../../common/ota` and `board_build.partitions = min_spiffs.csv` (needed: image grew to 94% of the old slot; needs one USB flash). UGV: `include/ugv_ota.h` + hooks in `main.cpp` (USB `OTA_*` commands via enlarged 1400-byte line buffer, `sdBusMutex` around the SD writer task, `UgvOta::tick()` in `loop()`). OTA is compiled out if `firmware/common/ota/ota_key.h` is absent.
+- **Dashboard:** `backend/app/ota.py` (sign + stop-and-wait transfer), `capture.py` (`line_listeners`, `send_line` restricted to `OTA_`), `server.py` (`/api/ota/status|release|cancel`), `scripts/ota_keygen.py`, frontend tab `ota` (`ota-view.js`, CSS in `refinement.css`), Referensi chapter `doc-ota` in `methodology-docs.js`.
+- **Key:** generated locally with `ota_keygen.py`; `ota_key.h` and `dashboard/data/ota_key.txt` are not in git. Any new machine/agent must run keygen (or copy the key) and reflash devices over USB.
+- **Checks run:** `pio run` OK for UGV and node_shm/stability/victim (node image ~1.23 MB of 1.97 MB slot; UGV 1.72 MB); `python -m unittest discover -s dashboard/backend/tests` 69 tests OK (5 new in `test_ota.py` with a fake UGV); `npm run check` OK; `impeccable detect` returned `[]`; in-process smoke test of `/api/ota/status` and `/release`.
+- **NOT verified:** anything on real hardware (SD staging, HTTP stream to a node, rollback). Browser QA scripts (`sanchar_qa.mjs`) not rerun; a 12th nav entry (`ota`) was added, so update any nav-count assertion there if it fails.
+- **Next:** bench-test on hardware per checklist in `OTA_PLAN.md`; then Phase 2 (SiK).
