@@ -30,7 +30,7 @@ Update firmware of Node 1/2/3, UGV, and UAV-01 without physical USB access, over
   - [x] Shared node module `firmware/common/ota/sanchar_ota.h` (HMAC, SHA-256, HTTP pull, software rollback)
   - [x] Node 1/2/3: `pollOtaCommand()`, `Config::FW_VERSION`, `min_spiffs.csv`
   - [x] UGV: `include/ugv_ota.h` (USB `OTA_*` commands, SD staging, HTTP :8080, UDP relay), SD bus mutex
-  - [x] Dashboard: `backend/app/ota.py`, `/api/ota/*`, tab "Update FW" (`frontend/ota-view.js`), Referensi chapter `doc-ota`, `scripts/ota_keygen.py`
+  - [x] Dashboard: `backend/app/ota.py`, `/api/ota/*`, tab "Update FW" (`frontend/ota-view.js`), Referensi chapter `doc-ota`, `scripts/ota_keygen.py`; UI rework 2026-12-17: step-by-step progress with `failed_phase`, pre-send checklist
   - [ ] Bench test: normal update of one node
   - [ ] Bench test: corrupted image rejected, old firmware kept
   - [ ] Bench test: forced bad boot rolls back

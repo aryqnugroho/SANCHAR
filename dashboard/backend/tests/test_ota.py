@@ -99,6 +99,7 @@ class OtaServiceTest(unittest.TestCase):
     def test_staging_hash_mismatch_fails_and_never_signs(self):
         service = self.run_ota(FakeUgv(self.capture, tamper=True), image())
         self.assertEqual(service.status()["phase"], "failed")
+        self.assertEqual(service.status()["failed_phase"], "staging")
         self.assertFalse(any(line.startswith("OTA_SEND") for line in self.capture.sent))
 
     def test_node_reject_reported(self):

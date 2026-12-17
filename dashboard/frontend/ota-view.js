@@ -5,10 +5,18 @@ import {esc} from './ui.js';
 export const OTA = {status: null, target: 'node1', version: '', file: null, busy: false, error: null};
 
 const PHASES = {
-  idle: ['Siaga', 'gray'], starting: ['Menyiapkan', 'amber'], arming: ['Mengaktifkan UGV', 'amber'],
-  staging: ['Mengirim ke UGV', 'amber'], node_update: ['Node memasang firmware', 'amber'],
+  idle: ['Siaga', 'gray'], starting: ['Berjalan', 'amber'], arming: ['Berjalan', 'amber'],
+  staging: ['Berjalan', 'amber'], node_update: ['Berjalan', 'amber'],
   done: ['Selesai', 'teal'], failed: ['Gagal', 'red'],
 };
+// Backend phases in order; "starting" is reported as the first step.
+const STEPS = [
+  ['arming', 'UGV masuk mode OTA'],
+  ['staging', 'File dikirim ke MicroSD UGV'],
+  ['node_update', 'Node mengunduh dan memasang'],
+  ['done', 'Node reboot ke firmware baru'],
+];
+const STEP_TEXT = {done: 'Selesai', active: 'Berjalan', failed: 'Gagal', pending: ''};
 
 async function call(path, options) {
   const response = await fetch(path, options);
@@ -36,6 +44,9 @@ export async function cancelOta() {
   OTA.status = await call('/api/ota/cancel', {method: 'POST', body: '{}', headers: {'Content-Type': 'application/json'}});
 }
 
+const nodeName = target => target ? target.replace('node', 'Node ') : 'N/A';
+const bytes = n => `${n.toLocaleString('id-ID')} byte`;
+
 // Label states the fact in both outcomes (never "tersedia" next to a red dot).
 const check = (ok, okLabel, badLabel, hint) =>
   `<li class="ota-check ${ok ? 'is-ok' : 'is-bad'}"><span class="dot" aria-hidden="true"></span><span class="ota-check-text"><strong>${ok ? okLabel : badLabel}</strong>${ok ? '' : `<span class="ota-check-hint">${hint}</span>`}</span></li>`;
@@ -44,55 +55,90 @@ const check = (ok, okLabel, badLabel, hint) =>
 function blocker(liveActive, keyReady, busy) {
   if (busy) return 'Pembaruan sedang berjalan.';
   if (!OTA.status) return 'Memeriksa kesiapan.';
-  if (!liveActive) return 'Mulai live capture ke UGV lewat USB terlebih dahulu.';
-  if (!keyReady) return 'Kunci OTA belum dibuat (lihat prasyarat di atas).';
+  if (!liveActive) return 'Live capture UGV belum aktif.';
+  if (!keyReady) return 'Kunci OTA belum dibuat.';
   if (!OTA.file) return 'Pilih file firmware .bin.';
   if (!(Number(OTA.version) >= 1)) return 'Isi versi rilis (bilangan bulat, minimal 1).';
   return '';
 }
 
+function stepState(index, phase, failedPhase) {
+  const at = name => Math.max(0, STEPS.findIndex(([key]) => key === name));
+  if (phase === 'done') return 'done';
+  const current = phase === 'failed' ? at(failedPhase) : at(phase);
+  if (index < current) return 'done';
+  if (index > current) return 'pending';
+  return phase === 'failed' ? 'failed' : 'active';
+}
+
+function processCard(h, s) {
+  const pct = s.size ? Math.round((s.sent / s.size) * 100) : 0;
+  const steps = STEPS.map(([key, label], index) => {
+    const state = stepState(index, s.phase, s.failed_phase);
+    const bar = key === 'staging' && state !== 'pending'
+      ? `<div class="ota-bar" role="progressbar" aria-label="File terkirim ke UGV" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><div style="width:${pct}%"></div></div>
+         <span class="ota-step-meta">${bytes(s.sent)} dari ${bytes(s.size)} (${pct}%)</span>`
+      : '';
+    return `<li class="ota-step is-${state}"><span class="ota-step-mark" aria-hidden="true"></span>
+      <div class="ota-step-body"><span class="ota-step-label">${label}</span>${bar}</div>
+      <span class="ota-step-state">${STEP_TEXT[state]}</span></li>`;
+  }).join('');
+  const [phaseLabel, phaseColor] = PHASES[s.phase] || PHASES.idle;
+  const cancel = s.busy ? h.button('Batalkan', 'ota-cancel', 'close', 'small') : h.badge(phaseLabel, phaseColor, true);
+  const log = s.log?.length
+    ? `<details class="ota-log-wrap" ${s.phase === 'failed' ? 'open' : ''}><summary>Log teknis (${s.log.length} baris)</summary><pre class="ota-log" tabindex="0">${s.log.map(esc).join('\n')}</pre></details>`
+    : '';
+  return h.card('Proses', `${nodeName(s.target)} · versi ${s.version ?? 'N/A'} · ${s.size ? bytes(s.size) : 'N/A'}`,
+    `<div class="card-inner">
+      <ol class="ota-steps">${steps}</ol>
+      <p class="ota-message ${s.phase === 'failed' ? 'is-failed' : ''}" role="status">${esc(s.message || '')}</p>
+      ${log}
+    </div>`, cancel);
+}
+
 export function otaViewHtml(h, liveActive) {
   const s = OTA.status;
-  const phase = s?.phase || 'idle';
-  const [phaseLabel, phaseColor] = PHASES[phase] || PHASES.idle;
   const busy = Boolean(s?.busy);
-  const pct = s?.size ? Math.round((s.sent / s.size) * 100) : 0;
   const keyReady = Boolean(s?.key_ready);
-  const checks = s
-    ? `${check(liveActive, 'Live capture UGV aktif', 'Live capture UGV belum aktif', 'Sambungkan USB UGV dari header, lalu mulai perekaman.')}
-        ${check(keyReady, 'Kunci OTA tersedia', 'Kunci OTA belum dibuat', 'Jalankan <code>python dashboard/scripts/ota_keygen.py</code>, lalu flash ulang perangkat lewat USB.')}`
-    : '<li class="ota-check"><span class="dot" aria-hidden="true"></span><span>Memeriksa kesiapan…</span></li>';
+  const lock = busy ? 'disabled' : '';
   const reason = blocker(liveActive, keyReady, busy);
-  const fileName = OTA.file ? `${esc(OTA.file.name)} <span class="ota-file-size">${OTA.file.size.toLocaleString('id-ID')} byte</span>` : '<span class="ota-file-empty">Belum ada file</span>';
-  const send = h.button('Kirim &amp; pasang', 'ota-start', 'check', 'primary').replace('<button ', `<button ${reason ? 'disabled' : ''} `);
-  const sendCard = h.card('Kirim firmware', 'Image ditandatangani HMAC-SHA256 di dashboard dan diverifikasi ulang oleh node.',
-    `<div class="card-inner">
-      <ul class="ota-checks" aria-label="Prasyarat">${checks}</ul>
-      <div class="ota-form">
-        <label class="ota-field"><span>Target</span>
-          <select id="ota-target" ${busy ? 'disabled' : ''}>${['node1', 'node2', 'node3'].map(t => `<option value="${t}" ${OTA.target === t ? 'selected' : ''}>${t.replace('node', 'Node ')}</option>`).join('')}</select></label>
-        <label class="ota-field"><span>Versi rilis</span>
-          <input id="ota-version" type="number" min="1" step="1" inputmode="numeric" value="${esc(OTA.version)}" placeholder="mis. 2" ${busy ? 'disabled' : ''}></label>
-        <div class="ota-field ota-file">
-          <span id="ota-file-label">File firmware</span>
-          <div class="ota-file-row">
-            <input id="ota-file" class="ota-file-input" type="file" accept=".bin" aria-labelledby="ota-file-label" ${busy ? 'disabled' : ''}>
-            <label for="ota-file" class="btn ota-file-btn">${h.icon('upload')}<span>Pilih .bin</span></label>
-            <span class="ota-file-name">${fileName}</span>
-          </div>
+  const fileName = OTA.file
+    ? `<span class="ota-file-name">${esc(OTA.file.name)}</span><span class="ota-file-size">${bytes(OTA.file.size)}</span>`
+    : '<span class="ota-file-empty">Belum ada file dipilih</span>';
+  const send = h.button('Kirim ke node', 'ota-start', 'upload', 'primary').replace('<button ', `<button ${reason ? 'disabled' : ''} `);
+  const form = h.card('Rilis baru', '', `<div class="card-inner ota-form">
+      <label class="ota-field"><span>Node tujuan</span>
+        <select id="ota-target" ${lock}>${['node1', 'node2', 'node3'].map(t => `<option value="${t}" ${OTA.target === t ? 'selected' : ''}>${nodeName(t)}</option>`).join('')}</select></label>
+      <label class="ota-field"><span>Versi rilis</span>
+        <input id="ota-version" type="number" min="1" step="1" inputmode="numeric" value="${esc(OTA.version)}" placeholder="mis. 2" aria-describedby="ota-version-help" ${lock}></label>
+      <p id="ota-version-help" class="ota-help">Harus lebih besar dari <code>Config::FW_VERSION</code> firmware yang sedang berjalan di node.</p>
+      <div class="ota-field ota-file-field">
+        <span id="ota-file-label">File firmware</span>
+        <div class="ota-file-row">
+          <input id="ota-file" class="ota-file-input" type="file" accept=".bin" aria-labelledby="ota-file-label" ${lock}>
+          <label for="ota-file" class="btn ota-file-btn">${h.icon('file')}<span>${OTA.file ? 'Ganti file' : 'Pilih .bin'}</span></label>
+          <span class="ota-file-info">${fileName}</span>
         </div>
-        <div class="ota-actions">${send}${busy ? h.button('Batalkan', 'ota-cancel', 'close') : ''}</div>
       </div>
-      <p class="ota-hint" role="status">${reason ? `<strong>Belum bisa dikirim:</strong> ${reason}` : 'Versi harus <strong>lebih besar</strong> dari <code>Config::FW_VERSION</code> pada firmware node yang sedang berjalan.'}</p>
+      <div class="ota-submit">${send}<span class="ota-reason" role="status">${reason ? `Belum bisa dikirim: ${reason}` : 'Siap dikirim.'}</span></div>
     </div>`);
-  const progressCard = h.card('Progres', 'Diperbarui otomatis setiap 1,5 detik.',
-    `<div class="card-inner">
-      <div class="ota-status-row">${h.badge(phaseLabel, phaseColor, true)}<span class="ota-message">${esc(s?.message || 'Belum ada pembaruan.')}</span></div>
-      <div class="ota-bar" role="progressbar" aria-label="Progres pengiriman image" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><div style="width:${pct}%"></div></div>
-      <div class="ota-bar-meta"><span>${s?.target ? esc(s.target) : 'N/A'} · versi ${s?.version ?? 'N/A'}</span><span>${s?.size ? `${s.sent.toLocaleString('id-ID')} / ${s.size.toLocaleString('id-ID')} byte (${pct}%)` : 'N/A'}</span></div>
-      ${s?.log?.length ? `<pre class="ota-log" tabindex="0" aria-label="Log OTA">${s.log.map(esc).join('\n')}</pre>` : ''}
+  const checks = s
+    ? check(liveActive, 'Live capture UGV aktif', 'Live capture UGV belum aktif', 'Sambungkan USB UGV, lalu tekan Connect di header.')
+      + check(keyReady, 'Kunci OTA tersedia', 'Kunci OTA belum dibuat', 'Jalankan <code>python dashboard/scripts/ota_keygen.py</code>, lalu flash ulang UGV dan node lewat USB.')
+    : '<li class="ota-check"><span class="dot" aria-hidden="true"></span><span>Memeriksa kesiapan…</span></li>';
+  const aside = h.card('Sebelum mengirim', '', `<div class="card-inner ota-aside">
+      <ul class="ota-checks" aria-label="Dicek otomatis">${checks}</ul>
+      <h3 class="ota-aside-title">Periksa sendiri</h3>
+      <ul class="ota-manual">
+        <li>MicroSD terpasang di UGV.</li>
+        <li>Node menyala dan tersambung ke <code>UGV_CLUSTER_01</code>.</li>
+        <li><code>FW_VERSION</code> di kode node sudah dinaikkan sebelum build.</li>
+        <li>File dari <code>.pio/build/&lt;env&gt;/firmware.bin</code>, bukan <code>bootloader.bin</code>.</li>
+      </ul>
+      <p class="ota-note">Proses makan waktu 2 sampai 6 menit. Selama itu telemetri dan SiK dari UGV tertunda, jadi jangan pakai periode ini untuk analisis QoS.</p>
+      <p class="ota-note">Langkah lengkap dan tabel debugging ada di tab Referensi, bab Update firmware OTA.</p>
     </div>`);
-  return h.heading('Update Firmware (OTA)', 'Kirim firmware node dari dashboard lewat UGV tanpa mencabut perangkat. Panduan lengkap ada di Referensi, bab Update Firmware OTA.')
-    + h.notice('Selama proses (±2 hingga 6 menit) UGV berhenti melayani telemetri dan SiK secara normal. Jangan pakai data periode ini untuk analisis QoS. Jika node tidak sehat setelah reboot, node kembali otomatis ke firmware lama.', 'warning')
-    + `<div class="ota-stack">${sendCard}${progressCard}</div>`;
+  const showProcess = s && (s.phase !== 'idle' || s.log?.length);
+  return h.heading('Update firmware (OTA)', 'Pasang firmware baru ke Node 1, 2, atau 3 lewat UGV tanpa mencabut node dari lokasi.')
+    + `<div class="ota-layout"><div class="ota-main">${form}${showProcess ? processCard(h, s) : ''}</div>${aside}</div>`;
 }

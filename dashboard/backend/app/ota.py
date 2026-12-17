@@ -64,6 +64,12 @@ class OtaService:
         with self.lock:
             self.state.update(changes)
 
+    def _fail(self, message):
+        # failed_phase tells the UI which step broke.
+        with self.lock:
+            self.state.update(failed_phase=self.state["phase"], phase="failed", message=message)
+        self._log(f"GAGAL: {message}")
+
     def _log(self, text):
         with self.lock:
             self.state["log"] = (self.state["log"] + [f"{time.strftime('%H:%M:%S')} {text}"])[-60:]
@@ -136,7 +142,7 @@ class OtaService:
                 raise OtaError("UGV tidak merespons. Pastikan live capture tersambung ke UGV dan firmware UGV berisi OTA.")
             self._log("UGV armed")
 
-            self._set(phase="staging", message="Mengirim image ke SD card UGV.")
+            self._set(phase="staging", message="Mengirim file ke MicroSD UGV.")
             self._send(f"OTA_PUT_BEGIN {target} {len(image)}")
             if not self._expect(r"PUT_READY"):
                 raise OtaError("UGV tidak siap menerima image (cek MicroSD).")
@@ -173,25 +179,25 @@ class OtaService:
             self._log("Staging terverifikasi (SHA-256 cocok)")
 
             mac = sign_manifest(key, target, version, len(image), sha)
-            self._set(phase="node_update", message=f"UGV menyuruh {target} mengunduh dan memasang firmware.")
+            self._set(phase="node_update", message=f"{target} mengunduh firmware dari UGV lalu memasangnya.")
             self._send(f"OTA_SEND {target} {version} {mac}")
             if not self._expect(r"SENT target="):
                 raise OtaError("UGV gagal mengirim perintah ke node.")
             result = self._expect(r"NODE node=\d state=(ok|fail|reject) detail=(\S*)", timeout=NODE_RESULT_TIMEOUT_S)
             if not result:
-                raise OtaError("Node tidak melapor. Cek kabel serial node dan kekuatan sinyal Wi-Fi.")
+                raise OtaError("Node tidak melapor dalam 4 menit. Periksa sinyal Wi-Fi node dan log serial node.")
             state, detail = result.group(1), result.group(2)
             if state != "ok":
-                raise OtaError(f"Node menolak/gagal: {state} ({detail}). Firmware lama tetap aktif.")
-            self._set(phase="done", message="Node menulis firmware baru dan reboot. Pastikan boot_id baru muncul "
-                      "di telemetri; jika tidak sehat, node rollback otomatis.", sent=len(image))
+                verb = "menolak firmware" if state == "reject" else "gagal memasang firmware"
+                raise OtaError(f"Node {verb} ({state}: {detail}). Firmware lama tetap aktif; "
+                               "cari kode ini di tabel debugging Referensi.")
+            self._set(phase="done", message="Node sudah memasang firmware dan reboot. Cek boot_id baru di telemetri. "
+                      "Jika firmware baru tidak sehat, node kembali ke versi lama.", sent=len(image))
             self._log("Selesai")
         except OtaError as error:
-            self._set(phase="failed", message=str(error))
-            self._log(f"GAGAL: {error}")
+            self._fail(str(error))
         except Exception as error:  # keep the thread from dying silently
-            self._set(phase="failed", message=f"Kesalahan internal: {error}")
-            self._log(f"GAGAL: {error}")
+            self._fail(f"Kesalahan internal: {error}")
         finally:
             try:
                 self._send("OTA_DISARM")
