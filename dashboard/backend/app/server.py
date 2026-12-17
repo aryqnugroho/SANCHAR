@@ -22,6 +22,7 @@ from .analysis import summarize, summarize_wifi_rssi_pdr_corpus
 from .capture import CaptureService
 from .config import Settings
 from .importers import ImportService
+from .ota import OtaService
 from .plot_export import get_export_capabilities, render_figure, render_session_figures_zip
 from .store import Store, filter_node_pins, sanitize_map_pins
 
@@ -120,6 +121,7 @@ class Application:
         self.imports = ImportService(self.store)
         self.imports.recover_captures()
         self.capture = CaptureService(self.store)
+        self.ota = OtaService(self.capture, self.settings.data / "ota_key.txt")
         self.stopped = threading.Event()
         self._raw_session_cache = OrderedDict()
         self._raw_cache_lock = threading.Lock()
@@ -491,6 +493,17 @@ def make_handler(application):
                 if path == "/api/live/command" and self.command == "POST":
                     data = self.body_json()
                     return self.respond(app.capture.send_command(data.get("command")))
+                if path == "/api/ota/status" and self.command == "GET":
+                    return self.respond(app.ota.status())
+                if path == "/api/ota/release" and self.command == "POST":
+                    size = int(self.headers.get("Content-Length", 0))
+                    if not 0 < size <= 2_000_000:
+                        raise ValueError("Ukuran image firmware harus 1..2.000.000 byte.")
+                    image = self.rfile.read(size)
+                    return self.respond(app.ota.start(str(query.get("target") or ""), int(query.get("version") or 0), image), 202)
+                if path == "/api/ota/cancel" and self.command == "POST":
+                    self.body_json()
+                    return self.respond(app.ota.abort())
                 if path == "/api/repository/scan" and self.command == "POST":
                     self.body_json()
                     return self.respond(app.imports.scan(), 202)

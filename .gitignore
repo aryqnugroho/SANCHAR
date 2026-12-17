@@ -19,3 +19,4 @@ node_modules/
 /firmware/uav/raspi5_uav/logs/
 /dashboard/rust_accel/target/
 /dashboard/backend/app/_native/
+/firmware/common/ota/ota_key.h

@@ -670,6 +670,9 @@ QueueHandle_t sdQueue = nullptr;
 
 volatile bool sdReady = false;
 
+// Serializes SPI access between sd_writer task and OTA staging (ugv_ota.h).
+SemaphoreHandle_t sdBusMutex = xSemaphoreCreateMutex();
+
 volatile bool sdWriterTaskStarted = false;
 
 uint32_t sdQueueDropped = 0;
@@ -1188,7 +1191,15 @@ void sdWriterTask(void *parameter) {
         }
 
 
-        if (!writeSDRecord(record)) {
+        if (sdBusMutex != nullptr) {
+            xSemaphoreTake(sdBusMutex, portMAX_DELAY);
+        }
+        const bool recordWritten = writeSDRecord(record);
+        if (sdBusMutex != nullptr) {
+            xSemaphoreGive(sdBusMutex);
+        }
+
+        if (!recordWritten) {
 
             incrementSDWriteErrors();
 
@@ -5692,6 +5703,8 @@ void printBleStatusDiag() {
     );
 }
 
+#include "ugv_ota.h"
+
 void handleDiagCommand(const char* cmd) {
     if (cmd == nullptr || cmd[0] == '\0') {
         return;
@@ -5789,7 +5802,8 @@ void handleDiagCommand(const char* cmd) {
 
 // Poll USB Serial for non-blocking manual diagnostic commands.
 void pollUsbDiagCommand() {
-    static char cmdBuffer[48];
+    // Sized for OTA_PUT lines (about 1 KB); ordinary diagnostic commands are short.
+    static char cmdBuffer[UgvOta::LINE_BUFFER_BYTES];
     static size_t cmdLen = 0;
 
     while (Serial.available() > 0) {
@@ -5803,7 +5817,11 @@ void pollUsbDiagCommand() {
         }
         if (ch == '\n') {
             cmdBuffer[cmdLen] = '\0';
-            handleDiagCommand(cmdBuffer);
+            if (strncmp(cmdBuffer, "OTA_", 4) == 0) {
+                UgvOta::handleLine(cmdBuffer);  // USB only, never BLE
+            } else {
+                handleDiagCommand(cmdBuffer);
+            }
             cmdLen = 0;
             continue;
         }
@@ -5973,6 +5991,7 @@ void loop() {
     }
 
     pollUsbDiagCommand();
+    UgvOta::tick();
     pollBleDiagCommand();
 
     runSiKForwarder();

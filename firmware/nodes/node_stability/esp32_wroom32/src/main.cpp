@@ -6,6 +6,11 @@
 #include <stdio.h>
 #include <string.h>
 #include "gnss_nmea.h"
+// Framework libs used by sanchar_ota.h; listed here so PlatformIO LDF links them.
+#include <HTTPClient.h>
+#include <Preferences.h>
+#include <Update.h>
+#include "sanchar_ota.h"
 
 // =====================================================
 // NODE 2 - SOIL STABILITY
@@ -28,6 +33,11 @@ namespace Config {
 
     constexpr uint16_t LOCAL_UDP_PORT = 4211;
     constexpr uint16_t UGV_UDP_PORT = 5005;
+    constexpr uint16_t UGV_OTA_PORT = 8080;
+
+    // OTA release number. Bump on EVERY firmware release; an OTA image
+    // is accepted only if its version is greater than this value.
+    constexpr uint32_t FW_VERSION = 1;
 
     constexpr uint32_t SEND_INTERVAL_MS = 1000;
     constexpr uint32_t WIFI_RECONNECT_INTERVAL_MS = 5000;
@@ -573,6 +583,93 @@ void sendTelemetry() {
 
 
 // =====================================================
+// 6b. OTA FIRMWARE UPDATE (UGV-triggered, HTTP pull)
+// =====================================================
+// UGV sends "OTA_CMD {json}" to this node's UDP port. The node verifies the
+// HMAC manifest, downloads the signed image from the UGV and reboots into it.
+// Compiled out when firmware/common/ota/ota_key.h is missing.
+// See OTA_PLAN.md and the dashboard Referensi tab.
+
+void otaReport(const char* state, const char* detail) {
+#if SANCHAR_OTA_ENABLED
+    SanchOta::reportStatus("192.168.11.1", Config::UGV_OTA_PORT, Config::NODE_ID, state, detail);
+#else
+    (void)state;
+    (void)detail;
+#endif
+}
+
+void pollOtaCommand() {
+#if SANCHAR_OTA_ENABLED
+    if (!udpReady || udp.parsePacket() <= 0) {
+        return;
+    }
+    char buffer[384];
+    const int bytesRead = udp.read(buffer, sizeof(buffer) - 1);
+    if (bytesRead <= 8) {
+        return;
+    }
+    buffer[bytesRead] = '\0';
+    if (strncmp(buffer, "OTA_CMD ", 8) != 0) {
+        return;
+    }
+    if (udp.remoteIP() != Config::UGV_IP) {
+        Serial.println("[OTA] Rejected: sender is not the UGV");
+        return;
+    }
+
+    JsonDocument doc;
+    if (deserializeJson(doc, buffer + 8) != DeserializationError::Ok) {
+        otaReport("reject", "bad_json");
+        return;
+    }
+    const char* target = doc["t"] | "";
+    const uint32_t version = doc["v"] | 0U;
+    const uint32_t size = doc["s"] | 0U;
+    const char* sha256Hex = doc["h"] | "";
+    const char* macHex = doc["m"] | "";
+
+    char expectedTarget[8];
+    snprintf(expectedTarget, sizeof(expectedTarget), "node%u", Config::NODE_ID);
+
+    const char* rejection = nullptr;
+    if (strcmp(target, expectedTarget) != 0) {
+        rejection = "wrong_target";
+    } else if (version <= Config::FW_VERSION) {
+        rejection = "not_newer";
+    } else if (size == 0U || strlen(sha256Hex) != 64U || strlen(macHex) != 64U) {
+        rejection = "bad_manifest";
+    } else if (!SanchOta::verifyManifest(target, version, size, sha256Hex, macHex)) {
+        rejection = "bad_signature";
+    }
+    if (rejection != nullptr) {
+        Serial.printf("[OTA] Rejected: %s\n", rejection);
+        otaReport("reject", rejection);
+        return;
+    }
+
+    Serial.printf("[OTA] Accepted v%lu (%lu bytes), downloading\n",
+                  static_cast<unsigned long>(version), static_cast<unsigned long>(size));
+    otaReport("start", "download");
+
+    char url[96];
+    snprintf(url, sizeof(url), "http://192.168.11.1:%u/ota/%s.bin", Config::UGV_OTA_PORT, expectedTarget);
+    char error[32];
+    if (!SanchOta::pullFirmware(url, size, sha256Hex, error, sizeof(error))) {
+        Serial.printf("[OTA] FAILED: %s (old firmware kept)\n", error);
+        otaReport("fail", error);
+        return;
+    }
+    SanchOta::markPending();
+    Serial.println("[OTA] Image written and verified. Rebooting.");
+    otaReport("ok", "rebooting");
+    delay(300);
+    ESP.restart();
+#endif
+}
+
+
+// =====================================================
 // 7. SETUP
 // =====================================================
 
@@ -587,10 +684,13 @@ void setup() {
     Serial.println("Firmware version: NODE-FW-0.3-GNSS");
     Serial.println("========================================");
 
+    SanchOta::bootCheck();
     generateBootId();
 
     Serial.printf("[BOOT] Boot ID: %s\n", bootId);
     Serial.printf("[BOOT] Node ID: %u\n", Config::NODE_ID);
+    Serial.printf("[BOOT] OTA fw_version=%lu enabled=%d\n",
+                  static_cast<unsigned long>(Config::FW_VERSION), SANCHAR_OTA_ENABLED);
 
     setupGnss();
     beginWiFi();
@@ -606,6 +706,8 @@ void loop() {
     pollGnss();
     pollUsbDiagCommand();
     handleWiFiState();
+    pollOtaCommand();
+    SanchOta::tick(WiFi.status() == WL_CONNECTED && sequence >= 5);
 
     const uint32_t nowMs = millis();
 

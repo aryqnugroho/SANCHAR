@@ -208,6 +208,7 @@ class CaptureService:
         self._active_connection = None
         self.worker_error = None
         self.serial_factory, self.port_provider = serial_factory, port_provider
+        self.line_listeners = []  # callables(text) fed with every decoded serial line (used by OTA)
         self.ble_factory, self.ble_scanner = ble_factory, ble_scanner
         last = next((s for s in store.sessions() if s["mode"] == "live"), None)
         if last:
@@ -267,6 +268,20 @@ class CaptureService:
         except (OSError, ValueError) as error:
             raise ValueError(f"Gagal mengirim perintah ke perangkat: {error}") from error
         return {"ok": True, "command": cmd, "transport": transport, "port": port}
+
+    def send_line(self, line):
+        """Write one raw ASCII line to the live UGV. Restricted to OTA_ commands."""
+        text = str(line)
+        if not text.startswith("OTA_") or "\n" in text or not text.isascii():
+            raise ValueError("send_line hanya untuk perintah OTA_ ASCII satu baris.")
+        with self.lock:
+            if not (self.thread and self.thread.is_alive()) or self._active_connection is None:
+                raise ValueError("Tidak ada koneksi live UGV aktif (USB).")
+            conn = self._active_connection
+        try:
+            conn.write((text + "\n").encode("ascii"))
+        except (OSError, ValueError) as error:
+            raise ValueError(f"Gagal mengirim ke UGV: {error}") from error
 
     def set_status(self, state, message=None, **extra):
         # The UART reader must never wait for a database transaction.
@@ -466,6 +481,11 @@ class CaptureService:
                 line, _, remainder = buffer.partition(b"\n")
                 buffer = bytearray(remainder)
                 text = line.rstrip(b"\r").decode("utf-8", errors="replace")
+                for listener in self.line_listeners:
+                    try:
+                        listener(text)
+                    except Exception:
+                        pass  # a listener must never break capture
                 now, timestamp = time.monotonic(), local_timestamp()
                 try:
                     record = parse_serial(text)
