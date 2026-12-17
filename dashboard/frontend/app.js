@@ -74,7 +74,7 @@ function sessionBadge(session) { return badge(stateLabels[session.status] || ses
 const views = [
   ['Pantau',[['overview','Ringkasan'],['connectivity','Konektivitas & Zona'],['qos','Kualitas Jaringan'],['telemetry','Telemetry Node'],['latest','Latest-State Buffer']]],
   ['Sesi',[['sessions','Riwayat Pengujian'],['compare','Bandingkan Sesi']]],
-  ['Inspeksi',[['events','Events & Storage'],['data','Data Explorer'],['ota','Update Firmware (OTA)']]],
+  ['Inspeksi',[['events','Events & Storage'],['data','Data Explorer'],['ota','Update firmware (OTA)']]],
   ['Referensi',[['methodology','Referensi & Glosarium']]],
 ];
 const PRIMARY_NAV = [
@@ -965,60 +965,43 @@ function loadMethodologyDocs() {
   return methodologyDocsPromise;
 }
 function methodologyView() {
+  const desc='Istilah, rumus, perintah, wiring, dan prosedur SANCHAR. Tekan / untuk mencari.';
   if (!methodologyChapters) {
-    const desc='Glosarium lengkap istilah teknis, rumus QoS, AT command SiK 433 MHz, daemon Raspberry Pi 5, BLE nirkabel, wiring & troubleshooting SANCHAR.';
     if (methodologyDocsError) {
-      return heading('Referensi & Glosarium',desc,exportActions())+notice('Dokumentasi gagal dimuat: '+esc(methodologyDocsError),'error');
+      return heading('Referensi & glosarium',desc,exportActions())+notice('Dokumentasi gagal dimuat: '+esc(methodologyDocsError),'error');
     }
     loadMethodologyDocs();
-    return heading('Referensi & Glosarium',desc,exportActions())+'<div class="card card-inner" role="status">Memuat bab referensi teknis…</div>';
+    return heading('Referensi & glosarium',desc,exportActions())+'<div class="card card-inner" role="status">Memuat referensi…</div>';
   }
   const q=S.docSearch.trim().toLowerCase();
   const chapters=methodologyChapters;
-
   const filtered=q?chapters.filter(c=>(c.title+' '+c.tag+' '+c.keywords+' '+c.body).toLowerCase().includes(q)):chapters;
   if (filtered.length && !filtered.some(c => c.id === S.activeDocId)) {
     S.activeDocId = filtered[0].id;
   }
-  const activeIdx = Math.max(0, filtered.findIndex(c => c.id === S.activeDocId));
-  const initPct = filtered.length ? Math.round(((activeIdx + 1) / filtered.length) * 100) : 0;
-  return heading('Referensi & Glosarium','Glosarium lengkap istilah teknis, rumus QoS, AT command SiK 433 MHz, daemon Raspberry Pi 5, BLE nirkabel, wiring & troubleshooting SANCHAR.',exportActions())
-    +`<section class="docs-hero">
-      <div class="docs-hero-meta">
-        <span class="badge teal"><span class="dot"></span>Node 1–3 · UGV BLE · Raspi 5 UAV</span>
-        <span class="badge gray">SiK 433 MHz · NetID 80 · S10=20 / S15=131</span>
-        <span class="badge gray">${q ? `Menampilkan ${filtered.length} dari ${chapters.length} Bab` : `${chapters.length} Bab Referensi Teknis`}</span>
-      </div>
-      <div class="docs-search-wrap">
-        ${icon('search')}
-        <input id="docs-search" type="search" placeholder="Cari istilah, SSH Raspi, MAVLink, BLE NUS, wiring GPIO, atau troubleshooting (mis. ATI7, ttyAMA0, POWERED_OFF)…" value="${esc(S.docSearch)}" aria-label="Cari di dokumentasi referensi">
-      </div>
-    </section>
-    <div class="docs-layout">
-      <aside class="docs-toc" aria-label="Daftar isi dokumentasi">
-        <div class="docs-toc-head">
-          <div class="docs-toc-label">Daftar Topik (${filtered.length})</div>
-          <span class="docs-toc-progress-pct" id="docs-progress-pct">${initPct}%</span>
+  return heading('Referensi & glosarium',desc,exportActions())
+    +`<div class="docs-layout">
+      <aside class="docs-toc" aria-label="Daftar isi referensi">
+        <div class="docs-search-wrap">
+          ${icon('search')}
+          <input id="docs-search" type="search" placeholder="Cari istilah atau perintah" value="${esc(S.docSearch)}" aria-label="Cari di referensi">
         </div>
-        <div class="docs-progress-track" aria-hidden="true"><div class="docs-progress-fill" id="docs-progress-fill" style="width:${initPct}%"></div></div>
+        <div class="docs-toc-label">${q ? `${filtered.length} dari ${chapters.length} bab cocok` : `${chapters.length} bab`}</div>
         <nav class="docs-toc-list">
-          ${filtered.map((c, idx)=>{
+          ${filtered.map(c=>{
             const isAct = c.id === S.activeDocId;
-            const numStr = String(idx + 1).padStart(2, '0');
-            return `<button type="button" class="docs-toc-btn ${isAct?'is-active':''}" data-doc-jump="${c.id}" ${isAct?'aria-current="true"':''}><span class="docs-toc-num">${numStr}</span><span class="docs-toc-title">${esc(c.title)}</span><span class="docs-toc-dot" aria-hidden="true"></span></button>`;
+            return `<button type="button" class="docs-toc-btn ${isAct?'is-active':''}" data-doc-jump="${c.id}" ${isAct?'aria-current="true"':''}>${esc(c.tag)}</button>`;
           }).join('')}
         </nav>
-        <div class="docs-toc-note">Selaras dengan firmware ESP32-S3 UGV, ESP32 DevKit V1 UAV-01, dan seluruh metrik dashboard SANCHAR.</div>
       </aside>
       <div class="docs-main">
-        ${filtered.length?filtered.map((c, idx)=>{
+        ${filtered.length?filtered.map(c=>{
           const isAct = c.id === S.activeDocId;
-          const numStr = String(idx + 1).padStart(2, '0');
           return `<article id="${c.id}" class="card docs-chapter ${isAct?'is-active':''}">
-          <div class="docs-chapter-head"><span class="docs-chapter-num">Bab ${numStr}</span><span class="docs-chapter-tag">${esc(c.tag)}</span><h2>${esc(c.title)}</h2></div>
+          <h2>${esc(c.title)}</h2>
           ${c.body}
         </article>`;
-        }).join(''):`<section class="card">${empty('Topik dokumentasi tidak ditemukan',`Tidak ada topik yang cocok dengan "${esc(S.docSearch)}".`,'search',button('Tampilkan semua topik','clear-docs-search','refresh','small'))}</section>`}
+        }).join(''):`<section class="card">${empty('Tidak ada bab yang cocok',`Tidak ada bab yang memuat "${esc(S.docSearch)}".`,'search',button('Tampilkan semua bab','clear-docs-search','refresh','small'))}</section>`}
       </div>
     </div>`;
 }
@@ -1027,13 +1010,11 @@ function applyActiveDocHighlight(activeId, chapters) {
   if (!activeId) return;
   S.activeDocId = activeId;
   const tocButtons = [...document.querySelectorAll('.docs-toc-btn[data-doc-jump]')];
-  let activeIndex = 0;
-  tocButtons.forEach((btn, i) => {
+  tocButtons.forEach(btn => {
     const match = btn.dataset.docJump === activeId;
     btn.classList.toggle('is-active', match);
     if (match) {
       btn.setAttribute('aria-current', 'true');
-      activeIndex = i;
       const list = btn.closest('.docs-toc-list');
       if (list) {
         const br = btn.getBoundingClientRect(), lr = list.getBoundingClientRect();
@@ -1046,10 +1027,6 @@ function applyActiveDocHighlight(activeId, chapters) {
     }
   });
   chapters.forEach(art => art.classList.toggle('is-active', art.id === activeId));
-  const pct = chapters.length ? Math.round(((activeIndex + 1) / chapters.length) * 100) : 0;
-  const fill = $('#docs-progress-fill'), pctEl = $('#docs-progress-pct');
-  if (fill) fill.style.width = `${pct}%`;
-  if (pctEl) pctEl.textContent = `${pct}%`;
 }
 function syncDocsScrollSpy() {
   if (S.view !== 'methodology') return;
