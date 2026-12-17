@@ -15,3 +15,4 @@ Append-only handoff log. Every agent (Claude, Codex, Antigravity) must read the 
 - **Checks run:** `pio run` OK for UGV and node_shm/stability/victim (node image ~1.23 MB of 1.97 MB slot; UGV 1.72 MB); `python -m unittest discover -s dashboard/backend/tests` 69 tests OK (5 new in `test_ota.py` with a fake UGV); `npm run check` OK; `impeccable detect` returned `[]`; in-process smoke test of `/api/ota/status` and `/release`.
 - **NOT verified:** anything on real hardware (SD staging, HTTP stream to a node, rollback). Browser QA scripts (`sanchar_qa.mjs`) not rerun; a 12th nav entry (`ota`) was added, so update any nav-count assertion there if it fails.
 - **Next:** bench-test on hardware per checklist in `OTA_PLAN.md`; then Phase 2 (SiK).
+- **Note for all agents:** on Windows, Python `read_text/write_text` silently converts LF files to CRLF. Use `read_bytes/write_bytes` when scripting edits (this caused a whole-file diff that was fixed in the next commit).
