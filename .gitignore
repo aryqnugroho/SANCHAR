@@ -21,3 +21,4 @@ node_modules/
 /dashboard/backend/app/_native/
 /firmware/common/ota/ota_key.h
 /portfolio-film/
+/video/
