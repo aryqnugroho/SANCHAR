@@ -20,3 +20,4 @@ node_modules/
 /dashboard/rust_accel/target/
 /dashboard/backend/app/_native/
 /firmware/common/ota/ota_key.h
+/portfolio-film/
