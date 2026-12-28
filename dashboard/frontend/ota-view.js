@@ -12,7 +12,7 @@ const PHASES = {
 // Backend phases in order; "starting" is reported as the first step.
 const STEPS = [
   ['arming', 'UGV masuk mode OTA'],
-  ['staging', 'File dikirim ke MicroSD UGV'],
+  ['staging', 'File dikirim ke memori OTA UGV (LittleFS)'],
   ['node_update', 'Node mengunduh dan memasang'],
   ['done', 'Node reboot ke firmware baru'],
 ];
@@ -130,7 +130,6 @@ export function otaViewHtml(h, liveActive) {
       <ul class="ota-checks" aria-label="Dicek otomatis">${checks}</ul>
       <h3 class="ota-aside-title">Periksa sendiri</h3>
       <ul class="ota-manual">
-        <li>MicroSD terpasang di UGV.</li>
         <li>Node menyala dan tersambung ke <code>UGV_CLUSTER_01</code>.</li>
         <li><code>FW_VERSION</code> di kode node sudah dinaikkan sebelum build.</li>
         <li>File dari <code>.pio/build/&lt;env&gt;/firmware.bin</code>, bukan <code>bootloader.bin</code>.</li>

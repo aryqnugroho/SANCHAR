@@ -22,14 +22,14 @@ Update firmware of Node 1/2/3, UGV, and UAV-01 without physical USB access, over
 - Transport-agnostic frames: `OTA_BEGIN{target,version,size,sha256}`, `OTA_CHUNK{offset,len,crc32,data}`, `OTA_ACK/NACK{next_offset}`, `OTA_END`, `OTA_ABORT`.
 - Security: HMAC-SHA256 of the image header + full-image SHA-256; reject wrong target, downgrade, oversize. Key never committed (NVS / untracked header).
 - Safety: OTA only after explicit arm command (`OTA_ARM` over USB), never in normal telemetry. Non-blocking state machine (no `delay()`). OTA window is marked in telemetry/QoS logs so PDR is not polluted.
-- UGV stages images on MicroSD, verifies SHA-256, then nodes pull over HTTP from `192.168.11.1` and write with `Update.h`.
+- UGV stages images on internal flash via LittleFS (default `spiffs` partition in `default_16MB.csv`, 3.375 MiB, single-slot auto-cleanup + `/ota/staging.tmp` atomic rename), verifies SHA-256, then nodes pull over HTTP from `192.168.11.1` and write with `Update.h`. MicroSD is no longer required for OTA (`FULL_LOG` telemetry stays on MicroSD).
 
 ## Phases and checklist
 - [x] Plan approved, handoff docs created (`OTA_PLAN.md`, `AGENT_LOG.md`)
 - [x] Phase 1 code complete 2026-12-17, **hardware validation pending** (builds and unit tests pass only):
   - [x] Shared node module `firmware/common/ota/sanchar_ota.h` (HMAC, SHA-256, HTTP pull, software rollback)
   - [x] Node 1/2/3: `pollOtaCommand()`, `Config::FW_VERSION`, `min_spiffs.csv`
-  - [x] UGV: `include/ugv_ota.h` (USB `OTA_*` commands, SD staging, HTTP :8080, UDP relay), SD bus mutex
+  - [x] UGV: `include/ugv_ota.h` (USB `OTA_*` commands, LittleFS staging with single-slot cleanup and atomic rename, HTTP :8080, UDP relay); migrated from MicroSD/SD mutex on 2026-12-28
   - [x] Dashboard: `backend/app/ota.py`, `/api/ota/*`, tab "Update FW" (`frontend/ota-view.js`), Referensi chapter `doc-ota`, `scripts/ota_keygen.py`; UI rework 2026-12-17: step-by-step progress with `failed_phase`, pre-send checklist
   - [ ] Bench test: normal update of one node
   - [ ] Bench test: corrupted image rejected, old firmware kept
@@ -46,4 +46,4 @@ Update firmware of Node 1/2/3, UGV, and UAV-01 without physical USB access, over
 
 ## Open questions
 - Resolved 2026-12-17: HMAC key in untracked `ota_key.h` / `dashboard/data/ota_key.txt`, provisioned at first USB flash (`ota_keygen.py`). No physical jumper in Phase 1 (arm window + signature instead).
-- Known limits: UGV logging and SiK are starved while the node downloads (SD mutex held, HTTP blocking); firmware version is not in telemetry; a crash before `bootCheck()` cannot be rolled back.
+- Known limits: UGV loop and SiK are delayed while a node downloads (HTTP blocking); SD bus mutex starvation is eliminated after moving OTA staging to LittleFS; firmware version is not in telemetry; a crash before `bootCheck()` cannot be rolled back.

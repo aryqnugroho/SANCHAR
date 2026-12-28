@@ -1,7 +1,7 @@
 """Phase 1 OTA courier: dashboard -> UGV (USB) -> node (Wi-Fi).
 
 The dashboard signs a release manifest ("<target>|<version>|<size>|<sha256>")
-with the shared HMAC key and streams the image to the UGV SD card over the
+with the shared HMAC key and streams the image to UGV internal flash (LittleFS) over the
 live USB connection (stop-and-wait, per-chunk CRC32). The UGV then tells the
 node to pull it. Protocol lines are documented in firmware/ugv/esp32s3_ugv/
 include/ugv_ota.h and in the dashboard Referensi tab.
@@ -142,10 +142,10 @@ class OtaService:
                 raise OtaError("UGV tidak merespons. Pastikan live capture tersambung ke UGV dan firmware UGV berisi OTA.")
             self._log("UGV armed")
 
-            self._set(phase="staging", message="Mengirim file ke MicroSD UGV.")
+            self._set(phase="staging", message="Mengirim file ke memori OTA UGV (LittleFS).")
             self._send(f"OTA_PUT_BEGIN {target} {len(image)}")
             if not self._expect(r"PUT_READY"):
-                raise OtaError("UGV tidak siap menerima image (cek MicroSD).")
+                raise OtaError("UGV tidak siap menerima image (periksa LittleFS UGV).")
             offset = 0
             retries = 0
             while offset < len(image):
@@ -175,7 +175,7 @@ class OtaService:
             if not staged:
                 raise OtaError("UGV tidak mengonfirmasi hasil staging.")
             if int(staged.group(1)) != len(image) or staged.group(2) != sha:
-                raise OtaError("SHA-256 di SD UGV berbeda dengan file asli. Staging rusak.")
+                raise OtaError("SHA-256 di memori OTA UGV berbeda dengan file asli. Staging rusak.")
             self._log("Staging terverifikasi (SHA-256 cocok)")
 
             mac = sign_manifest(key, target, version, len(image), sha)

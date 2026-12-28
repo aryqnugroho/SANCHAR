@@ -1,23 +1,21 @@
 // UGV side of Phase 1 OTA: courier between the dashboard (USB) and the nodes (Wi-Fi).
 //
-//   dashboard --USB lines--> UGV SD card (/ota/nodeN.bin) --HTTP :8080--> node pulls
+//   dashboard --USB lines--> UGV LittleFS (/ota/staging.tmp -> /ota/nodeN.bin) --HTTP :8080--> node pulls
 //   UGV --UDP "OTA_CMD {json}"--> node (starts the pull)
 //
 // The UGV never holds the signing key: it only relays the signed manifest;
 // every node verifies the HMAC itself. Included once from main.cpp, after
-// computeCrc32() and the SD globals are defined. All commands arrive on the
-// USB serial only (never BLE). Text replies are "[OTA] ..." lines, which the
-// dashboard backend parses (dashboard/backend/app/ota.py).
+// computeCrc32() is defined. All commands arrive on the USB serial only
+// (never BLE). Text replies are "[OTA] ..." lines, which the dashboard backend
+// parses (dashboard/backend/app/ota.py).
 #pragma once
 
-#include <SD.h>
+#include <LittleFS.h>
 #include <WebServer.h>
 #include <WiFiUdp.h>
 #include <mbedtls/base64.h>
 #include <mbedtls/sha256.h>
 
-extern volatile bool sdReady;
-extern SemaphoreHandle_t sdBusMutex;
 uint32_t computeCrc32(const uint8_t* data, size_t length);
 
 namespace UgvOta {
@@ -28,6 +26,10 @@ constexpr uint32_t ARM_MAX_MIN = 60;
 constexpr uint32_t MAX_IMAGE_BYTES = 1900000;  // node app slot is 0x1E0000 (1,966,080)
 constexpr size_t MAX_CHUNK_BYTES = 768;
 constexpr size_t LINE_BUFFER_BYTES = 1400;     // OTA_PUT line: ~1024 base64 + header
+constexpr size_t FS_HEADROOM_BYTES = 65536;    // 64 KiB reserve for LittleFS CoW metadata
+constexpr uint32_t FLUSH_EVERY_CHUNKS = 32;    // ~24 KiB per metadata flush to limit flash wear
+constexpr const char* STAGING_DIR = "/ota";
+constexpr const char* STAGING_TMP_PATH = "/ota/staging.tmp";
 
 struct NodeTarget {
     uint8_t id;
@@ -38,6 +40,7 @@ struct NodeTarget {
 constexpr NodeTarget TARGETS[] = {{1, "node1", 11, 4210}, {2, "node2", 12, 4211}, {3, "node3", 13, 4212}};
 
 struct State {
+    bool fsReady = false;
     bool armed = false;
     uint32_t armUntilMs = 0;
     bool serverStarted = false;
@@ -76,31 +79,83 @@ inline int findTarget(const char* name) {
     return -1;
 }
 
-// Hold the SD bus so the sd_writer task cannot interleave SPI transactions.
-struct SdLock {
-    bool held = false;
-    SdLock() { held = sdBusMutex != nullptr && xSemaphoreTake(sdBusMutex, pdMS_TO_TICKS(2000)) == pdTRUE; }
-    ~SdLock() {
-        if (held) {
-            xSemaphoreGive(sdBusMutex);
+// Remove any prior OTA image so the 3.375 MiB partition always has room for one release.
+inline void clearStagedFiles() {
+    if (LittleFS.exists(STAGING_TMP_PATH)) {
+        LittleFS.remove(STAGING_TMP_PATH);
+    }
+    for (size_t i = 0; i < sizeof(TARGETS) / sizeof(TARGETS[0]); i++) {
+        const String path = imagePath(static_cast<int>(i));
+        if (LittleFS.exists(path.c_str())) {
+            LittleFS.remove(path.c_str());
         }
     }
-};
+}
 
-inline void closePut() {
+// Mounts only the "spiffs" partition (default_16MB.csv). Formats it if blank/corrupt;
+// app0, app1, otadata, and nvs are isolated by esp_partition.
+inline bool begin() {
+    State& s = st();
+    s.fsReady = LittleFS.begin(true);
+    if (!s.fsReady) {
+        Serial.println("[OTA] LittleFS mount failed");
+        return false;
+    }
+    if (!LittleFS.exists(STAGING_DIR)) {
+        LittleFS.mkdir(STAGING_DIR);
+    }
+    if (LittleFS.exists(STAGING_TMP_PATH)) {
+        LittleFS.remove(STAGING_TMP_PATH);
+    }
+    Serial.printf("[OTA] LittleFS ready total=%lu used=%lu\n",
+                  static_cast<unsigned long>(LittleFS.totalBytes()),
+                  static_cast<unsigned long>(LittleFS.usedBytes()));
+    return true;
+}
+
+inline void hashFileSha256(File& file, char hex[65]) {
+    mbedtls_sha256_context sha;
+    mbedtls_sha256_init(&sha);
+    mbedtls_sha256_starts(&sha, 0);
+    uint8_t buffer[1024];
+    while (file.available()) {
+        const int got = file.read(buffer, sizeof(buffer));
+        if (got <= 0) {
+            break;
+        }
+        mbedtls_sha256_update(&sha, buffer, got);
+        yield();
+    }
+    uint8_t digest[32];
+    mbedtls_sha256_finish(&sha, digest);
+    mbedtls_sha256_free(&sha);
+    for (int i = 0; i < 32; i++) {
+        snprintf(hex + 2 * i, 3, "%02x", digest[i]);
+    }
+}
+
+inline void closePut(bool removeTmp = false) {
     State& s = st();
     if (s.putFile) {
-        SdLock lock;
         s.putFile.close();
     }
     s.putTarget = -1;
+    s.putSize = 0;
+    s.putOffset = 0;
+    s.chunksSinceFlush = 0;
+    if (removeTmp && s.fsReady && LittleFS.exists(STAGING_TMP_PATH)) {
+        LittleFS.remove(STAGING_TMP_PATH);
+    }
 }
 
 // ---- HTTP handlers (run inside server().handleClient()) ----------------------
 
 inline void handleImage(int target) {
-    SdLock lock;
-    File file = SD.open(imagePath(target).c_str(), FILE_READ);
+    if (!st().fsReady) {
+        server().send(503, "text/plain", "fs_not_ready");
+        return;
+    }
+    File file = LittleFS.open(imagePath(target).c_str(), FILE_READ);
     if (!file) {
         server().send(404, "text/plain", "no_image");
         return;
@@ -145,7 +200,7 @@ inline void disarm(const char* why) {
         server().close();
     }
     s.armed = false;
-    closePut();
+    closePut(true);
     Serial.printf("[OTA] DISARMED reason=%s\n", why);
 }
 
@@ -169,23 +224,30 @@ inline void cmdPutBegin(char* args) {
     char* sizeText = strtok(nullptr, " ");
     const int target = name ? findTarget(name) : -1;
     const unsigned long size = sizeText ? strtoul(sizeText, nullptr, 10) : 0;
-    if (!sdReady) {
-        Serial.println("[OTA] ERR sd_not_ready");
+    if (!s.fsReady && !begin()) {
+        Serial.println("[OTA] ERR fs_not_ready");
         return;
     }
     if (target < 0 || size == 0 || size > MAX_IMAGE_BYTES) {
         Serial.println("[OTA] ERR bad_target_or_size");
         return;
     }
-    closePut();
-    SdLock lock;
-    if (!SD.exists("/ota")) {
-        SD.mkdir("/ota");
+    closePut(true);
+    clearStagedFiles();
+    if (!LittleFS.exists(STAGING_DIR) && !LittleFS.mkdir(STAGING_DIR)) {
+        Serial.println("[OTA] ERR fs_open");
+        return;
     }
-    SD.remove(imagePath(target).c_str());
-    s.putFile = SD.open(imagePath(target).c_str(), FILE_WRITE);
+    const size_t total = LittleFS.totalBytes();
+    const size_t used = LittleFS.usedBytes();
+    const size_t freeBytes = total > used ? total - used : 0;
+    if (freeBytes < static_cast<size_t>(size) + FS_HEADROOM_BYTES) {
+        Serial.println("[OTA] ERR fs_no_space");
+        return;
+    }
+    s.putFile = LittleFS.open(STAGING_TMP_PATH, FILE_WRITE);
     if (!s.putFile) {
-        Serial.println("[OTA] ERR sd_open");
+        Serial.println("[OTA] ERR fs_open");
         return;
     }
     s.putTarget = target;
@@ -221,17 +283,14 @@ inline void cmdPut(char* args) {
         Serial.printf("[OTA] NACK %lu\n", static_cast<unsigned long>(s.putOffset));
         return;
     }
-    {
-        SdLock lock;
-        if (s.putFile.write(raw, rawLen) != rawLen) {
-            Serial.println("[OTA] ERR sd_write");
-            closePut();
-            return;
-        }
-        if (++s.chunksSinceFlush >= 16) {
-            s.putFile.flush();
-            s.chunksSinceFlush = 0;
-        }
+    if (s.putFile.write(raw, rawLen) != rawLen) {
+        Serial.println("[OTA] ERR fs_write");
+        closePut(true);
+        return;
+    }
+    if (++s.chunksSinceFlush >= FLUSH_EVERY_CHUNKS) {
+        s.putFile.flush();
+        s.chunksSinceFlush = 0;
     }
     s.putOffset += rawLen;
     Serial.printf("[OTA] ACK %lu\n", static_cast<unsigned long>(s.putOffset));
@@ -241,38 +300,35 @@ inline void cmdPutEnd() {
     State& s = st();
     if (s.putTarget < 0 || s.putOffset != s.putSize) {
         Serial.println("[OTA] ERR incomplete");
-        closePut();
+        closePut(true);
         return;
     }
     const int target = s.putTarget;
-    closePut();
-    SdLock lock;
-    File file = SD.open(imagePath(target).c_str(), FILE_READ);
-    if (!file || file.size() != s.putSize) {
+    const uint32_t expectedSize = s.putSize;
+    closePut(false);
+    File file = LittleFS.open(STAGING_TMP_PATH, FILE_READ);
+    if (!file || file.size() != expectedSize) {
+        if (file) {
+            file.close();
+        }
+        LittleFS.remove(STAGING_TMP_PATH);
         Serial.println("[OTA] ERR reread_size");
         return;
     }
-    mbedtls_sha256_context sha;
-    mbedtls_sha256_init(&sha);
-    mbedtls_sha256_starts(&sha, 0);
-    uint8_t buffer[512];
-    while (file.available()) {
-        const int got = file.read(buffer, sizeof(buffer));
-        if (got <= 0) {
-            break;
-        }
-        mbedtls_sha256_update(&sha, buffer, got);
-    }
-    file.close();
-    uint8_t digest[32];
-    mbedtls_sha256_finish(&sha, digest);
-    mbedtls_sha256_free(&sha);
     char hex[65];
-    for (int i = 0; i < 32; i++) {
-        snprintf(hex + 2 * i, 3, "%02x", digest[i]);
+    hashFileSha256(file, hex);
+    file.close();
+    const String finalPath = imagePath(target);
+    if (LittleFS.exists(finalPath.c_str())) {
+        LittleFS.remove(finalPath.c_str());
+    }
+    if (!LittleFS.rename(STAGING_TMP_PATH, finalPath.c_str())) {
+        LittleFS.remove(STAGING_TMP_PATH);
+        Serial.println("[OTA] ERR fs_rename");
+        return;
     }
     Serial.printf("[OTA] STAGED target=%s size=%lu sha256=%s\n", TARGETS[target].name,
-                  static_cast<unsigned long>(s.putSize), hex);
+                  static_cast<unsigned long>(expectedSize), hex);
 }
 
 // OTA_SEND <nodeN> <version> <mac64hex>: relay the signed manifest to the node.
@@ -290,32 +346,19 @@ inline void cmdSend(char* args) {
         Serial.println("[OTA] ERR bad_send_args");
         return;
     }
-    SdLock lock;
-    File file = SD.open(imagePath(target).c_str(), FILE_READ);
+    if (!s.fsReady) {
+        Serial.println("[OTA] ERR fs_not_ready");
+        return;
+    }
+    File file = LittleFS.open(imagePath(target).c_str(), FILE_READ);
     if (!file) {
         Serial.println("[OTA] ERR not_staged");
         return;
     }
     const uint32_t size = file.size();
-    mbedtls_sha256_context sha;
-    mbedtls_sha256_init(&sha);
-    mbedtls_sha256_starts(&sha, 0);
-    uint8_t buffer[512];
-    while (file.available()) {
-        const int got = file.read(buffer, sizeof(buffer));
-        if (got <= 0) {
-            break;
-        }
-        mbedtls_sha256_update(&sha, buffer, got);
-    }
-    file.close();
-    uint8_t digest[32];
-    mbedtls_sha256_finish(&sha, digest);
-    mbedtls_sha256_free(&sha);
     char hex[65];
-    for (int i = 0; i < 32; i++) {
-        snprintf(hex + 2 * i, 3, "%02x", digest[i]);
-    }
+    hashFileSha256(file, hex);
+    file.close();
     char payload[300];
     const int n = snprintf(payload, sizeof(payload), "OTA_CMD {\"t\":\"%s\",\"v\":%lu,\"s\":%lu,\"h\":\"%s\",\"m\":\"%s\"}",
                            TARGETS[target].name, strtoul(versionText, nullptr, 10), static_cast<unsigned long>(size),
@@ -331,9 +374,15 @@ inline void cmdSend(char* args) {
 
 inline void cmdStatus() {
     const State& s = st();
-    Serial.printf("[OTA] STATUS armed=%d sd=%d put_target=%d put_offset=%lu node_state=%s node_detail=%s\n",
-                  s.armed ? 1 : 0, sdReady ? 1 : 0, s.putTarget, static_cast<unsigned long>(s.putOffset),
-                  s.lastNodeState, s.lastNodeDetail);
+    size_t freeBytes = 0;
+    if (s.fsReady) {
+        const size_t total = LittleFS.totalBytes();
+        const size_t used = LittleFS.usedBytes();
+        freeBytes = total > used ? total - used : 0;
+    }
+    Serial.printf("[OTA] STATUS armed=%d fs=%d fs_free=%lu put_target=%d put_offset=%lu node_state=%s node_detail=%s\n",
+                  s.armed ? 1 : 0, s.fsReady ? 1 : 0, static_cast<unsigned long>(freeBytes), s.putTarget,
+                  static_cast<unsigned long>(s.putOffset), s.lastNodeState, s.lastNodeDetail);
 }
 
 // Entry point for every USB line starting with "OTA_". `line` is modified.

@@ -670,9 +670,6 @@ QueueHandle_t sdQueue = nullptr;
 
 volatile bool sdReady = false;
 
-// Serializes SPI access between sd_writer task and OTA staging (ugv_ota.h).
-SemaphoreHandle_t sdBusMutex = xSemaphoreCreateMutex();
-
 volatile bool sdWriterTaskStarted = false;
 
 uint32_t sdQueueDropped = 0;
@@ -1191,13 +1188,7 @@ void sdWriterTask(void *parameter) {
         }
 
 
-        if (sdBusMutex != nullptr) {
-            xSemaphoreTake(sdBusMutex, portMAX_DELAY);
-        }
         const bool recordWritten = writeSDRecord(record);
-        if (sdBusMutex != nullptr) {
-            xSemaphoreGive(sdBusMutex);
-        }
 
         if (!recordWritten) {
 
@@ -5857,6 +5848,8 @@ void setup() {
 
 
     setupSDStorage();
+
+    UgvOta::begin();
 
 
     softAPReady = setupSoftAP();

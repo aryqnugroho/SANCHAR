@@ -28,8 +28,9 @@ class FakeCapture:
 class FakeUgv:
     """Mimics ugv_ota.h replies. `corrupt_first` drops one chunk with a NACK."""
 
-    def __init__(self, capture, node_state="ok", drop_first_ack=False, tamper=False):
+    def __init__(self, capture, node_state="ok", drop_first_ack=False, tamper=False, fail_begin_err=None):
         self.capture, self.node_state, self.tamper = capture, node_state, tamper
+        self.fail_begin_err = fail_begin_err
         self.drop_first_ack, self.data, self.expected, self.size = drop_first_ack, b"", 0, 0
         self.manifest = None
 
@@ -40,6 +41,9 @@ class FakeUgv:
         if cmd == "OTA_ARM":
             self.capture.emit("[OTA] ARMED minutes=20 http_port=8080")
         elif cmd == "OTA_PUT_BEGIN":
+            if self.fail_begin_err:
+                self.capture.emit(f"[OTA] ERR {self.fail_begin_err}")
+                return
             self.size, self.data, self.expected = int(parts[2]), b"", 0
             self.capture.emit(f"[OTA] PUT_READY target={parts[1]} size={parts[2]}")
         elif cmd == "OTA_PUT":
@@ -106,6 +110,15 @@ class OtaServiceTest(unittest.TestCase):
         service = self.run_ota(FakeUgv(self.capture, node_state="reject"), image())
         self.assertEqual(service.status()["phase"], "failed")
         self.assertIn("reject", service.status()["message"])
+
+    def test_ugv_fs_error_reports_staging_failure(self):
+        service = self.run_ota(FakeUgv(self.capture, fail_begin_err="fs_no_space"), image())
+        status = service.status()
+        self.assertEqual(status["phase"], "failed")
+        self.assertEqual(status["failed_phase"], "staging")
+        self.assertIn("fs_no_space", status["message"])
+        self.assertFalse(any(line.startswith("OTA_SEND") for line in self.capture.sent))
+        self.assertEqual(self.capture.sent[-1], "OTA_DISARM")
 
     def test_validation(self):
         service = OtaService(self.capture, self.key_path, send_line=lambda line: None)
