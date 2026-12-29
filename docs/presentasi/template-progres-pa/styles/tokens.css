@@ -1,0 +1,165 @@
+/* SANCHAR-aligned Design Tokens for PENS Progress & Defense Presentation Template.
+ * 100% self-hosted offline fonts & exact palette from DESIGN.md / dashboard/frontend/styles.css.
+ * Default theme: Warm Alabaster Light (optimal for PENS defense projectors).
+ * Toggleable theme: Dark Carbon + Signal Lime (press T).
+ */
+
+@font-face {
+  font-family: "Inter";
+  src: url("../assets/fonts/inter-var.woff2") format("woff2");
+  font-weight: 400 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("../assets/fonts/jetbrains-mono-var.woff2") format("woff2");
+  font-weight: 400 600;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Montserrat";
+  src: url("../assets/fonts/montserrat-var.woff2") format("woff2");
+  font-weight: 400 800;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root,
+:root[data-theme="light"] {
+  --font-sans: "Inter", system-ui, -apple-system, sans-serif;
+  --font-brand: "Montserrat", "Inter", system-ui, sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+
+  /* Exact Warm Alabaster Light palette */
+  --canvas: #f6f5f0;
+  --outer-bg: #e9e7e0;
+  --surface: #ffffff;
+  --surface-subtle: #eeede7;
+  --surface-elevated: #ffffff;
+  --topbar-bg: rgba(246, 245, 240, 0.96);
+
+  --ink: #141413;
+  --ink-soft: #3a3935;
+  --muted: #5c5a55;
+  --line: #e2e0d7;
+  --line-strong: #c8c5ba;
+
+  --accent: #141413;
+  --accent-hover: #2c2b28;
+  --accent-ink: #faf9f6;
+  --accent-soft: #e9e7de;
+  --olive: #3c5400;
+  --olive-soft: #ecf3dc;
+  --olive-border: #c6d69d;
+
+  /* Semantic Status Colors */
+  --teal: #186346;
+  --teal-soft: #eaf4ef;
+  --teal-border: #bcd7c8;
+  --amber: #8c5610;
+  --amber-soft: #fbf4e6;
+  --amber-border: #e3cc9b;
+  --danger: #a43238;
+  --danger-soft: #fdf1f1;
+  --danger-border: #e6bdbf;
+  --blue: #295880;
+  --blue-soft: #edf3f9;
+  --blue-border: #c2d6ea;
+
+  --scrim: rgba(20, 20, 19, 0.56);
+  --selection-bg: #e5edce;
+
+  /* Logo & figure surfaces */
+  --logo-chip-bg: transparent;
+  --logo-chip-border: transparent;
+  --logo-chip-pad: 0px;
+  --figure-bg: #ffffff;
+  --figure-border: #e2e0d7;
+  --figure-filter: none;
+
+  /* Geometry & Motion */
+  --radius-sm: 6px;
+  --radius: 8px;
+  --radius-lg: 12px;
+  --radius-pill: 999px;
+  --shadow: 0 1px 2px rgba(20, 20, 19, 0.05);
+  --shadow-stage: 0 16px 48px rgba(20, 20, 19, 0.14);
+  --shadow-float: 0 14px 36px rgba(20, 20, 19, 0.18);
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+
+  /* Stage Dimensions (16:9 logical canvas) */
+  --stage-w: 1280px;
+  --stage-h: 720px;
+
+  /* Presentation Typography Scale (legible from back of defense room) */
+  --fs-cover: 35px;
+  --fs-h1: 27px;
+  --fs-h2: 18.5px;
+  --fs-body: 17px;
+  --fs-body-sm: 15px;
+  --fs-label: 13.5px;
+  --fs-meta: 12.5px;
+  --fs-mono: 13px;
+  --fs-kpi: 42px;
+
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  /* Exact Dark Carbon + Signal Lime palette */
+  --canvas: #0d0e0d;
+  --outer-bg: #070807;
+  --surface: #151614;
+  --surface-subtle: #1c1d1a;
+  --surface-elevated: #232420;
+  --topbar-bg: rgba(13, 14, 13, 0.96);
+
+  --ink: #edebe5;
+  --ink-soft: #d4d2cb;
+  --muted: #9f9d95;
+  --line: #272824;
+  --line-strong: #3b3c36;
+
+  --accent: #c4f542;
+  --accent-hover: #d4fb68;
+  --accent-ink: #141413;
+  --accent-soft: #22241d;
+  --olive: #c4f542;
+  --olive-soft: rgba(196, 245, 66, 0.13);
+  --olive-border: rgba(196, 245, 66, 0.35);
+
+  --teal: #8fd1a9;
+  --teal-soft: rgba(143, 209, 169, 0.12);
+  --teal-border: rgba(143, 209, 169, 0.34);
+  --amber: #e2c98f;
+  --amber-soft: rgba(226, 201, 143, 0.12);
+  --amber-border: rgba(226, 201, 143, 0.34);
+  --danger: #e8a898;
+  --danger-soft: rgba(232, 168, 152, 0.12);
+  --danger-border: rgba(232, 168, 152, 0.36);
+  --blue: #9bb8e8;
+  --blue-soft: rgba(155, 184, 232, 0.12);
+  --blue-border: rgba(155, 184, 232, 0.34);
+
+  --scrim: rgba(6, 6, 5, 0.78);
+  --selection-bg: rgba(196, 245, 66, 0.22);
+
+  /* Preserve official PENS navy logo legibility & soften white chart glare in Dark Mode */
+  --logo-chip-bg: #faf9f6;
+  --logo-chip-border: var(--line-strong);
+  --logo-chip-pad: 4px 8px;
+  --figure-bg: #e7e6df;
+  --figure-border: #3b3c36;
+  --figure-filter: brightness(0.94) contrast(1.03);
+
+  --shadow: 0 1px 4px rgba(8, 8, 7, 0.34);
+  --shadow-stage: 0 20px 60px rgba(0, 0, 0, 0.65);
+  --shadow-float: 0 18px 44px rgba(6, 6, 5, 0.62);
+
+  color-scheme: dark;
+}

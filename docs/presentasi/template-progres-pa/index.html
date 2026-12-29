@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="id" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Template Presentasi Progres Proyek Akhir — PENS</title>
+  <link rel="stylesheet" href="styles/tokens.css">
+  <link rel="stylesheet" href="styles/deck.css">
+</head>
+<body>
+  <div id="deck-viewport" class="deck-viewport" data-transition="glide">
+    <div id="deck-stage" class="deck-stage">
+      <div id="slides-layer" class="slides-layer"></div>
+      <div class="slide-progress-track" aria-hidden="true">
+        <div id="progress-bar" class="slide-progress-bar" style="width:0%"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Auto-hide Floating Control HUD -->
+  <nav id="deck-hud" class="deck-hud" aria-label="Kontrol presentasi">
+    <select id="deck-select" class="hud-select" aria-label="Pilih preset deck"></select>
+    <span class="hud-sep" aria-hidden="true"></span>
+    <button id="btn-prev" type="button" class="hud-btn" title="Slide sebelumnya (Panah Kiri)">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>
+    </button>
+    <span id="hud-counter" class="hud-counter">01 / 01</span>
+    <button id="btn-next" type="button" class="hud-btn" title="Slide berikutnya (Panah Kanan / Spasi)">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>
+    </button>
+    <span class="hud-sep" aria-hidden="true"></span>
+    <button id="btn-theme" type="button" class="hud-btn" title="Ganti tema Light / Dark (T)" aria-pressed="false">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+      <span id="theme-label">Dark</span>
+    </button>
+    <button id="btn-trans" type="button" class="hud-btn" title="Ganti animasi transisi (M)">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+      <span id="trans-label">Glide</span>
+    </button>
+    <span class="hud-sep" aria-hidden="true"></span>
+    <button id="btn-overview" type="button" class="hud-btn" title="Peta semua slide (O)">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
+      <span class="hud-kbd">O</span>
+    </button>
+    <button id="btn-notes" type="button" class="hud-btn" title="Catatan pembicara & timer (N)">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h5"/></svg>
+      <span class="hud-kbd">N</span>
+    </button>
+    <button id="btn-print" type="button" class="hud-btn" title="Cetak / Ekspor PDF 16:9 (P)">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9V2h12v7"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>
+      <span class="hud-kbd">P</span>
+    </button>
+    <button id="btn-full" type="button" class="hud-btn" title="Layar penuh (F)">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>
+    </button>
+  </nav>
+
+  <!-- Overview Grid Modal -->
+  <div id="overview-modal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="overview-title">
+    <div class="overview-panel">
+      <div class="overview-header">
+        <div id="overview-title" class="overview-title">Peta Slide</div>
+        <button id="overview-close" type="button" class="hud-btn" aria-label="Tutup peta slide">Tutup (Esc)</button>
+      </div>
+      <div id="overview-grid" class="overview-grid"></div>
+    </div>
+  </div>
+
+  <!-- Presenter Notes & Timer Drawer -->
+  <aside id="notes-drawer" class="notes-drawer" hidden aria-label="Catatan pembicara">
+    <div class="notes-header">
+      <strong id="notes-title" style="font-size:13px">Catatan</strong>
+      <div class="notes-timer-group">
+        <span id="timer-display" class="notes-timer">00:00</span>
+        <button id="btn-timer" type="button" class="hud-btn" style="height:26px;border:1px solid var(--line-strong)">Mulai</button>
+        <button id="btn-timer-reset" type="button" class="hud-btn" style="height:26px">Reset</button>
+        <button id="notes-close" type="button" class="hud-btn" style="height:26px" aria-label="Tutup catatan">×</button>
+      </div>
+    </div>
+    <div id="notes-body" class="notes-body">
+      <div id="notes-text" class="notes-text"></div>
+      <div id="notes-next" class="notes-next"></div>
+    </div>
+  </aside>
+
+  <!-- Image Zoom Lightbox -->
+  <div id="zoom-modal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-label="Perbesar gambar">
+    <div id="zoom-panel" class="zoom-panel">
+      <div id="zoom-caption" class="zoom-caption"></div>
+    </div>
+  </div>
+
+  <!-- Classic deferred scripts (100% offline file:// compatible, zero CORS) -->
+  <script>window.PENS_DECKS = {};</script>
+  <script defer src="decks/sidang-progress.js"></script>
+  <script defer src="decks/bimbingan.js"></script>
+  <script defer src="decks/katalog-layout.js"></script>
+  <script defer src="engine/renderers.js"></script>
+  <script defer src="engine/deck-engine.js"></script>
+</body>
+</html>

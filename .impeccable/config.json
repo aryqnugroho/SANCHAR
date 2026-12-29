@@ -15,6 +15,15 @@
         "value": "montserrat",
         "createdAt": "2026-11-25T11:33:44.390Z",
         "reason": "User confirmed: SANCHAR_VISUAL_IDENTITY.md Section 3 specifies Montserrat"
+      },
+      {
+        "rule": "cream-palette",
+        "value": "*",
+        "files": [
+          "docs/presentasi/template-progres-pa/**"
+        ],
+        "createdAt": "2026-12-29T10:34:08.483Z",
+        "reason": "Intentional Warm Alabaster Light palette matching DESIGN.md & dashboard/frontend/styles.css as explicitly chosen by user"
       }
     ]
   }
