@@ -83,34 +83,80 @@
     );
   }
 
-  function renderHeader(slide, deck) {
-    var sections = deck.sections || [];
-    var current = slide.section || "";
-    var crumbs = sections
-      .map(function (sec) {
-        var isCur = sec === current;
-        return '<span class="breadcrumb-item' + (isCur ? " is-current" : "") + '">' + esc(sec) + "</span>";
+  function renderHeader(slide, deck, index) {
+    var slides = deck.slides || [];
+    var tabs = deck.navTabs || [];
+    var primaryTabs = tabs.filter(function (t) { return !t.secondary; });
+    var secondaryTabs = tabs.filter(function (t) { return !!t.secondary; });
+
+    function makeTabBtn(tab) {
+      var isCur = tab.activeOn
+        ? tab.activeOn.indexOf(index) >= 0
+        : tab.index === index;
+      return (
+        '<button type="button" class="breadcrumb-item' +
+        (isCur ? " is-current" : "") +
+        '" data-go="' +
+        tab.index +
+        '"' +
+        (isCur ? ' aria-current="page"' : "") +
+        ">" +
+        esc(tab.label) +
+        "</button>"
+      );
+    }
+
+    var primaryHtml = primaryTabs.map(makeTabBtn).join("");
+    var secondaryHtml = secondaryTabs.length
+      ? '<div class="topnav-group topnav-secondary">' + secondaryTabs.map(makeTabBtn).join("") + "</div>"
+      : "";
+
+    var jumpsHtml = slides
+      .map(function (s, i) {
+        var sep = s.appendix && i > 0 && !slides[i - 1].appendix ? '<span class="jump-sep" aria-hidden="true"></span>' : "";
+        var lbl = s.displayNum ? s.displayNum : String(i + 1).padStart(2, "0");
+        var isCur = i === index;
+        return (
+          sep +
+          '<button type="button" class="jump-btn' +
+          (isCur ? " is-current" : "") +
+          '" data-go="' +
+          i +
+          '" title="' +
+          esc((lbl + " · " + (s.title || s.badge || s.layout))) +
+          '"' +
+          (isCur ? ' aria-current="page"' : "") +
+          ">" +
+          esc(lbl) +
+          "</button>"
+        );
       })
       .join("");
-    if (!crumbs && current) {
-      crumbs = '<span class="breadcrumb-item is-current">' + esc(current) + "</span>";
-    }
+
     var shortInst = deck.headerInst || "PENS · D4 Teknik Telekomunikasi";
     return (
       '<header class="slide-header">' +
-      '<nav class="breadcrumb-nav" aria-label="Seksi presentasi">' +
-      crumbs +
-      "</nav>" +
-      '<div class="header-brand">' +
-      '<span class="header-brand-text">' +
-      esc(shortInst) +
-      "</span>" +
+      '<div class="topbar-row-1">' +
+      '<button type="button" class="header-brand-btn" data-go="0" title="Ke Slide 1: Sampul">' +
       '<span class="pens-logo-wrap pens-logo-header">' +
       '<img src="' +
       LOGO_PATH +
       '" alt="Logo PENS">' +
       "</span>" +
+      '<span class="header-brand-text">' +
+      esc(shortInst) +
+      "</span>" +
+      "</button>" +
+      '<nav class="slide-jumper" aria-label="Lompat ke slide">' +
+      jumpsHtml +
+      "</nav>" +
       "</div>" +
+      '<nav class="topbar-row-2" aria-label="Navigasi utama">' +
+      '<div class="topnav-group">' +
+      primaryHtml +
+      "</div>" +
+      secondaryHtml +
+      "</nav>" +
       "</header>"
     );
   }
@@ -193,8 +239,8 @@
       "</div>" +
       "</div>" +
       "</div>" +
-      '<div class="cover-badge"><span class="status-dot" style="background:var(--olive)"></span>' +
-      esc(slide.badge || "PROGRES PROYEK AKHIR") +
+      '<div class="cover-badge">' +
+      esc(slide.badge || "Progres Proyek Akhir") +
       "</div>" +
       "</div>" +
       '<div class="cover-center" data-stagger style="--i:1">' +
@@ -285,7 +331,7 @@
           '<div class="kpi-label"><span>' +
           esc(k.label) +
           "</span>" +
-          (k.badge ? renderPill(k.badge, k.tone) : "") +
+          (k.dotTone ? '<span class="kpi-status-dot tone-' + esc(k.dotTone) + '" aria-hidden="true"></span>' : "") +
           "</div>" +
           '<div class="kpi-value"' +
           countAttrs +
@@ -389,9 +435,7 @@
     var strip = slide.strip
       ? '<div class="strip-note" data-stagger style="--i:3"><span>' +
         fmt(slide.strip.text) +
-        "</span>" +
-        (slide.strip.badge ? renderPill(slide.strip.badge, slide.strip.tone) : "") +
-        "</div>"
+        "</span></div>"
       : "";
 
     return '<div class="two-col-grid">' + cols + "</div>" + strip;
@@ -400,7 +444,7 @@
   function renderFigureInsight(slide) {
     if (slide.figureTop) {
       var topCallout = slide.callout
-        ? '<div class="callout' +
+        ? '<div class="callout callout-standalone' +
           (slide.callout.tone ? " tone-" + slide.callout.tone : "") +
           '" data-stagger style="--i:3;margin:0;justify-content:center">' +
           '<div class="callout-label">' +
@@ -666,9 +710,7 @@
     var strip = slide.strip
       ? '<div class="strip-note" data-stagger style="--i:6"><span>' +
         fmt(slide.strip.text) +
-        "</span>" +
-        (slide.strip.badge ? renderPill(slide.strip.badge, slide.strip.tone) : "") +
-        "</div>"
+        "</span></div>"
       : "";
 
     return '<div class="roadmap-list">' + rows + "</div>" + strip;
@@ -692,7 +734,7 @@
           fmt(t.text) +
           "</p>" +
           "</div>" +
-          (t.metric ? '<div class="conclusion-card-metric">' + renderPill(t.metric, t.tone || "teal") + "</div>" : "") +
+          (t.metric ? '<div class="conclusion-card-metric">' + esc(t.metric) + "</div>" : "") +
           "</div>"
         );
       })
@@ -862,7 +904,7 @@
     var renderer = LAYOUTS[slide.layout] || renderTwoCol;
     var isCover = slide.layout === "cover";
     var cls = "slide slide-" + slide.layout + (slide.appendix ? " is-appendix" : "");
-    var header = isCover ? "" : renderHeader(slide, deck);
+    var header = renderHeader(slide, deck, index);
     var footer = isCover ? "" : renderFooter(slide, index, mainTotal);
     var titleGroup = isCover || slide.layout === "section" ? "" : renderTitleGroup(slide);
     var bodyContent = renderer(slide);

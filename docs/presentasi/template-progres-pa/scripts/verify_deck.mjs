@@ -124,7 +124,7 @@ try {
   `);
   const uniqueFonts = [...new Set(fontsLoaded.map((f) => f.replace(/"/g, "")))];
   console.log("Loaded fonts:", uniqueFonts.join(", "));
-  for (const required of ["Inter", "Montserrat", "JetBrains Mono"]) {
+  for (const required of ["Inter", "JetBrains Mono"]) {
     if (!uniqueFonts.some((f) => f.toLowerCase().includes(required.toLowerCase()))) {
       throw new Error(`Required font not loaded: ${required} (got: ${uniqueFonts.join(", ")})`);
     }
@@ -218,12 +218,22 @@ try {
   await evaluate("window.__DECK_API__.loadDeck('sidang-progress', 0)");
   await evaluate("window.__DECK_API__.applyTheme('light')");
 
-  // Fragment stepping on Slide 2
+  // Immediate next() slide advance (no multi-click fragment stepping)
   await evaluate("window.__DECK_API__.goTo(1, { instant: true })");
-  const fragBefore = await evaluate("document.querySelectorAll('.slide.is-active [data-fragment].is-revealed').length");
   await evaluate("window.__DECK_API__.next()");
-  const fragAfter = await evaluate("document.querySelectorAll('.slide.is-active [data-fragment].is-revealed').length");
-  if (fragAfter !== fragBefore + 1) issues.push(`Fragment step failed: ${fragBefore} -> ${fragAfter}`);
+  const nextIdx = await evaluate("window.__DECK_API__.getState().index");
+  if (nextIdx !== 2) issues.push(`Immediate next() failed: expected slide index 2, got ${nextIdx}`);
+
+  // Clickable two-tier top navbar navigation test (Row 2 tab + Row 1 slide jump)
+  await evaluate("document.querySelector('.slide.is-active .breadcrumb-item[data-go=\"14\"]').click()");
+  const afterTab = await evaluate("window.__DECK_API__.getState().index");
+  if (afterTab !== 14) issues.push(`Topbar tab click failed: expected 14 (Lampiran A1), got ${afterTab}`);
+  await evaluate("document.querySelector('.slide.is-active .jump-btn[data-go=\"9\"]').click()");
+  const afterJump = await evaluate("window.__DECK_API__.getState().index");
+  if (afterJump !== 9) issues.push(`Topbar jump click failed: expected 9 (Slide 10), got ${afterJump}`);
+  await evaluate("document.querySelector('.slide.is-active .header-brand-btn[data-go=\"0\"]').click()");
+  const afterBrand = await evaluate("window.__DECK_API__.getState().index");
+  if (afterBrand !== 0) issues.push(`Topbar brand click failed: expected 0 (Cover), got ${afterBrand}`);
 
   // Transition switcher
   for (const mode of ["fade", "depth", "glide"]) {
@@ -272,12 +282,8 @@ try {
     await evaluate(`window.__DECK_API__.applyTheme(${JSON.stringify(cap.theme)})`);
     await evaluate(`window.__DECK_API__.goTo(${cap.idx}, { revealAll: true, instant: true })`);
     await pause(650);
-    // Keep HUD visible on cover and A1 shots to verify positioning and label format
-    if (cap.name === "sidang-01-cover-light.png" || cap.name === "sidang-a1-appendix-light.png") {
-      await evaluate("document.querySelector('#deck-hud').classList.remove('is-idle')");
-    } else {
-      await evaluate("document.querySelector('#deck-hud').classList.add('is-idle')");
-    }
+    // Keep HUD hidden on all static captures so footer stays unobstructed
+    await evaluate("document.querySelector('#deck-hud').classList.add('is-idle')");
     const shot = await call("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
     await writeFile(path.join(outDir, cap.name), Buffer.from(shot.data, "base64"));
   }

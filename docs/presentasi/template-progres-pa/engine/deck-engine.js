@@ -271,29 +271,13 @@
 
   function next() {
     if (state.overviewOpen || state.zoomOpen) return;
-    var activeEl = getSlideEl(state.index);
-    var unrevealed = getFragments(activeEl).filter(function (f) {
-      return !f.classList.contains("is-revealed");
-    });
-    if (unrevealed.length > 0) {
-      unrevealed[0].classList.add("is-revealed");
-      return;
-    }
     if (state.index < state.deck.slides.length - 1) {
-      goTo(state.index + 1);
+      goTo(state.index + 1, { revealAll: true });
     }
   }
 
   function prev() {
     if (state.overviewOpen || state.zoomOpen) return;
-    var activeEl = getSlideEl(state.index);
-    var revealed = getFragments(activeEl).filter(function (f) {
-      return f.classList.contains("is-revealed");
-    });
-    if (revealed.length > 0) {
-      revealed[revealed.length - 1].classList.remove("is-revealed");
-      return;
-    }
     if (state.index > 0) {
       goTo(state.index - 1, { revealAll: true });
     }
@@ -479,8 +463,14 @@
 
     els.zoomModal.addEventListener("click", closeZoom);
 
-    // Delegated clicks inside slides (zoom figures & Q&A appendix button)
+    // Delegated clicks inside slides (top navbar jump buttons, zoom figures & Q&A appendix button)
     els.slidesLayer.addEventListener("click", function (ev) {
+      var goBtn = ev.target.closest("[data-go]");
+      if (goBtn) {
+        var target = parseInt(goBtn.getAttribute("data-go"), 10);
+        if (!isNaN(target)) goTo(target, { revealAll: true });
+        return;
+      }
       var zoomTarget = ev.target.closest("[data-zoom-src]");
       if (zoomTarget) {
         openZoom(zoomTarget.getAttribute("data-zoom-src"), zoomTarget.getAttribute("data-zoom-caption"));

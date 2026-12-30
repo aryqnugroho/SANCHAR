@@ -11,16 +11,29 @@
     title: "Sidang Progres Proyek Akhir — Sistem Komunikasi UAV–UGV Kebencanaan",
     headerInst: "PENS · D4 Teknik Telekomunikasi",
     sections: ["Konteks", "Arsitektur", "Implementasi", "Hasil Uji", "Evaluasi & Rencana", "Lampiran"],
+    navTabs: [
+      { label: "Sampul", index: 0 },
+      { label: "Konteks", index: 1 },
+      { label: "Progres", index: 2 },
+      { label: "Arsitektur", index: 3, activeOn: [3, 4] },
+      { label: "Implementasi", index: 5 },
+      { label: "Hasil Uji", index: 6, activeOn: [6, 7, 8, 9, 10] },
+      { label: "Evaluasi", index: 11 },
+      { label: "Penutup", index: 12 },
+      { label: "Pustaka", index: 13 },
+      { label: "Lampiran A1", index: 14, secondary: true },
+      { label: "Lampiran A2", index: 15, secondary: true },
+    ],
     slides: [
       /* 01 — Cover */
       {
         layout: "cover",
         badge: "Sidang Progres Proyek Akhir",
-        eyebrow: "PROGRES BAB 1–4 · EVALUASI DUAL-HOP WSN → UGV → UAV",
+        eyebrow: "Progres Bab 1–4 · Evaluasi Dual-Hop WSN → UGV → UAV",
         title: "Sistem Komunikasi Antara Unmanned Aerial Vehicle (UAV) dan Unmanned Ground Vehicle (UGV) untuk Koordinasi Respons Kebencanaan",
         lead: "Evaluasi arsitektur komunikasi dual-hop Wi-Fi 2,4 GHz UDP dan radio telemetri Holybro SiK 433 MHz berbasis rekaman perangkat keras aktual.",
-        institution: "POLITEKNIK ELEKTRONIKA NEGERI SURABAYA",
-        department: "DEPARTEMEN TEKNIK ELEKTRO · SARJANA TERAPAN TEKNIK TELEKOMUNIKASI",
+        institution: "Politeknik Elektronika Negeri Surabaya",
+        department: "Departemen Teknik Elektro · Sarjana Terapan Teknik Telekomunikasi",
         authorLabel: "Mahasiswa Penyusun",
         author: "Arya Pradhana Nugroho",
         authorId: "NRP. 2223600011",
@@ -46,8 +59,6 @@
           {
             eyebrow: "Permasalahan Lapangan",
             title: "Celah Komunikasi & Kebutuhan Sistem",
-            badge: "Bab 1",
-            tone: "blue",
             items: [
               {
                 lead: "Akses terputus:",
@@ -70,8 +81,6 @@
           {
             eyebrow: "Batasan & Fokus Kajian",
             title: "Ruang Lingkup Proyek Akhir",
-            badge: "Terarah",
-            tone: "teal",
             items: [
               {
                 lead: "Satu klaster aktif:",
@@ -93,9 +102,7 @@
           },
         ],
         strip: {
-          text: "Metrik dievaluasi dengan **PDR**, **PLR**, **Throughput**, **IAT**, RSSI/SNR (`ATI7`), dan galat CRC/framing. Nilai **OWD** selalu dilaporkan sebagai `NOT MEASURED` karena jam antarperangkat belum tersinkronisasi UTC.",
-          badge: "Disiplin Data",
-          tone: "olive",
+          text: "Disiplin metrik: evaluasi memakai **PDR**, **PLR**, **Throughput**, **IAT**, RSSI/SNR (`ATI7`), dan galat CRC/framing. Nilai **OWD** selalu dilaporkan sebagai `NOT MEASURED` karena jam antarperangkat belum tersinkronisasi UTC.",
         },
         notes:
           "Tekankan 2 poin utama: (1) mengapa harus dual-hop (WSN hemat daya, UGV dekat lokasi, UAV punya jalur LOS 433 MHz), dan (2) batasan tegas agar penguji tidak menuntut kalibrasi sensor fisik atau sinkronisasi OWD UTC.",
@@ -113,9 +120,8 @@
             value: "8",
             countTo: 8,
             unit: "sesi",
-            badge: "26 total",
-            tone: "blue",
-            sub: "5.415,35 s (90,3 menit) di PENS & Pasuruan/Bangil",
+            dotTone: "blue",
+            sub: "5.415,35 s (90,3 menit) · dari 26 total sesi SQLite",
           },
           {
             label: "PDR Hop 1 Optimal",
@@ -123,9 +129,8 @@
             countTo: 98.27,
             decimals: 2,
             unit: "%",
-            badge: "E1 Stabil",
-            tone: "teal",
-            sub: "455 pkt valid · RSSI −54 s/d −66 dBm (3 Des 2026)",
+            dotTone: "teal",
+            sub: "E1 stabil · 455 pkt valid · −54 s/d −66 dBm (3 Des)",
           },
           {
             label: "PDR Hop 2 LOS Optimal",
@@ -133,18 +138,16 @@
             countTo: 99.22,
             decimals: 2,
             unit: "%",
-            badge: "E3 6 m",
-            tone: "teal",
-            sub: "253/255 frame · tetap >98,9% hingga median 48,4 m",
+            dotTone: "teal",
+            sub: "E3 6 m · 253/255 frame · >98,9% hingga med 48,4 m",
           },
           {
             label: "Framing Error (≤48 m)",
             value: "0",
             countTo: 0,
             unit: "frame",
-            badge: "Pacing OK",
-            tone: "olive",
-            sub: "Penyangga HM-TRP 512 B bebas luapan berkat 120 B/65 ms",
+            dotTone: "teal",
+            sub: "Penyangga HM-TRP 512 B bebas luapan (120 B/65 ms)",
           },
         ],
         milestoneTitle: "Peta Kemajuan Komponen Utama",
@@ -524,9 +527,7 @@
           },
         ],
         strip: {
-          text: "Tahap **OTA Wi-Fi UGV → Node** telah bermigrasi ke **LittleFS internal flash** (3,375 MiB) sehingga tidak lagi bergantung pada MicroSD.",
-          badge: "Progres Terbaru",
-          tone: "teal",
+          text: "Progres terbaru: tahap **OTA Wi-Fi UGV → Node** telah bermigrasi ke **LittleFS internal flash** (3,375 MiB) sehingga tidak lagi bergantung pada MicroSD.",
         },
         source: "Sumber: Subbab 4.7.3 Laporan Progres Bab 4 & status `OTA_PLAN.md`.",
         notes:
@@ -671,7 +672,7 @@
           { k: "S14 RTSCTS", v: "0" },
           { k: "S15 MAX_WIN", v: "131 ms" },
         ],
-        kvNote: "Rumus spasi kanal: `(434800 − 433050) / (20 + 2) = 79,5 kHz` (> lebar pita GFSK 64 kbps ~76,8 kHz). Profil lama `50/33` merusak sinkronisasi.",
+        kvNote: "Rumus spasi kanal: `(434800 − 433050) / (20 + 2) = 79,5\u00a0kHz` (> lebar pita GFSK 64 kbps ~76,8\u00a0kHz). Profil lama `50/33` merusak sinkronisasi.",
         source: "Lampiran A1 — Ditampilkan bila penguji menanyakan rincian sesi atau parameter EEPROM SiK.",
         notes:
           "Gunakan slide ini saat tanya jawab untuk membuktikan bahwa parameter radio UGV dan UAV identik dan spasi kanal 79,5 kHz mencegah tumpang tindih kanal.",
